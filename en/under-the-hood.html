@@ -38,7 +38,7 @@
 </button>
 <nav aria-label="Main" id="principal">
 <a href="llm-engine.html">LLM engine</a>
-<a href="index.html#p2p">Training</a>
+<a href="studio.html">Studio</a><a href="index.html#p2p">Training</a>
 <a href="tutorials/index.html">Tutorials</a>
 <a href="docs/index.html">Documentation</a>
 <a href="performance.html">Performance</a>
@@ -165,7 +165,14 @@ subs  x10, x10, #32</code></pre>
 </svg><dt><code>gather(result, rows)</code></dt><dd>In a tensor graph, only the rows that are needed are computed, from the start.</dd></div>
 </dl>
 </div>
-
+<div class="faja estado">
+<h2 id="que-es-estable">What is stable</h2>
+<p>Not everything carries the same commitment.</p>
+<div class="tabla"><table><thead><tr><th></th><th>What it includes</th><th>What you can expect</th></tr></thead><tbody>
+<tr><td><strong>Stable</strong></td><td><a href="docs/v1.html">v1 grammar</a>, verifier, ARM64 and x86-64 CPUs, and the <a href="https://github.com/ploybot-ai/osir-lang/tree/main/lib/compress">compression library</a></td><td>Valid <code>v1</code> programs stay valid and keep their meaning. The generated code may change, but not what the contract allows</td></tr>
+<tr><td><strong>In use, may change</strong></td><td>Metal, CUDA, WebAssembly (<code>wasm32</code>), WebGPU/WGSL, SPIR-V, <a href="docs/devices.html">splitting work across devices</a>, <a href="docs/packages.html">packages</a> and <a href="docs/docker.html">Docker startup</a></td><td>They have tests, but their options may change. Each target rejects what it does not support: Metal and WGSL, for example, have no <code>f64</code> (<a href="docs/instructions.html#qué-falta-por-implementar">list</a>)</td></tr>
+<tr><td><strong>Experimental</strong></td><td><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Model engine and server</a>, OSIR Studio, <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/51-entrenamiento-repartido.md">distributed training</a>, automatic calibration, specialization and OCR in the browser</td><td>For measuring and trying out. No compatibility commitment</td></tr></tbody></table></div>
+</div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -180,8 +187,8 @@ subs  x10, x10, #32</code></pre>
 <a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
-<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="index.html#p2p">Training</a> <a href="under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="studio.html">Studio</a> <a href="under-the-hood.html">Under the hood</a> <a href="docs/guide.html">osirc guide</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
 </div>
 </footer>
 <dialog aria-label="Search the documentation" class="buscador">

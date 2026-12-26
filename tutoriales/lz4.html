@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Comprimir con LZ4 · OSIR</title>
+<meta content="Usa la biblioteca de compresión escrita en OSIR desde C y comprueba que lz4 entiende el resultado." name="description"/>
+<link href="lz4.html" hreflang="es" rel="alternate"/>
+<link href="../en/tutorials/lz4.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<svg aria-hidden="true" height="0" style="position:absolute" width="0"><defs>
+<lineargradient id="marfil" x2="1" y2="1"><stop offset="0" stop-color="#fffef9"></stop><stop offset="1" stop-color="#efefe6"></stop></lineargradient>
+<lineargradient id="esmalte" x2="1" y2="1"><stop offset="0" stop-color="#ff7839"></stop><stop offset="0.5" stop-color="#ff5415"></stop><stop offset="1" stop-color="#fa4309"></stop></lineargradient>
+<lineargradient id="acero" x2="1" y2="0"><stop offset="0" stop-color="#85877e"></stop><stop offset="0.2" stop-color="#fdfbf4"></stop><stop offset="0.4" stop-color="#c1c2b9"></stop><stop offset="0.6" stop-color="#e9e9df"></stop><stop offset="0.8" stop-color="#8a8b80"></stop><stop offset="1" stop-color="#cecec3"></stop></lineargradient>
+<lineargradient id="cobre" x2="1" y2="0"><stop offset="0" stop-color="#be3002"></stop><stop offset="0.25" stop-color="#ff6933"></stop><stop offset="0.5" stop-color="#fa4b0d"></stop><stop offset="0.75" stop-color="#ad2a03"></stop><stop offset="1" stop-color="#e9420a"></stop></lineargradient>
+<lineargradient id="grafito" x2="1" y2="0"><stop offset="0" stop-color="#121310"></stop><stop offset="0.25" stop-color="#545650"></stop><stop offset="0.5" stop-color="#2a2b27"></stop><stop offset="0.75" stop-color="#151611"></stop><stop offset="1" stop-color="#30302d"></stop></lineargradient>
+<g id="pieza-tornillo"><circle cx="0" cy="0" fill="#fbfaf2" r="2.8" stroke="#22231f"></circle><path d="M-1.6 1.6 1.6 -1.6" fill="none" stroke="#22231f" stroke-width="1.5"></path></g>
+<pattern height="3" id="trama" patternunits="userSpaceOnUse" width="3"><circle cx="1.5" cy="1.5" fill="#36372fb0" r="0.82" stroke="none"></circle></pattern>
+<pattern height="7" id="rayas" patternunits="userSpaceOnUse" width="7"><path d="M-1 1 1 -1M-1 8 8 -1M6 8 8 6" fill="none" stroke="#22231f" stroke-width="3"></path></pattern>
+<pattern height="9" id="reticula" patternunits="userSpaceOnUse" width="9"><path d="M0 9V0H9" fill="none" stroke="#fff9" stroke-width="0.7"></path></pattern>
+<pattern height="18" id="papel-tecnico" patternunits="userSpaceOnUse" width="36"><path d="M0 0 36 18M0 18 36 0" fill="none" stroke="#909182" stroke-width="0.55"></path></pattern>
+<radialgradient id="halo"><stop stop-color="#fff"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialgradient>
+<mask id="vineta" maskcontentunits="objectBoundingBox"><rect fill="url(#halo)" height="1" width="1"></rect></mask>
+</defs></svg>
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Entrenar</a>
+<a aria-current="true" href="index.html">Tutoriales</a>
+<a href="../docs/index.html">Documentación</a>
+<a href="../rendimiento.html">Rendimiento</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="lz4.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/tutorials/lz4.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja con-dibujo"><div><p class="camino"><a href="index.html">Tutoriales</a> <span aria-hidden="true">/</span> Tutorial 9 de 9</p><h1>Comprimir con LZ4</h1><p class="entrada">Usa la biblioteca de compresión escrita en OSIR desde C y comprueba que lz4 entiende el resultado.</p></div><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="matrix(1 .5 -1 .5 180 112)"><rect fill="url(#trama)" height="85" rx="0" stroke="none" width="85" x="-2" y="-2"></rect></g><g transform="translate(180 93)"><g transform="matrix(1 .5 0 1 -80 40)"><rect fill="#171815" height="14" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 80 40)"><rect fill="#282925" height="14" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="80" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect></g></g><path d="M84 136h192M84 66h192" fill="none" stroke="#22231f" stroke-width="7"></path><g transform="translate(84 63)"><g transform="translate(0 0)"><path d="M-6 0v78a6 3 0 0 0 12 0V0" fill="url(#acero)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#marfil)" r="6" stroke="#22231f"></circle></g></g><g transform="translate(0 69)"><path d="M-13 0v11a13 6.5 0 0 0 26 0V0" fill="url(#grafito)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="#393a35" r="13" stroke="#22231f"></circle></g></g><g transform="translate(0 -3)"><path d="M-13 0v11a13 6.5 0 0 0 26 0V0" fill="url(#cobre)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#esmalte)" r="13" stroke="#22231f"></circle><use href="#pieza-tornillo" x="0" y="0"></use></g></g></g><g transform="translate(276 63)"><g transform="translate(0 0)"><path d="M-6 0v78a6 3 0 0 0 12 0V0" fill="url(#acero)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#marfil)" r="6" stroke="#22231f"></circle></g></g><g transform="translate(0 69)"><path d="M-13 0v11a13 6.5 0 0 0 26 0V0" fill="url(#grafito)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="#393a35" r="13" stroke="#22231f"></circle></g></g><g transform="translate(0 -3)"><path d="M-13 0v11a13 6.5 0 0 0 26 0V0" fill="url(#cobre)" stroke="#22231f" stroke-width="1"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#esmalte)" r="13" stroke="#22231f"></circle><use href="#pieza-tornillo" x="0" y="0"></use></g></g></g><g transform="translate(180 96)"><g transform="matrix(1 .5 0 1 -66 33)"><rect fill="#e3e3da" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 66 33)"><rect fill="#b6b7ab" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="66" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g></g><g transform="translate(180 84)"><g transform="matrix(1 .5 0 1 -66 33)"><rect fill="#f44107" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 66 33)"><rect fill="#c03305" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="66" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g></g><g transform="translate(180 72)"><g transform="matrix(1 .5 0 1 -66 33)"><rect fill="#e3e3da" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 66 33)"><rect fill="#b6b7ab" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="66" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g></g><g transform="translate(180 60)"><g transform="matrix(1 .5 0 1 -66 33)"><rect fill="#f44107" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 66 33)"><rect fill="#c03305" height="8" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="66" rx="0" stroke="#22231f" width="66" x="0" y="0"></rect></g></g><g class="pulsa"><g transform="translate(180 29)"><g transform="matrix(1 .5 0 1 -80 40)"><rect fill="#171815" height="14" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 80 40)"><rect fill="#282925" height="14" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="80" rx="0" stroke="#22231f" width="80" x="0" y="0"></rect><use href="#pieza-tornillo" x="5" y="5"></use><use href="#pieza-tornillo" x="75" y="5"></use><use href="#pieza-tornillo" x="5" y="75"></use><use href="#pieza-tornillo" x="75" y="75"></use><rect fill="#ff5415" height="56" rx="0" stroke="none" width="56" x="12" y="12"></rect><text fill="#fbfaf2" font-size="21" text-anchor="middle" x="40" y="46">LZ4</text></g></g></g>
+</svg></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral pasos" id="indice"><h2>Tutoriales</h2><ul><li><a href="primer-programa.html">Tu primer programa</a></li><li><a href="memoria.html">Escribir en memoria</a></li><li><a href="numeros.html">Números y precisión</a></li><li><a href="contratos.html">Ruta rápida y ruta segura</a></li><li><a href="consola.html">Un programa de consola</a></li><li><a href="afinar.html">Ver qué hace el compilador y ajustarlo</a></li><li><a href="tensores.html">Capas y grafos de tensores</a></li><li><a href="paquete.html">Un paquete para C, Java y Rust</a></li><li><a aria-current="page" href="lz4.html">Comprimir con LZ4</a></li></ul></nav><article><p><code>lib/compress</code> contiene un LZ4 escrito entero en OSIR y compatible con <code>liblz4</code>. Aquí lo usarás como programa y como biblioteca de C. También sirve de ejemplo de un programa OSIR grande.</p>
+<h2 id="como-programa">Como programa<a aria-label="Enlace a esta sección" class="ancla" href="#como-programa">#</a></h2>
+<p>Es un paquete dentro del repositorio, así que se instala como cualquier otro:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> install <span class="s">"$OSIR"</span> <span class="t">--path</span>=lib/compress <span class="t">--prefix</span>=<span class="s">"$PWD/instalado"</span></code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>Compilando la biblioteca lz4osir (lz4.osir, 8 hilos)…
+Compilando el programa lz4-osir…
+Compilando el programa zstd-osir…
+…
+Instalado osir-lz4 0.1.0 en …/instalado
+…</code></pre></figure>
+<p>Comprime un fichero, descomprímelo y compara:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">.</span> instalado/env
+<span class="f">seq</span> 1 500000 &gt; datos.txt
+lz4-osir <span class="t">-z</span> datos.txt datos.txt.lz4
+lz4-osir <span class="t">-d</span> datos.txt.lz4 vuelta.txt
+cmp datos.txt vuelta.txt &amp;&amp; <span class="f">echo</span> iguales</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>…
+iguales</code></pre></figure>
+<p>Si tienes instalado el <code>lz4</code> de siempre, comprueba que también lo lee:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>lz4 <span class="t">-dc</span> datos.txt.lz4 | cmp - datos.txt &amp;&amp; <span class="f">echo</span> compatible</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>compatible</code></pre></figure>
+<p>El mismo paquete trae <code>zstd-osir</code>, que se usa igual y escribe ficheros <code>.zst</code>. Suelen ocupar bastante menos que los de LZ4, a cambio de tardar más:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">.</span> instalado/env
+zstd-osir <span class="t">-c</span> datos.txt &gt; datos.txt.zst
+zstd-osir <span class="t">-dc</span> datos.txt.zst | cmp - datos.txt &amp;&amp; <span class="f">echo</span> iguales</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>iguales</code></pre></figure>
+<h2 id="como-biblioteca-de-c">Como biblioteca de C<a aria-label="Enlace a esta sección" class="ancla" href="#como-biblioteca-de-c">#</a></h2>
+<p>La cabecera generada trae las funciones por bloque. <code>lz4_parallel.h</code> añade <code>lz4_encode_parallel</code>, que reparte los bloques entre hilos:</p>
+<figure class="codigo" data-lenguaje="c"><figcaption>comprime.c</figcaption><pre tabindex="0"><code><span class="k">#include</span> <span class="s">&lt;stdint.h&gt;</span>
+<span class="k">#include</span> <span class="s">&lt;stdio.h&gt;</span>
+<span class="k">#include</span> <span class="s">&lt;stdlib.h&gt;</span>
+<span class="k">#include</span> <span class="s">&lt;string.h&gt;</span>
+<span class="k">#include</span> <span class="s">"liblz4osir.h"</span>
+<span class="k">#include</span> <span class="s">"lz4_parallel.h"</span>
+
+<span class="k">int</span> <span class="f">main</span>(<span class="k">void</span>) {
+    <span class="k">int64_t</span> n = <span class="n">1</span> &lt;&lt; <span class="n">20</span>;
+    <span class="k">uint8_t</span>* src = <span class="f">malloc</span>(n);
+    <span class="k">for</span> (<span class="k">int64_t</span> i = <span class="n">0</span>; i &lt; n; ++i) src[i] = (<span class="k">uint8_t</span>)(<span class="s">"osir compila "</span>[i % <span class="n">13</span>] + (i / <span class="n">4096</span>) % <span class="n">3</span>);
+
+    <span class="k">int64_t</span> nb = (n + <span class="n">65535</span>) / <span class="n">65536</span>;        <span class="c">// bloques de 64 KiB</span>
+    <span class="k">int64_t</span> cap = n + n / <span class="n">255</span> + <span class="n">16</span> * nb;     <span class="c">// lo que puede ocupar en el peor caso</span>
+    <span class="k">uint64_t</span>* starts = <span class="f">malloc</span>(nb * <span class="k">sizeof</span> *starts);
+    <span class="k">uint8_t</span>* data = <span class="f">malloc</span>(cap);
+    <span class="k">uint64_t</span> m = <span class="f">lz4_encode_parallel</span>(src, n, starts, nb, data, cap, <span class="n">8</span>);
+    <span class="k">if</span> (m == UINT64_MAX) { <span class="f">fprintf</span>(stderr, <span class="s">"no cabe\n"</span>); <span class="k">return</span> <span class="n">1</span>; }
+
+    <span class="k">uint8_t</span>* out = <span class="f">malloc</span>(n);
+    <span class="f">lz4_decode</span>(starts, nb, data, (<span class="k">int64_t</span>)m, out, n);
+    <span class="f">printf</span>(<span class="s">"%lld -&gt; %llu bytes, %s\n"</span>, (<span class="k">long</span> <span class="k">long</span>)n, (<span class="k">unsigned</span> <span class="k">long</span> <span class="k">long</span>)m,
+           <span class="f">memcmp</span>(src, out, n) == <span class="n">0</span> ? <span class="s">"iguales"</span> : <span class="s">"distintos"</span>);
+    <span class="k">return</span> <span class="n">0</span>;
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">.</span> instalado/env
+<span class="f">clang</span> <span class="t">-O2</span> comprime.c <span class="t">-I</span><span class="s">"$OSIR/lib/compress"</span> <span class="v">$(pkg-config --cflags --libs lz4osir)</span> <span class="t">-o</span> comprime
+./comprime</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>1048576 -&gt; … bytes, iguales</code></pre></figure>
+<p><code>starts</code> guarda dónde empieza cada bloque comprimido. Hace falta para descomprimir en paralelo, así que consérvalo junto a los datos.</p>
+<h2 id="qué-esperar">Qué esperar<a aria-label="Enlace a esta sección" class="ancla" href="#qué-esperar">#</a></h2>
+<p><strong>Los programas,</strong> frente a los de siempre en un M4, con ficheros grandes. Más de 1, gana OSIR:</p>
+<div class="tabla"><table><thead><tr><th>Programa</th><th style="text-align:right">Comprimir</th><th style="text-align:right">Descomprimir</th></tr></thead><tbody>
+<tr><td><code>lz4-osir</code> frente a <code>lz4</code> 1.11.1</td><td style="text-align:right">1,5–2,0×</td><td style="text-align:right">2,3–3,5×</td></tr>
+<tr><td><code>lz4-osir -T1</code> frente a <code>lz4 -T1</code></td><td style="text-align:right">1,3–1,8×</td><td style="text-align:right">—</td></tr>
+<tr><td><code>zstd-osir</code> frente a <code>zstd -3</code> 1.6.0</td><td style="text-align:right">2,0×</td><td style="text-align:right">3,2×</td></tr>
+<tr><td><code>zstd-osir</code> frente a <code>zstd -3 -T0</code></td><td style="text-align:right">1,0×</td><td style="text-align:right">—</td></tr>
+<tr><td><code>zstd-osir -T1</code> frente a <code>zstd -3 -T1</code></td><td style="text-align:right"><strong>0,85×</strong></td><td style="text-align:right">—</td></tr></tbody></table></div>
+<p><code>zstd-osir</code> descomprime así de rápido sus propios ficheros. Los hechos con <code>zstd -3</code> los abre a 2,0×.</p>
+<p>En un Ryzen 5 3600 con 4 hilos, <code>lz4-osir</code> va a 3,8× comprimiendo y a 2,1× descomprimiendo, pero contra un <code>lz4</code> 1.9.4, que solo usa un hilo. <code>zstd-osir</code> va ahí a 2,8× y 2,2× frente a <code>zstd -3</code>, y a 0,94× al comprimir si <code>zstd</code> usa también los 4 hilos. Los ficheros de <code>zstd</code> los abre a 1,75×.</p>
+<p><strong>La biblioteca de C,</strong> frente a <code>liblz4</code> con los mismos hilos, descomprime algo más rápido en un M4 (1,08–1,15×) y más lento en un i5-9500T (0,82×). Comprimiendo va por detrás en el M4 (0,80–0,85×).</p>
+<p>Mídelo con tus datos antes de cambiar.</p>
+<p>Para pesos de modelos en <code>bf16</code>, <code>float_exp3</code> y <code>float_ans</code> comprimen sin pérdida y se descomprimen en paralelo. Todos los códecs están en la <a href="../docs/guia.html#4-la-biblioteca-de-compresión">guía de uso</a>.</p>
+<p>Este es el último tutorial. Para consultar algo concreto, ve a <a href="../docs/index.html">la documentación</a>.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="paquete.html"><span>Anterior<b>Un paquete para C, Java y Rust</b></span></a><span></span></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#como-programa">Como programa</a></li><li class="n2"><a href="#como-biblioteca-de-c">Como biblioteca de C</a></li><li class="n2"><a href="#qué-esperar">Qué esperar</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../studio.html">Studio</a> <a href="../por-dentro.html">Por dentro</a> <a href="../docs/guia.html">Guía de osirc</a> <a href="../docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

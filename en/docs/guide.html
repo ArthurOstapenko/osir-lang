@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>osirc guide · OSIR</title>
+<meta content="Installation, every command and option, compression, hints and limits." name="description"/>
+<link href="../../docs/guia.html" hreflang="es" rel="alternate"/>
+<link href="guide.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/guia.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="guide.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Start here</p><h1>osirc guide</h1><p class="entrada">Installation, every command and option, compression, hints and limits.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a aria-current="page" href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="aviso" lang="en">The <a href="../../docs/guia.html">Spanish original</a> has changed since this translation: 3. Órdenes.</p><p class="titulo-original">Guide to using <code>osirc</code></p><p>How to build the compiler, write an OSIR program, turn it into a native library and call it from C. Also how to use the compression library and the author's hints. The full semantics is in <a href="https://github.com/ploybot-ai/osir-lang/tree/v1.0.0/spec"><code>spec/</code></a>, and the measurements are in docs/07.</p>
+<h2 id="1-requisitos-e-instalación">1. Requirements and installation<a aria-label="Link to this section" class="ancla" href="#1-requisitos-e-instalación">#</a></h2>
+<ul>
+<li>Stable Rust (edition 2024) and <code>cargo</code>. It is tested with Rust 1.99.</li>
+<li><code>clang</code> on the <code>PATH</code>, which compiles the LLVM IR that <code>osirc</code> generates. Measured with Apple clang 21 on an Apple M4. On x86-64, <code>-march=native</code> is used.</li>
+<li>macOS (ARM64) or Linux. Metal only exists on macOS, and CUDA needs Linux with an NVIDIA GPU. Windows is not supported.</li></ul>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">cargo</span> build <span class="t">--release</span> <span class="t">-p</span> osirc
+<span class="f">export</span> PATH=<span class="s">"$PWD/target/release:$PATH"</span>
+<span class="f">osirc</span> <span class="t">--help</span></code></pre></figure>
+<p>To have <code>osirc</code> on the <code>PATH</code> and the compression library ready for C, Java and Rust, the repository itself installs as a package (section 7):</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code>target/release/osirc install .
+target/release/osirc install . --path=lib/compress
+. ~/.osir/env</code></pre></figure>
+<p><code>osirc &lt;orden&gt; --help</code> explains each command and its options. The exit codes are:</p>
+<ul>
+<li>0: success;</li>
+<li>1: an error in the program, in reading or writing, parsing, verification, lowering or clang;</li>
+<li>2: incorrect usage;</li>
+<li>70: internal error.</li></ul>
+<h2 id="2-un-primer-programa">2. A first program<a aria-label="Link to this section" class="ancla" href="#2-un-primer-programa">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/ejemplos/primero.osir"><code>primero.osir</code></a> has two functions:</p>
+<ul>
+<li><code>axpy</code>: <code>z[i] = a · x[i] + y[i]</code>;</li>
+<li><code>sum_sq</code>: sum of squares.</li></ul>
+<figure class="codigo"><pre tabindex="0"><code>fn axpy&lt;RX, RY, RO&gt;(x: slice&lt;RX, shr, f32&lt;ieee754&gt;&gt;, y: slice&lt;RY, shr, f32&lt;ieee754&gt;&gt;, z: slice&lt;RO, mut, f32&lt;ieee754&gt;&gt;, a: f32&lt;ieee754&gt;, sx: st&lt;RX&gt;, sz: st&lt;RO&gt;) -&gt; (sx': st&lt;RX&gt;, sz': st&lt;RO&gt;)
+where disjoint(RX, RO), disjoint(RY, RO), len(x) == len(z), len(y) == len(z)
+{
+  (%p, %q) = par_map&lt;RX, RO&gt;(in = (x, sx), out = (z, sz)) |%i, %v| {
+    %m = f32.mul&lt;ieee754&gt;(a, %v)
+    %s = f32.add&lt;ieee754&gt;(%m, y[%i])
+    yield %s
+  }
+  return (%p, %q)
+}</code></pre></figure>
+<p>The essentials:</p>
+<ul>
+<li><strong>Regions and tokens.</strong> Each slice lives in a region (<code>RX</code>, <code>RO</code>…). The <code>st&lt;R&gt;</code> tokens order the reads and writes of that region.</li>
+<li><strong>Disjointness.</strong> <code>where disjoint(RX, RO)</code> asserts that the regions do not overlap. The verifier requires it in order to parallelize (<a class="diagnostico" href="errors.html#E203"><code>E203</code></a>) and to read one region by index while another is written (<a class="diagnostico" href="errors.html#E207"><code>E207</code></a>). The backend uses it to mark pointers <code>noalias</code>.</li>
+<li><strong>Lengths.</strong> <code>len(x) == len(z)</code> is checked once on entry. If it does not hold, the program traps: it never writes out of bounds.</li>
+<li><strong>Indexed reads.</strong> <code>y[%i]</code> traps if <code>%i</code> is out of range; it is never undefined behavior. The backend removes the check when it can deduce it: the loop variable, an index bounded with <code>select</code>/<code>min</code>, the offset of a row.</li>
+<li><strong>Numeric semantics.</strong> It goes in the type and in each operation. <code>ieee754</code> is strict, in order. <code>reassoc(ulp=4)</code> allows reordering a sum (in vectors and across threads) with a bounded error. Integers carry <code>wrap</code>, <code>trap</code> or <code>sat</code>. Details in <a href="numerics.html"><code>numeric-semantics.md</code></a>.</li></ul>
+<p>Verify, see the plan and compile:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> verify docs/ejemplos/primero.osir
+<span class="f">osirc</span> plan <span class="t">--threads</span>=4 docs/ejemplos/primero.osir
+<span class="f">mkdir</span> <span class="t">-p</span> build
+<span class="f">osirc</span> build-lib <span class="t">--threads</span>=4 docs/ejemplos/primero.osir <span class="t">-o</span> build/libprimero.dylib</code></pre></figure>
+<p>On Linux, the library is <code>build/libprimero.so</code>. <code>build-lib</code> leaves its header <code>libprimero.h</code> next to it. Each slice is passed as a pointer and a length; tokens do not appear.</p>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="k">void</span> <span class="f">axpy</span>(<span class="k">const</span> <span class="k">float</span>* x, <span class="k">int64_t</span> x_len, <span class="k">const</span> <span class="k">float</span>* y, <span class="k">int64_t</span> y_len, <span class="k">float</span>* z, <span class="k">int64_t</span> z_len, <span class="k">float</span> a);
+<span class="k">float</span> <span class="f">sum_sq</span>(<span class="k">const</span> <span class="k">float</span>* x, <span class="k">int64_t</span> x_len);</code></pre></figure>
+<p><code>primero.c</code> uses it:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">clang</span> <span class="t">-O2</span> docs/ejemplos/primero.c <span class="t">-Ibuild</span> <span class="t">-Lbuild</span> <span class="t">-lprimero</span> <span class="t">-Wl</span>,-rpath,build <span class="t">-o</span> build/primero
+build/primero</code></pre></figure>
+<p>It should print <code>z[10] = 11, suma de cuadrados de x = 8.32084e+07</code>. The test guia.rs repeats these steps.</p>
+<h2 id="3-órdenes">3. Commands<a aria-label="Link to this section" class="ancla" href="#3-órdenes">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Command</th><th>What it is for</th></tr></thead><tbody>
+<tr><td><code>parse</code></td><td>Parses and prints the module in canonical form.</td></tr>
+<tr><td><code>verify</code></td><td>Verifies and shows the diagnostics, one per fault and with its file and line (<code>--format=json</code> for tools, syntax errors included). With <code>--target=metal</code> or <code>cuda</code> it also says what that GPU does not support, and with <code>--target=auto</code>, which loops stay on the CPU and why. The codes are in <a href="errors.html"><code>verifier-invariants.md</code></a>.</td></tr>
+<tr><td><code>plan</code></td><td>Shows the plan (YAML) and explains each decision: threads, versions by size, work splitting. With <code>--config</code>, the scenarios.</td></tr>
+<tr><td><code>advise</code></td><td>Says where an optimization strategy applies and which operation it recommends, with file and line (<code>--format=json</code> for tools). The codes are in <a href="advice.html"><code>advise.md</code></a>.</td></tr>
+<tr><td><code>emit-llvm</code></td><td>Generates the LLVM IR (<code>-o file.ll</code>).</td></tr>
+<tr><td><code>build-lib</code></td><td>Compiles with clang to a dynamic library and writes its C header. With <code>--java</code>, also the Java FFM class, and with <code>--rust</code>, a Rust module that loads it.</td></tr>
+<tr><td><code>build-exe</code></td><td>Compiles an executable program. The module has to define <code>main</code> (<a href="io.html"><code>io.md</code></a>).</td></tr>
+<tr><td><code>run</code></td><td>Runs a function without waiting for it to compile, with its arguments on the command line, and switches to native code if the work lasts. A program with <code>main</code> is compiled the first time, saved and run with its input and its arguments (<code>-- ARGUMENTS</code>). It is a separate option for trying things right away (<a href="run.html"><code>run.md</code></a>).</td></tr>
+<tr><td><code>emit-bindings</code></td><td>Only the C header or the Java FFM bindings.</td></tr>
+<tr><td><code>emit-gpu</code></td><td>Generates the kernel code so you can see it or use it yourself: Metal (<code>--target=metal</code>) or CUDA C (<code>--target=cuda</code>; <code>ptx</code> is the same).</td></tr>
+<tr><td><code>import-llvm</code></td><td>Imports LLVM IR and prints it as OSIR.</td></tr>
+<tr><td><code>optimize</code></td><td>Decides for the whole program with its real workload: it sees where the time goes, tries threads, constants, branches, per-size kernels and the program's own options, and saves what it proves to win (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/optimize.md"><code>optimize.md</code></a>).</td></tr>
+<tr><td><code>observe</code>, <code>look</code></td><td>Show where a program is while it runs, which lines take the time, what it waits for and how the machine is doing. The program does not change (<a href="observe.html"><code>observe.md</code></a>). With <code>--count=FUNCTION</code>, <code>observe</code> compiles another copy that counts how many times it goes through each line and with which values.</td></tr>
+<tr><td><code>compare</code></td><td>Measures another version of the program, or of a single function in OSIR, C or binary, against the current one, and checks that the result is the same.</td></tr>
+<tr><td><code>machine</code>, <code>mcp</code></td><td>The processor and how the machine is doing now, and an MCP server so that an agent can use these commands.</td></tr>
+<tr><td><code>tune-cpu</code>, <code>tune-dot-relu</code></td><td>Calibrate on the local machine and save a profile for <code>--cpu-profile</code> / <code>--dot-relu-profile</code>.</td></tr>
+<tr><td><code>tune-trials</code></td><td>Reads timings from standard input and says which variant wins.</td></tr>
+<tr><td><code>install</code>, <code>uninstall</code></td><td>Install a package from GitHub (programs, libraries, C headers, Java classes and Rust crates) and uninstall it (section 7).</td></tr>
+<tr><td><code>list</code>, <code>env</code></td><td>List the installed packages and show how to load the environment.</td></tr>
+<tr><td><code>launch</code></td><td>Compiles a package for the machine's CPU, threads and memory the first time, saves it and runs its program, with <code>/livez</code> and <code>/readyz</code> probes, JSON profiles (<code>osir-launch.json</code>) and a validation phase that also warms up. It is the startup of the production Docker image (<a href="docker.html"><code>produccion-docker.md</code></a>).</td></tr>
+<tr><td><code>emit-llm-engine</code>, <code>emit-qmatvec</code></td><td>Generate the LLVM of the quantized matrix-vector product of the model engine.</td></tr></tbody></table></div>
+<p>Common options of <code>plan</code>, <code>emit-llvm</code> and <code>build-lib</code>:</p>
+<div class="tabla"><table><thead><tr><th>Option</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>--threads=N</code></td><td>CPU threads (1 by default). The <code>par_*</code> loops, the reassociable <code>fold</code>s and the segments of <code>theta_seq</code> are split among them.</td></tr>
+<tr><td><code>--target=cpu|auto</code></td><td>Target of <code>build-lib</code>. <code>cpu</code> is the default. <code>auto</code> adjusts the threads and splits the loops between the CPU and the GPU, Metal or CUDA (<a href="devices.html"><code>reparto-dinamico.md</code></a>). It also accepts <code>metal</code>, <code>ptx</code> and <code>spirv</code>, but they are only useful for viewing the plan: the library comes out for the CPU, without using the GPU and with fewer loops split among threads.</td></tr>
+<tr><td><code>--runtime-table</code></td><td>The size thresholds go in a table that the program loads when it runs (<a href="decision-table.html"><code>tabla-decisiones.md</code></a>).</td></tr>
+<tr><td><code>--config=FILE</code>, <code>--scenario=NAME</code></td><td>Compiles for a deployment described in JSON (<a href="scenarios.html"><code>config-escenarios.md</code></a>).</td></tr>
+<tr><td><code>--variant=FUNCTION:BRANCH</code></td><td>Fixes at compile time the branch of each <code>variant</code> (<a href="variants.html"><code>variant.md</code></a>).</td></tr>
+<tr><td><code>--cpu-profile=FILE</code></td><td>Uses an <code>optimize</code> or <code>tune-cpu</code> profile. Also in <code>build-exe</code>.</td></tr>
+<tr><td><code>--lines</code></td><td>Adds which line of the <code>.osir</code> each instruction comes from, for <code>observe</code> and debuggers. Also in <code>build-exe</code>. The instructions are the same.</td></tr>
+<tr><td><code>--replace=FUNCTION:FILE</code></td><td>Replaces a function with the one in a <code>.osir</code>, <code>.c</code>, <code>.ll</code>, <code>.s</code> or <code>.o</code>. Also in <code>build-exe</code>. OSIR does not verify the one you put in.</td></tr>
+<tr><td><code>--recipes=FILE,...</code></td><td><a href="recipes.html">Recipe</a> libraries that are added before the program, in that order.</td></tr>
+<tr><td><code>--units=check|observe|off</code></td><td>Checks the units of the <a href="quantities.html">quantities</a> (by default), reports without rejecting, or does not look at them.</td></tr>
+<tr><td><code>--samples=DIR</code></td><td>Real data with which a <code>strategy</code> checks its <a href="recipes.html#límites-de-calidad">quality limits</a>.</td></tr>
+<tr><td><code>--cache-dir=DIR</code></td><td>Reuses compiled objects (or the <code>OSIRC_CACHE</code> variable).</td></tr>
+<tr><td><code>OSIRC_RUNTIME_CACHE</code> (variable)</td><td>Without <code>--cache-dir</code>, the thread runtime and the device runtime are compiled only once, in <code>~/Library/Caches/osirc/runtime</code> on macOS or <code>~/.cache/osirc/runtime</code> on Linux, and are reused as long as neither osirc nor clang changes. The library comes out byte for byte the same. <code>OSIRC_RUNTIME_CACHE=DIR</code> changes the directory and <code>OSIRC_RUNTIME_CACHE=0</code> compiles them again for each library.</td></tr>
+<tr><td><code>OSIRC_GATHER</code> (variable)</td><td>On x86-64, osirc measures whether the instructions that read through indices (<em>gathers</em>) win on this CPU and, if they do not, it does not use them. It measures once per CPU and clang version, and keeps the answer in <code>~/.cache/osirc/gather</code> on Linux or <code>~/Library/Caches/osirc/gather</code> on macOS. Deleting that folder makes it measure again. <code>OSIRC_GATHER=si</code> or <code>OSIRC_GATHER=no</code> fixes the answer.</td></tr>
+<tr><td><code>OSIRC_RUN_CACHE</code> (variable)</td><td><code>run</code> saves the libraries and executables it compiles in <code>~/Library/Caches/osirc/run</code> on macOS or <code>~/.cache/osirc/run</code> on Linux (<a href="run.html"><code>run.md</code></a>). <code>OSIRC_RUN_CACHE=DIR</code> changes the directory and <code>OSIRC_RUN_CACHE=0</code> saves nothing.</td></tr>
+<tr><td><code>--advice=off</code></td><td><code>build-lib</code> and <code>build-exe</code> warn on stderr about optimizations that give the same result and won at all measured sizes. With this option they stay quiet. The generated code is the same.</td></tr>
+<tr><td><code>--time-passes</code></td><td>Times per phase and peak memory on stderr.</td></tr>
+<tr><td><code>--no-opt</code>, <code>--baseline</code>, <code>--no-disjoint</code>, <code>--ignore-cpu-hints</code></td><td>Ablations for measuring: without optimizing the module, reference plan, without <code>noalias</code>, without CPU hints.</td></tr></tbody></table></div>
+<h2 id="4-la-biblioteca-de-compresión">4. The compression library<a aria-label="Link to this section" class="ancla" href="#4-la-biblioteca-de-compresión">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/tree/main/lib/compress"><code>lib/compress/</code></a> is written in OSIR. Each file explains the container format in its header.</p>
+<div class="tabla"><table><thead><tr><th>Codec</th><th>What it does</th><th>Result on an M4 (docs/07 §6.3, except where noted)</th></tr></thead><tbody>
+<tr><td><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/lz4.osir"><code>lz4.osir</code></a></td><td>LZ4 in 64 KiB blocks, with the LZ4 block format: it interoperates with <code>liblz4</code> in both directions. With several threads, it compresses and decompresses the blocks in parallel. Each compressed block comes out with the same bytes as in liblz4 1.11.1.</td><td>Against liblz4 with the same threads: it decompresses at 1.08–1.15× on the M4 and at 0.82× on an i5-9500T, both with 1 thread, and compresses at 0.80–0.85× on the M4 (§5.50, §5.80 and §5.91).</td></tr>
+<tr><td><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/lz4_cli.osir"><code>lz4_cli.osir</code></a></td><td>The <code>lz4-osir</code> program, with the usual options of <code>lz4</code>. It reads, computes and writes at the same time with <a href="io.html"><code>io.stream</code></a>.</td><td>Against the <code>lz4</code> 1.11.1 program on the M4, with the output in memory: it compresses at 1.5–2.0× (1.3–1.8× with <code>-T1</code>) and decompresses at 2.3–3.5×. The file comes out around 2% smaller (§5.169).</td></tr>
+<tr><td><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/zstd.osir"><code>zstd.osir</code></a> and <a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/zstd_cli.osir"><code>zstd_cli.osir</code></a></td><td>The <code>zstd-osir</code> program: it compresses and decompresses in the <code>zstd</code> format, without dictionaries and with a single level. It cuts the input into independent 2 MiB frames, which are decompressed at the same time.</td><td>Against the <code>zstd</code> 1.6.0 program on the M4, with the output in memory: it compresses at 2.0× <code>zstd -3</code>, the same as with <code>-T0</code>, and at 0.85× with one thread. It decompresses its own files at 3.2× and those of <code>zstd</code> at 2.0×. They take between 1.6% less and 0.5% more space (§5.185 and §5.188).</td></tr>
+<tr><td><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/float_exp3.osir"><code>float_exp3.osir</code></a></td><td>Lossless bf16 weights: sign and mantissa in one byte, and the exponent in 3 bits (the 7 most frequent ones and an escape). Each weight is decompressed without looking at the others.</td><td>11.4 bits per weight, against 12.5 for zstd. It decompresses at 6.8–7.2 GB/s with 8 threads, 8.3–8.9× zstd -1.</td></tr>
+<tr><td><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/float_ans.osir"><code>float_ans.osir</code></a></td><td>Lossless bf16 weights, with the exponent in rANS in blocks of 4096.</td><td>10.6 bits per weight (7% less than <code>float_exp3</code>). It decompresses at 7.0–7.1 GB/s with 8 threads, 8.6–8.8× zstd -1 (§5.40).</td></tr></tbody></table></div>
+<p>To compile it and use it from C:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> build-lib <span class="t">--threads</span>=8 lib/compress/lz4.osir <span class="t">-o</span> build/liblz4osir.dylib
+<span class="f">clang</span> <span class="t">-O2</span> docs/ejemplos/lz4.c <span class="t">-Ibuild</span> <span class="t">-Lbuild</span> <span class="t">-llz4osir</span> <span class="t">-Wl</span>,-rpath,build <span class="t">-o</span> build/lz4
+build/lz4</code></pre></figure>
+<p>With <code>--threads=8</code>, <code>lz4_encode</code> already splits the blocks among threads. To choose
+the number of threads in each call from C or C++, include <a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/lz4_parallel.h"><code>lz4_parallel.h</code></a>
+after the generated header. The example assumes that both are on the include
+path. The library must link the parallel runtime, as in the
+<code>--threads=8</code> build above.</p>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="k">#include</span> <span class="s">"liblz4osir.h"</span>
+<span class="k">#include</span> <span class="s">"lz4_parallel.h"</span>
+
+<span class="c">// Inside the function that compresses:</span>
+<span class="k">int64_t</span> nb = n == <span class="n">0</span> ? <span class="n">1</span> : (n + <span class="n">65535</span>) / <span class="n">65536</span>;   <span class="c">// 64 KiB blocks</span>
+<span class="k">int64_t</span> cap = n + n / <span class="n">255</span> + <span class="n">16</span> * nb;              <span class="c">// LZ4 worst case</span>
+<span class="k">uint64_t</span> m = <span class="f">lz4_encode_parallel</span>(src, n, starts, nb, data, cap, <span class="n">8</span>);
+<span class="k">if</span> (m != UINT64_MAX) <span class="f">lz4_decode</span>(starts, nb, data, (<span class="k">int64_t</span>)m, out, n);</code></pre></figure>
+<p>The header requires C11 or C++11 and the full interface generated by <code>osirc</code>. The last argument gives the number of threads. With one thread or a single non-empty block, the sequential path writes directly to the output if the worst case fits. If less space remains, it uses a one-block temporary and checks the size before copying. The buffers must be disjoint and <code>nb</code> must match the number of blocks. If it returns <code>UINT64_MAX</code>, discard <code>starts</code> and <code>data</code>: they may be incomplete. In parallel, the auxiliary space for gathering the blocks is limited to 4.02 MiB, in addition to the table (16 KiB) of each task. The workers take one block at a time and reset the table in each block. Generate the library and its header with the <code>lz4.osir</code> of the same version as <code>lz4_parallel.h</code>, which calls its per-block functions. <code>lz4_encode_dense</code> keeps the previous match search.</p>
+<p><strong>Optional fast mode.</strong> To prioritize compression speed, replace
+the call with <code>lz4_encode_fast(src, n, starts, nb, data, cap, 8)</code>. It uses
+the same arguments, format, error check and decompressor. The
+search skips candidates and can produce considerably larger outputs: in the
+M4 benchmark, 44% more
+bytes than liblz4 on source code and 2.71 times the size on mixed data.
+The fast table takes 8 KiB per task. Rebuild the library and the clients
+with the same version of <code>lz4_parallel.h</code>: <code>lz4_fast_block</code> requires
+1,024 <code>uint64_t</code> entries initialized to zero.
+The original content is recovered in full. Only store or transmit the
+first <code>m</code> bytes of <code>data</code>; the rest may contain temporary data.</p>
+<p>The complete example is <a href="https://github.com/ploybot-ai/osir-lang/blob/main/docs/ejemplos/lz4.c"><code>lz4.c</code></a>. A corrupt block traps or gives bad bytes, but never reads or writes out of bounds.</p>
+<h2 id="5-decir-al-compilador-lo-que-sabe-el-autor">5. Telling the compiler what the author knows<a aria-label="Link to this section" class="ancla" href="#5-decir-al-compilador-lo-que-sabe-el-autor">#</a></h2>
+<p>Hints (<code>hint.*</code>) do not change the result of the program, only how it is compiled (EPI-HINT).</p>
+<ul>
+<li><p><strong><code>hint.volume(%n, lo..hi, typical = t, name = "pedidos")</code>.</strong> The expected size of a magnitude. It trims the size versions that will never be used, and with <code>name</code> a scenario can set it.</p></li>
+<li><p><strong><code>hint.strategy(...)</code>.</strong> Fixes the CPU strategy of a row function for some dimensions.</p></li>
+<li><p><strong><code>hint.inline()</code>.</strong> At the root of a function: each call is replaced by its body. It lets you split a hot loop into functions without paying for the call, in exchange for more code.</p></li>
+<li><p><strong><code>hint.likely(%c, p)</code> and <code>hint.selectivity</code>.</strong> The probability of a condition. With it, the CPU decides whether to compute with branches or without them.</p></li>
+<li><p><strong><code>variant</code>.</strong> It is not a hint: its branches can give different results, and choosing is the author's decision. When there are two algorithms and each one wins in some cases, the author gives both and the condition, which can query the machine (<code>env.mem_available</code>, <code>env.cpu_threads</code>, <code>env.cache_l2_bytes</code>…). It is evaluated once (<code>once</code>) or on each call. See <a href="variants.html"><code>variant.md</code></a>.</p></li>
+<li><p><strong>JSON scenarios (<code>--config</code>).</strong> Several deployments of the same program, for example 80 clients versus 10,000, with their sizes and their machine. See <a href="scenarios.html"><code>config-escenarios.md</code></a> and <a href="https://github.com/ploybot-ai/osir-lang/tree/v1.0.0/examples/escenarios"><code>examples/escenarios/</code></a>.</p></li>
+<li><p><strong>Recipes (<code>schedule</code>).</strong> They say how to execute a tensor graph: what is fused, what is reused and which variants are measured at compile time (<code>autotune</code>). A <code>strategy</code> can also swap an algorithm for an approximate one, within the quality limits that the author sets. See <a href="recipes.html"><code>recipes.md</code></a>.</p></li></ul>
+<p><code>osirc advise</code> points out where some of these decisions apply.</p>
+<p>Without hints, the compiler decides only what it can decide at run time. For example, in a dense layer it chooses between the version for each short row size and the general one with a <code>switch</code> on the actual size.</p>
+<h2 id="6-medir">6. Measuring<a aria-label="Link to this section" class="ancla" href="#6-medir">#</a></h2>
+<p>To find out where a program's time goes and whether another version is faster:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> observe examples/observa/primos.osir -- 3000000
+<span class="f">osirc</span> observe <span class="t">--count</span>=es_primo examples/observa/primos.osir -- 3000
+<span class="f">osirc</span> compare examples/observa/primos.osir <span class="t">--function</span>=es_primo <span class="t">--with</span>=examples/observa/es_primo.osir -- 200000</code></pre></figure>
+<p>Each change that can affect speed is measured paired:</p>
+<ul>
+<li>versions in the same process, in random order;</li>
+<li>an identical copy as an A/A control;</li>
+<li>code aligned to 64 bytes;</li>
+<li>the median of the ratio.</li></ul>
+<p>The measurement programs are in <a href="https://github.com/ploybot-ai/osir-lang/tree/v1.0.0/benchmarks"><code>benchmarks/</code></a> (<code>run_*.sh</code>), and the reports in <code>benchmarks/results/</code>. The quality gate is <code>scripts/check.sh</code>: clippy, the Rust tests and the engine's Python tests, differential <em>fuzzing</em> and the byte-for-byte comparison of the output of the examples with the last commit (<code>IR_BASE</code> picks another). A different output warns, but is not a failure except with <code>IR_STRICT=1</code>. <code>FAST=1</code> skips the last two steps.</p>
+<h2 id="7-instalar-un-paquete-de-github">7. Installing a package from GitHub<a aria-label="Link to this section" class="ancla" href="#7-instalar-un-paquete-de-github">#</a></h2>
+<p><code>osirc install</code> downloads a repository, compiles it on this machine and leaves it ready in <code>~/.osir</code> (or in <code>--prefix</code>): the programs in <code>bin/</code>, each library in <code>lib/</code> with its header in <code>include/</code> and its pkg-config <code>.pc</code>, its Java class in <code>java/</code> and its Rust crate in <code>rust/</code>. The full format is in <a href="packages.html"><code>paquetes.md</code></a>.</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> install owner/repository                   <span class="c"># or github.com/…, a git URL, ./dir</span>
+<span class="f">osirc</span> install owner/repository <span class="t">--ref</span>=v1.0        <span class="c"># a branch or tag</span>
+<span class="f">osirc</span> install owner/repository@1.0               <span class="c"># the same (also tries v1.0)</span>
+<span class="f">osirc</span> install ploybot-ai/osir-lang/lib/compress       <span class="c"># only compression: lz4-osir, zstd-osir and lz4osir for C, Java and Rust</span>
+<span class="f">osirc</span> install osir-llm                           <span class="c"># model runner: osir-llm qwen3.5 "Hello"</span>
+<span class="f">osirc</span> install ./dir -- program arguments         <span class="c"># runs it once at the end, to leave something already computed</span>
+<span class="f">osirc</span> list                                       <span class="c"># what is installed</span>
+<span class="f">.</span> ~/.osir/env                                    <span class="c"># PATH, PKG_CONFIG_PATH, CLASSPATH</span></code></pre></figure>
+<p>The repository says what it installs in <code>osir.json</code>:</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{
+  <span class="v">"osir_package"</span>: <span class="n">1</span>,
+  <span class="v">"name"</span>: <span class="s">"primero"</span>,
+  <span class="v">"version"</span>: <span class="s">"1.0.0"</span>,
+  <span class="v">"libraries"</span>: [{<span class="v">"name"</span>: <span class="s">"primero"</span>, <span class="v">"source"</span>: <span class="s">"src/primero.osir"</span>, <span class="v">"threads"</span>: <span class="n">4</span>,
+                 <span class="v">"java_package"</span>: <span class="s">"org.ejemplo"</span>}],
+  <span class="v">"programs"</span>: [{<span class="v">"name"</span>: <span class="s">"primero-demo"</span>, <span class="v">"sources"</span>: [<span class="s">"examples/primero.c"</span>]}]
+}</code></pre></figure>
+<p>Without <code>osir.json</code>, each <code>.osir</code> in the root and in <code>src/</code> is a library. Then:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code>primero-demo                                          <span class="c"># the program</span>
+<span class="f">clang</span> app.c <span class="v">$(pkg-config --cflags --libs primero)</span>     <span class="c"># from C</span>
+<span class="f">java</span> <span class="t">--enable-native-access</span>=ALL-UNNAMED App.java      <span class="c"># from Java</span></code></pre></figure>
+<p>In Java, <code>new Primero(arena)</code> loads the installed library, without being told the path (<code>import org.ejemplo.Primero;</code>). Reinstalling updates it and removes what the new version no longer has. <code>osirc uninstall primero</code> removes everything. If something fails, nothing is installed, and a file of another package, or one that <code>osirc</code> did not install, is never overwritten. The test install.rs repeats these steps with a local git repository.</p>
+<h2 id="8-límites-conocidos">8. Known limits<a aria-label="Link to this section" class="ancla" href="#8-límites-conocidos">#</a></h2>
+<p>The limits of each GPU come from compiling the <a href="instructions.html#qué-falta-por-implementar">instruction catalog</a>, which has the full list. With <code>emit-gpu</code>, what the target does not support gives an error; with <code>build-lib --target=auto</code>, that loop stays on the CPU.</p>
+<p>To find out for your own program without generating anything:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify <span class="t">--target</span>=metal programa.osir   <span class="c"># or cuda: everything that GPU does not support, with its line</span>
+<span class="f">osirc</span> verify <span class="t">--target</span>=auto programa.osir    <span class="c"># which loops stay on the CPU and why</span></code></pre></figure>
+<ul>
+<li><strong>Metal.</strong> It has no <code>f64</code> or 128-bit integers. <code>exp</code>, <code>log</code> and <code>pow</code> require <code>approx</code>, and there are no in-order IEEE reductions. <code>variant</code>, <code>par_compact</code>, <code>compress(R, …)</code> and spans (<code>spans</code>) do have Metal code in <code>emit-gpu</code>; with <code>--target=auto</code>, spans and compressed data stay on the CPU.</li>
+<li><strong>CUDA.</strong> Tested on an NVIDIA L4 (docs/10 §10). It has the same restrictions as Metal, except that it does have <code>f64</code>, without <code>exp</code>, <code>log</code> or <code>pow</code>. It also does not support <code>spans</code> or <code>compress(R, …)</code>, and <code>par_compact</code> only works with <code>build-lib --target=auto</code>.</li>
+<li><strong>SPIR-V.</strong> It only exists in the plan: no code is generated.</li>
+<li><strong>Reading what is written.</strong> A function cannot read by index a region that it also writes (<a class="diagnostico" href="errors.html#E207"><code>E207</code></a>): you have to split it into phases, as the codecs do, or read with <code>load</code> and its token. The exception is <code>theta_seq</code>, which can read from its output what it has already written; if it reads further, it traps.</li>
+<li><strong>Stops.</strong> If an operation stops the program every time it runs, such as reading <code>x[4]</code> with <code>len(x) == 4</code>, <code>verify</code> and <code>build-lib</code> warn about it (<a class="diagnostico" href="errors.html#W701"><code>W701</code></a>). What only happens with some inputs is seen when running.</li>
+<li><strong>Order of the <code>yield</code> in <code>theta_seq</code>.</strong> It is <code>yield (written value, next accumulator)</code>, and its variables are <code>|index, accumulator, element|</code>. Without names and with the same type, swapping them also verifies: <code>verify</code> and <code>build-lib</code> warn about it (<a class="diagnostico" href="errors.html#W203"><code>W203</code></a>). With <code>yield (write_out = …, next_acc = …)</code> there is no doubt.</li>
+<li><strong>Spans.</strong> <code>theta_seq</code> writes one element per iteration, except with <code>spans = src</code>: then each iteration copies a span of <code>src</code> and another of what has already been written (like an LZ4 sequence), and the <code>yield</code> gives <code>copy_at</code>, <code>copy_len</code>, <code>back_dist</code>, <code>back_len</code> and <code>next_…</code>.</li>
+<li><strong>Returned values.</strong> An exported function returns at most one value, in addition to its tokens.</li></ul>
+<p>The lessons learned are in docs/07 §6.5, and what remains to be done is in PLAN.md.</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="language.html"><span>Previous<b>The language on one page</b></span></a><a class="siguiente" href="run.html"><span>Next<b>osirc run</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#1-requisitos-e-instalación">1. Requirements and installation</a></li><li class="n2"><a href="#2-un-primer-programa">2. A first program</a></li><li class="n2"><a href="#3-órdenes">3. Commands</a></li><li class="n2"><a href="#4-la-biblioteca-de-compresión">4. The compression library</a></li><li class="n2"><a href="#5-decir-al-compilador-lo-que-sabe-el-autor">5. Telling the compiler what the author knows</a></li><li class="n2"><a href="#6-medir">6. Measuring</a></li><li class="n2"><a href="#7-instalar-un-paquete-de-github">7. Installing a package from GitHub</a></li><li class="n2"><a href="#8-límites-conocidos">8. Known limits</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

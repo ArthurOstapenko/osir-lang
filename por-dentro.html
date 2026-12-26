@@ -38,7 +38,7 @@
 </button>
 <nav aria-label="Principal" id="principal">
 <a href="motor.html">Motor LLM</a>
-<a href="index.html#p2p">Entrenar</a>
+<a href="studio.html">Studio</a><a href="index.html#p2p">Entrenar</a>
 <a href="tutoriales/index.html">Tutoriales</a>
 <a href="docs/index.html">Documentación</a>
 <a href="rendimiento.html">Rendimiento</a>
@@ -165,7 +165,14 @@ subs  x10, x10, #32</code></pre>
 </svg><dt><code>gather(salida, rows)</code></dt><dd>En un grafo de tensores, solo se calculan las filas que hacen falta, desde el principio.</dd></div>
 </dl>
 </div>
-
+<div class="faja estado">
+<h2 id="que-es-estable">Qué es estable</h2>
+<p>No todo tiene el mismo compromiso.</p>
+<div class="tabla"><table><thead><tr><th></th><th>Qué incluye</th><th>Qué se puede esperar</th></tr></thead><tbody>
+<tr><td><strong>Estable</strong></td><td><a href="docs/v1.html">Gramática de v1</a>, verificador, CPU ARM64 y x86-64, y la <a href="https://github.com/ploybot-ai/osir-lang/tree/main/lib/compress">biblioteca de compresión</a></td><td>Los programas <code>v1</code> válidos siguen siéndolo y conservan su significado. Puede cambiar el código generado, no lo que el contrato permite</td></tr>
+<tr><td><strong>En uso, puede cambiar</strong></td><td>Metal, CUDA, WebAssembly (<code>wasm32</code>), WebGPU/WGSL, SPIR-V, <a href="docs/reparto.html">reparto entre dispositivos</a>, <a href="docs/paquetes.html">paquetes</a> y <a href="docs/docker.html">arranque en Docker</a></td><td>Tienen pruebas, pero pueden cambiar sus opciones. Cada destino rechaza lo que no admite: Metal y WGSL, por ejemplo, no tienen <code>f64</code> (<a href="docs/instrucciones.html#qué-falta-por-implementar">lista</a>)</td></tr>
+<tr><td><strong>Experimental</strong></td><td><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor de modelos y servidor</a>, OSIR Studio, <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/51-entrenamiento-repartido.md">entrenamiento distribuido</a>, calibración automática, especialización y OCR en el navegador</td><td>Sirven para medir y probar. Sin compromiso de compatibilidad</td></tr></tbody></table></div>
+</div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -180,8 +187,8 @@ subs  x10, x10, #32</code></pre>
 <a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
-<nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="index.html#p2p">Entrenar</a> <a href="por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="studio.html">Studio</a> <a href="por-dentro.html">Por dentro</a> <a href="docs/guia.html">Guía de osirc</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
 </div>
 </footer>
 <dialog aria-label="Buscar en la documentación" class="buscador">

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Why OSIR is like this · OSIR</title>
+<meta content="State of the art and the alternatives that were compared." name="description"/>
+<link href="../../docs/arquitectura.html" hreflang="es" rel="alternate"/>
+<link href="architecture.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/arquitectura.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="architecture.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Design</p><h1>Why OSIR is like this</h1><p class="entrada">State of the art and the alternatives that were compared.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a aria-current="page" href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">01. State of the art, candidate architectures and the choice of OSIR</p><blockquote><p><strong>Document status:</strong> Iteration 1 (Phases 1–2: Research and design).<br/>
+<strong>Epistemological criterion:</strong> Each claim explicitly distinguishes between <strong>[Demonstrated / Empirical]</strong> (literature or production systems), <strong>[Proposal]</strong> (OSIR's design) and <strong>[Open hypothesis]</strong> (requires experimental validation).</p>
+</blockquote>
+<hr/>
+<h2 id="1-diagnóstico-del-estado-del-arte-qué-información-se-conserva-y-cuál-se-pierde">1. Diagnosis of the state of the art: what information is preserved and what is lost<a aria-label="Link to this section" class="ancla" href="#1-diagnóstico-del-estado-del-arte-qué-información-se-conserva-y-cuál-se-pierde">#</a></h2>
+<p>Before proposing a new IR it is necessary to establish which problems <strong>are already well solved</strong> and where there are structural losses of information that prevent valid optimizations.</p>
+<div class="tabla"><table><thead><tr><th>System</th><th>Base representation</th><th>Well-preserved information</th><th>Information lost or degraded</th><th>Reusable components</th></tr></thead><tbody>
+<tr><td><strong>LLVM IR</strong></td><td>Flat CFG + SSA + opaque pointers</td><td>Low-level control flow, machine arithmetic, local metadata (<code>noalias</code>, TBAA, <code>noundef</code>), ABI</td><td>Structure of loops/iteration spaces (reconstructed via SCEV), freedom of data <em>layout</em> (fixed by GEP), algebraic properties/domain invariants, separation between effect and sequential order, verifiable contracts without UB (<code>llvm.assume</code> implies UB if false)</td><td>Native backend (ISel, regalloc, scheduling, SIMD, LTO/ThinLTO, PGO, BOLT), frontend ecosystem</td></tr>
+<tr><td><strong>MLIR</strong></td><td>SSA with block arguments + regions + extensible dialects</td><td>Multilevel semantics in structured domains (<code>linalg</code>, <code>affine</code>, <code>scf</code>, <code>tensor</code>, <code>memref</code>); <strong>[Empirical 2025]</strong> recent advances with the <code>eqsat</code> dialect and DialEgg (CGO 2025) for bounded e-graphs</td><td>Semantic cohesion in general software (arbitrary aliasing, heap graphs, ownership, exceptions, dynamic dispatch); sequential order by default within blocks; no native epistemic discipline for AI contracts</td><td>Linear algebra/polyhedral dialects and lowering to GPUs/accelerators (as an optional target, not a mandatory dependency of the core)</td></tr>
+<tr><td><strong>GCC GIMPLE / RTL</strong></td><td>3-address SSA over CFG</td><td>Similar to LLVM IR, strong range analysis (EVRP) and C/C++ aliasing</td><td>Same as LLVM IR: fixed <em>layout</em>, no general ownership, no algorithmic equivalences</td><td>Engineering reference (range analysis and vectorization)</td></tr>
+<tr><td><strong>Graal IR / HotSpot C2</strong></td><td><em>Sea of Nodes</em> (control + data in one graph)</td><td>Data dependencies, speculation with guards and deoptimization (<em>deopt</em>)</td><td>Extreme <em>scheduling</em> complexity and poor cache locality. <strong>[Empirical]</strong> V8 abandoned <em>Sea of Nodes</em> for Turboshaft (CFG) after measuring ~3× more L1D cache misses (up to 7× in some phases), ~2× compile time and that in languages with many effects most nodes end up anchored to control/effect chains anyway</td><td>Model of speculative guards with safe <em>fallback</em>; a critical lesson to use contiguous in-memory arenas</td></tr>
+<tr><td><strong>Cranelift IR</strong></td><td>CFG + SSA (block params) + <em>acyclic e-graphs</em> (<code>aegraph</code>)</td><td>Fast and deterministic optimization; declarative ISLE for <em>lowering</em></td><td>No high-level regions, no high-level ownership/effects model</td><td><strong>[Empirical]</strong> Acyclic e-graphs with bounded overhead, <strong>but</strong> Chris Fallin showed that for directional rewrites multi-value barely beats directional rules; reserve e-graphs for non-directional transformations</td></tr>
+<tr><td><strong>WebAssembly</strong></td><td>Structured stack machine + linear memory</td><td>Portability, isolation, structured control</td><td>Aliasing, high-level memory types, ownership, declarative parallelism</td><td>Inspiration for a compact binary format and linear validation</td></tr>
+<tr><td><strong>Rust MIR</strong></td><td>CFG + <em>places</em> + <em>borrows/lifetimes</em></td><td>Ownership, exclusivity (<code>&amp;mut</code>), <em>lifetimes</em>, definite initialization</td><td>Algorithmic equivalences, <em>layout</em> freedom (except <code>#[repr(Rust)]</code> limited to fields within a struct, not AoS↔SoA), domain semantic contracts</td><td>Formal ownership/borrowing model as a frontend source (L2)</td></tr>
+<tr><td><strong>TVM / Halide / XLA</strong></td><td>Tensor graphs + separate <em>schedules</em></td><td>Separation of algorithm vs <em>schedule</em> (<em>tiling</em>, fusion, <em>layout</em>, parallelism)</td><td>Not suitable for general software (pointers, arbitrary mutability, I/O, exceptions, recursive structures)</td><td>Conceptual separation between <strong>semantics</strong> (<code>OSIR-Core</code>) and <strong>execution plan</strong> (<code>OSIR-Plan</code>)</td></tr>
+<tr><td><strong>RVSDG (Jlm)</strong></td><td>Value and state dependence graph with structured regions (<span class="mate">λ, γ, θ, φ</span>)</td><td>Independence between operations without artificial ordering; explicit effects as state edges; acyclic regions; <strong>[Demonstrated]</strong> <em>Predicate Continuation Normal Form</em> (Reissmann et al.) reconstructs irreducible CFGs without code explosion</td><td>No native model of epistemic contracts, free <em>layout</em> or graded ownership</td><td>Structural base of OSIR's core (stored in contiguous arenas to avoid cache misses)</td></tr>
+<tr><td><strong>egg / egglog</strong></td><td>E-graphs + <em>equality saturation</em></td><td>Multiple equivalent expressions at once without a phase-ordering problem</td><td>Combinatorial explosion if applied without global bounds; difficulty with mutable state and arbitrary cycles</td><td>Rewrite engine bounded per region</td></tr></tbody></table></div>
+<h3 id="conclusión-del-diagnóstico">Conclusion of the diagnosis<a aria-label="Link to this section" class="ancla" href="#conclusión-del-diagnóstico">#</a></h3>
+<p>Today there is no single IR that combines:</p>
+<ol>
+<li>Independence from the artificial order of instructions (without the flaws of <em>Sea of Nodes</em>).</li>
+<li>A graded model of memory, regions and effects that supports both <strong>general software and import from LLVM/C</strong> and <strong>rich guarantees generated by AI or Rust</strong>.</li>
+<li><strong>Epistemic separation of contracts</strong>: distinguishing between what is proven, what is checked at run time with a <em>fallback</em> and heuristic hints, so that a wrong claim by an AI <strong>never introduces Undefined Behavior (UB)</strong>.</li>
+<li>Freedom of <em>layout</em> and bounded algorithmic alternatives, while keeping a clean and cheap path to LLVM for native code generation.</li></ol>
+<hr/>
+<h2 id="2-comparación-argumentada-de-tres-arquitecturas-candidatas">2. Argued comparison of three candidate architectures<a aria-label="Link to this section" class="ancla" href="#2-comparación-argumentada-de-tres-arquitecturas-candidatas">#</a></h2>
+<h3 id="candidata-a--ssa-multinivel-por-dialectos-estilo-mlir-extendido-con-efectos-y-contratos">Candidate A — Multilevel SSA by dialects (MLIR style extended with effects and contracts)<a aria-label="Link to this section" class="ancla" href="#candidata-a--ssa-multinivel-por-dialectos-estilo-mlir-extendido-con-efectos-y-contratos">#</a></h3>
+<p><strong>Description:</strong> Hierarchy of SSA dialects with block arguments and structured regions (<code>osir.high</code> → <code>osir.mem</code> → <code>osir.low</code> → <code>llvm</code>). Contracts, regions and effects are modeled with attributes, operation interfaces and dedicated dialects.</p>
+<ul>
+<li><strong>Strengths:</strong>
+<ul>
+<li>Direct alignment with the existing MLIR/LLVM infrastructure; relatively direct import/export with numerical compiler ecosystems.</li>
+<li>Well-understood compilation model, with predictable compile time and no need to restructure arbitrary CFGs at low levels.</li></ul></li>
+<li><strong>Structural weaknesses:</strong>
+<ul>
+<li><strong>Sequential ordering by default:</strong> within each basic block instructions are totally ordered; recovering independence for parallelism, fusion or reordering again depends on later analyses.</li>
+<li><strong>Dialect fragmentation ("dialect soup"):</strong> combining general code (pointers, heap, exceptions, shared concurrency) with numerical code and verifiable contracts tends to end up in ad hoc interfaces that are hard to verify uniformly.</li>
+<li><strong>E-graphs as second-class citizens:</strong> representing equivalent alternatives within imperative SSA blocks requires external dialects and graph reconstruction.</li>
+<li><strong>Infrastructure cost:</strong> depending on MLIR's C++/TableGen tree imposes a heavy coupling from day one.</li></ul></li></ul>
+<hr/>
+<h3 id="candidata-b--rvsdg--cálculo-de-regionesefectos-graduados--contratos-epistémicos--e-graphs-acotados-arquitectura-en-3-capas">Candidate B — RVSDG + Graded Region/Effect Calculus + Epistemic Contracts + Bounded E-graphs (3-layer architecture)<a aria-label="Link to this section" class="ancla" href="#candidata-b--rvsdg--cálculo-de-regionesefectos-graduados--contratos-epistémicos--e-graphs-acotados-arquitectura-en-3-capas">#</a></h3>
+<p><strong>Description:</strong> Universal semantic core (<code>OSIR-Core</code>) based on the <strong>RVSDG (Regionalized Value State Dependence Graph)</strong>, where:</p>
+<ul>
+<li><p>Pure computation is a dataflow DAG without artificial sequential order.</p></li>
+<li><p>Every effect (memory, I/O, atomics, runtime, divergence) travels as <strong>explicit state-token edges</strong> typed by region (<code>st&lt;R&gt;</code>).</p></li>
+<li><p>Control is structured through nested regions (<span class="mate">λ</span> functions, <span class="mate">γ</span> selection, <span class="mate">θ</span> iteration, <span class="mate">π</span> declarative parallelism <code>par_map</code>/<code>par_reduce</code>).</p></li>
+<li><p>Contracts carry a <strong>verified epistemic label</strong> (<code>proven</code>, <code>guarded</code>, <code>hint</code>; the AI emits <code>claim</code>, which the verifier promotes or downgrades to <code>guarded</code> + <em>fallback</em>).</p></li>
+<li><p>Equivalences and e-graphs are <strong>bounded per region</strong> (Cranelift's <code>aegraph</code> style + explicit <code>alt</code> nodes with a saturation budget).</p></li>
+<li><p>The compiler separates 3 layers with a clear boundary:</p>
+<ol>
+<li><code>OSIR-Core</code> (pure semantics + effects + contracts + <em>layout</em> freedom, hardware independent).</li>
+<li><code>OSIR-Plan</code> (explicit decisions: AoS/SoA <em>layout</em>, parallelism/SIMD strategy, guard placement, selection of the <code>alt</code> alternative, specialization by PGO/autotuning).</li>
+<li><code>OSIR-Low</code> (CFG + explicit SSA ready to emit LLVM IR or Cranelift).</li></ol></li>
+<li><p><strong>Strengths:</strong></p>
+<ul>
+<li><strong>Maximum optimization freedom without falling into <em>Sea of Nodes</em>:</strong> being hierarchical and structured by regions, <em>scheduling</em> is local to each region (acyclic), avoiding the problems that led V8 to abandon <em>Sea of Nodes</em>.</li>
+<li><strong>Natural synergy with bounded e-graphs and SMT:</strong> the body of each region is a pure DAG with explicit state tokens; applying bounded <em>equality saturation</em> or discharging verification conditions to an SMT solver is direct.</li>
+<li><strong>Clean grading for interoperability:</strong> code imported from LLVM IR comes in with a conservative <code>st&lt;world&gt;</code> token (without assuming nonexistent aliasing); code generated by AI or Rust MIR comes in with disjoint regions <code>st&lt;R1&gt;</code>, <code>st&lt;R2&gt;</code> that enable immediate reordering and vectorization.</li>
+<li><strong>Suitability for AI:</strong> canonical representation as a region tree + DAGs with stable IDs, incrementally validatable per region, and safe against hallucinations through the epistemic contract system.</li></ul></li>
+<li><p><strong>Structural weaknesses:</strong></p>
+<ul>
+<li><strong>Irreducible control flow:</strong> when importing C with arbitrary <code>goto</code> or JVM bytecode with irregular jumps, restructuring (Bahmann/Reissmann) has to be applied, which may duplicate code or introduce state variables in a minority of functions (&lt;5% in real corpora according to the Jlm literature, <strong>[Empirical]</strong>).</li>
+<li><strong>Less ready-made infrastructure than MLIR:</strong> requires implementing the verifier, the <code>OSIR-Plan</code> planner and the RVSDG → CFG/LLVM IR <em>lowering</em> (mitigated by keeping a small core in Rust).</li></ul></li></ul>
+<hr/>
+<h3 id="candidata-c--ir-funcional-declarativa-con-tipos-de-refinamiento-smt-y-síntesis-imperativa">Candidate C — Functional-declarative IR with refinement types (SMT) and imperative synthesis<a aria-label="Link to this section" class="ancla" href="#candidata-c--ir-funcional-declarativa-con-tipos-de-refinamiento-smt-y-síntesis-imperativa">#</a></h3>
+<p><strong>Description:</strong> Pure functional core (ANF/CPS) with linear types for memory and refinement types discharged to SMT (Liquid/Futhark style), where the compiler synthesizes efficient imperative code.</p>
+<ul>
+<li><strong>Strengths:</strong>
+<ul>
+<li>Maximum mathematical expressiveness and very strong formal guarantees in pure/numerical domains.</li>
+<li>Makes it easier to prove algebraic equivalences and eliminate bounds checks in regular kernels.</li></ul></li>
+<li><strong>Structural weaknesses:</strong>
+<ul>
+<li><strong>Clashes head-on with the requirement of general software and interoperability (Section 17):</strong> representing mutable pointers with partial aliasing, shared-memory concurrency, exceptions, C/C++ FFI or JVM/Python runtimes within a linear purely functional calculus introduces enormous friction and usually destroys performance on mutable data structures (hash tables, trees, parsers, reused buffers).</li>
+<li><strong>SMT unpredictability:</strong> depending on an SMT solver on the critical path of compiling the whole program produces unbounded compile times and brittle failures under minimal changes.</li></ul></li></ul>
+<hr/>
+<h3 id="matriz-comparativa-resumida">Summary comparison matrix<a aria-label="Link to this section" class="ancla" href="#matriz-comparativa-resumida">#</a></h3>
+<div class="tabla"><table><thead><tr><th>Criterion</th><th style="text-align:center">Candidate A (MLIR-like SSA)</th><th style="text-align:center">Candidate B (RVSDG + Regions/Effects + bounded E-graphs)</th><th style="text-align:center">Candidate C (Functional + SMT)</th></tr></thead><tbody>
+<tr><td>Semantic preservation and ordering freedom</td><td style="text-align:center">Medium</td><td style="text-align:center"><strong>High</strong></td><td style="text-align:center">High (in pure code)</td></tr>
+<tr><td>General software (mutability, aliasing, concurrency)</td><td style="text-align:center">High</td><td style="text-align:center"><strong>High</strong></td><td style="text-align:center">Low</td></tr>
+<tr><td>LLVM / C / C++ / Rust / JVM interoperability</td><td style="text-align:center">Very high</td><td style="text-align:center"><strong>High</strong> (with CFG restructuring)</td><td style="text-align:center">Low</td></tr>
+<tr><td>Integration with e-graphs and local verification</td><td style="text-align:center">Medium-Low</td><td style="text-align:center"><strong>Very high</strong></td><td style="text-align:center">Medium</td></tr>
+<tr><td>Safety against wrong AI claims</td><td style="text-align:center">Medium (added on)</td><td style="text-align:center"><strong>Very high (native by design)</strong></td><td style="text-align:center">High (if SMT converges)</td></tr>
+<tr><td>Predictability of compile time</td><td style="text-align:center">High</td><td style="text-align:center"><strong>High (with per-region bounds)</strong></td><td style="text-align:center">Low</td></tr>
+<tr><td>Independence from the C++/MLIR ecosystem in the core</td><td style="text-align:center">Low</td><td style="text-align:center"><strong>High</strong></td><td style="text-align:center">High</td></tr></tbody></table></div>
+<hr/>
+<h2 id="3-elección-y-justificación">3. Choice and justification<a aria-label="Link to this section" class="ancla" href="#3-elección-y-justificación">#</a></h2>
+<p><strong>Choice:</strong> <strong>Candidate B — OSIR based on RVSDG + Graded Region/Effect Calculus + Epistemic Contracts + Bounded E-graphs, structured in three layers (<code>OSIR-Core</code> → <code>OSIR-Plan</code> → <code>OSIR-Low</code>) with initial lowering to LLVM IR.</strong></p>
+<h3 id="justificación-en-cinco-puntos">Justification in five points<a aria-label="Link to this section" class="ancla" href="#justificación-en-cinco-puntos">#</a></h3>
+<ol>
+<li><strong>Answers Critical Question #1 (structure with the greatest general potential):</strong> A regionalized value and state dependence graph (RVSDG) eliminates the main defect of SSA over CFG (the artificial serialization of independent operations) without suffering the main defect of <em>Sea of Nodes</em> (global coupling between control and data that makes <em>scheduling</em> intractable).</li>
+<li><strong>Answers Critical Question #2 (single IR or hierarchy?):</strong> A <strong>strict 3-layer hierarchy</strong> (not an explosion of 30 dialects) is the optimal point:
+<ul>
+<li><code>OSIR-Core</code> fixes the <strong>observable semantics</strong> and contains no hardware decisions.</li>
+<li><code>OSIR-Plan</code> fixes the <strong>implementation decisions</strong> (<em>layout</em>, parallelism, vectorization, <code>alt</code> choice, guard placement) as an explicit, inspectable artifact (ideal for autotuning and PGO).</li>
+<li><code>OSIR-Low</code> is flat SSA/CFG designed only to emit LLVM IR (or Cranelift) without friction.</li></ul></li>
+<li><strong>Answers Critical Question #4 (alternatives without combinatorial explosion):</strong> E-graphs are <strong>not</strong> the global format of the program. They are applied in a bounded way within acyclic regions (<code>aegraph</code> with a node/iteration limit) and in explicit <code>alt</code> nodes with cost extracted in <code>OSIR-Plan</code>.</li>
+<li><strong>Answers Critical Question #9 (what is gained by having AI generate OSIR directly):</strong> The AI can emit information that in C/C++ cannot even be expressed portably (AoS/SoA <em>layout</em> freedom, disjoint regions, declarative parallelism without choosing threads/SIMD, data invariants via <code>claim</code> and algorithmic variants via <code>alt</code>), <strong>under an epistemic discipline where the compiler never blindly trusts the AI</strong>.</li>
+<li><strong>Answers Critical Question #12 (why OSIR instead of extending MLIR?):</strong>
+<ul>
+<li>Extending MLIR would force us to inherit sequential basic blocks as the base, the C++/TableGen stack and the lack of a unified core of memory/effects/epistemic contracts for general software.</li>
+<li>OSIR defines its specification and core in Rust independently, <strong>reuses LLVM</strong> for native code generation and leaves open selective export from <code>OSIR-Plan</code> to MLIR (<code>linalg</code>/<code>affine</code>) for accelerators/GPUs when it adds demonstrated value.</li>
+<li><strong>[Open hypothesis / Exit clause]:</strong> If in the falsifiable experiment (doc <code>05</code>) OSIR's gains turned out to be reproducible just as cleanly as an MLIR dialect without loss of expressiveness, this will be honestly documented and the implementation boundary reconsidered.</li></ul></li></ol>
+<hr/>
+<h2 id="4-respuestas-breves-a-las-preguntas-críticas-restantes-sección-13">4. Brief answers to the remaining critical questions (Section 13)<a aria-label="Link to this section" class="ancla" href="#4-respuestas-breves-a-las-preguntas-críticas-restantes-sección-13">#</a></h2>
+<ul>
+<li><strong>#3 What information is mandatory and what is optional?</strong><br/>
+<em>Mandatory:</em> exact types, explicit numerical semantics, value graph, state/effect edges (at least <code>st&lt;world&gt;</code>), region boundaries and ABI contracts at external boundaries.<br/>
+<em>Optional:</em> fine-grained region partitioning (<code>disjoint</code>), <code>layout_free</code>, domain <code>claim</code>, <code>alt</code>, PGO profiles and AI <code>hint</code>. The absence of optional information never prevents compiling; it only reduces the optimization space.</li>
+<li><strong>#5 When does a declarative representation beat an imperative one?</strong><br/>
+When the real cost is dominated by decisions about <strong>memory organization and parallelism</strong> (loop fusion, elimination of intermediates, AoS↔SoA <em>layout</em> change, vectorization, cache <em>tiling</em>). When the computation is irregular, with complex mutability or dominated by pointer/I/O latency, an explicit state representation (region tokens) matches or beats the purely declarative one.</li>
+<li><strong>#6 Role of SSA, e-graphs and effect systems:</strong>
+<ul>
+<li><em>RVSDG/SSA</em>: backbone of value dependencies (SSA is the linearized form in <code>OSIR-Low</code>).</li>
+<li><em>Effect/region systems</em>: make it possible to prove independence between memory accesses, calls and parallelism.</li>
+<li><em>Bounded e-graphs</em>: local engine for exploring algebraic equivalences and <em>lowering</em> without a fixed pass order.</li></ul></li>
+<li><strong>#7 What guarantees enable optimizations that are hard in LLVM today?</strong><br/>
+(1) <em>Layout</em> freedom for module-owned collections (<code>layout_free</code>); (2) verified disjoint regions across external call boundaries (<code>own</code> <span class="mate">⊥</span> <code>world</code>); (3) <code>guarded</code> contracts with first-class <em>fallback</em> (optimize under a hypothesis checkable at run time without invoking UB); (4) explicit bounded-error numerical contracts (<code>reassoc(ulp=k)</code>) instead of the all-or-nothing of <code>-ffast-math</code>.</li>
+<li><strong>#8 Which improvements depend on the IR and which on the analysis/backend?</strong><br/>
+The IR does <strong>not</strong> work miracles on its own: it only preserves information and degrees of freedom. Improvements in instruction selection, register allocation and <em>micro-scheduling</em> belong to the backend (LLVM). The improvements attributable to OSIR are those that require degrees of freedom already destroyed before reaching LLVM (<em>layout</em>, fusion across boundaries, disjoint regions and specialization with safe guards).</li>
+<li><strong>#10 and #11 Theoretical/practical limits and what would prevent beating optimized Rust/C++:</strong>
+<ol>
+<li>A human expert who has already hand-written SoA, SIMD intrinsics and specialization in Rust/C++ can match or beat any compiler on a specific kernel (Rice's theorem / undecidability of optimal equivalence).</li>
+<li>OSIR's realistic advantage is not "beating hand-written assembly" but <strong>beating idiomatic Rust/C++ code</strong> and allowing an AI to automatically explore <em>layout</em> transformations, fusion and verified specialization that today require manual rewriting.</li>
+<li>Risks that can cancel the advantage: overhead of dynamic guards if badly placed, <em>code bloat</em> from multiversioning, or LLVM already optimizing the specific case with <code>noalias</code> + PGO + LTO.</li></ol></li></ul>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="docker.html"><span>Previous<b>Production with Docker</b></span></a><a class="siguiente" href="example.html"><span>Next<b>An example, step by step</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#1-diagnóstico-del-estado-del-arte-qué-información-se-conserva-y-cuál-se-pierde">1. Diagnosis of the state of the art: what information is preserved and what is lost</a></li><li class="n3"><a href="#conclusión-del-diagnóstico">Conclusion of the diagnosis</a></li><li class="n2"><a href="#2-comparación-argumentada-de-tres-arquitecturas-candidatas">2. Argued comparison of three candidate architectures</a></li><li class="n3"><a href="#candidata-a--ssa-multinivel-por-dialectos-estilo-mlir-extendido-con-efectos-y-contratos">Candidate A — Multilevel SSA by dialects (MLIR style extended with effects and contracts)</a></li><li class="n3"><a href="#candidata-b--rvsdg--cálculo-de-regionesefectos-graduados--contratos-epistémicos--e-graphs-acotados-arquitectura-en-3-capas">Candidate B — RVSDG + Graded Region/Effect Calculus + Epistemic Contracts + Bounded E-graphs (3-layer architecture)</a></li><li class="n3"><a href="#candidata-c--ir-funcional-declarativa-con-tipos-de-refinamiento-smt-y-síntesis-imperativa">Candidate C — Functional-declarative IR with refinement types (SMT) and imperative synthesis</a></li><li class="n3"><a href="#matriz-comparativa-resumida">Summary comparison matrix</a></li><li class="n2"><a href="#3-elección-y-justificación">3. Choice and justification</a></li><li class="n3"><a href="#justificación-en-cinco-puntos">Justification in five points</a></li><li class="n2"><a href="#4-respuestas-breves-a-las-preguntas-críticas-restantes-sección-13">4. Brief answers to the remaining critical questions (Section 13)</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

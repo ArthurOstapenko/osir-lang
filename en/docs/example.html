@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>An example, step by step · OSIR</title>
+<meta content="evaluate_orders, from source to LLVM." name="description"/>
+<link href="../../docs/ejemplo.html" hreflang="es" rel="alternate"/>
+<link href="example.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/ejemplo.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="example.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Design</p><h1>An example, step by step</h1><p class="entrada">evaluate_orders, from source to LLVM.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a aria-current="page" href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">03. Non-trivial example in OSIR-Core and its lowering</p><blockquote><p><strong>Purpose:</strong> To illustrate how the canonical <code>OSIR-Core</code> syntax expresses degrees of freedom that are lost in LLVM IR and idiomatic C/C++, and how the verifier and <code>OSIR-Plan</code> turn that module into safe native code without blindly trusting AI claims.</p>
+</blockquote>
+<hr/>
+<h2 id="1-problema-realista-evaluación-filtrado-y-reducción-con-llamada-externa">1. A realistic problem: evaluation, filtering and reduction with an external call<a aria-label="Link to this section" class="ancla" href="#1-problema-realista-evaluación-filtrado-y-reducción-con-llamada-externa">#</a></h2>
+<p>We want to compile an <code>evaluate_orders</code> function that:</p>
+<ol>
+<li>Receives a collection of orders <code>orders</code> with logical type <code>Order</code> (without fixing AoS vs. SoA).</li>
+<li>Filters the active orders (<code>active == true</code>), computes their weighted score <code>amount * weight</code> and writes it to an output buffer <code>out</code> (owned by the caller, disjoint from <code>orders</code>).</li>
+<li>Computes the total sum of scores under an explicit numeric contract (<code>f64&lt;reassoc(ulp=4)&gt;</code>).</li>
+<li>Invokes an external C function (<code>c_audit_batch</code>, imported via LLVM L0) that records metadata in the global state <code>world</code>, <strong>without</strong> that call preventing the compiler from fusing/vectorizing over <code>R_out</code> (because <code>R_out</code> is disjoint from <code>world</code>).</li>
+<li>Receives a claim from the AI (<code>claim</code>) stating that all weights are finite and positive; the verifier cannot prove it statically and lowers it to <code>contract&lt;guarded&gt;</code> with an exact <em>fallback</em>.</li></ol>
+<hr/>
+<h2 id="2-código-en-sintaxis-canónica-osir-core">2. Code in canonical <code>OSIR-Core</code> syntax<a aria-label="Link to this section" class="ancla" href="#2-código-en-sintaxis-canónica-osir-core">#</a></h2>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> finance.scoring v1
+
+<span class="c">; Logical type with no fixed physical layout: OSIR-Plan can materialize it as AoS or SoA</span>
+<span class="c">; as long as it does not escape to a repr_c boundary.</span>
+<span class="k">type</span> Order = <span class="k">record</span>&lt;layout_free&gt; {
+  id:     <span class="t">u64&lt;wrap&gt;</span>,
+  amount: <span class="t">f64&lt;ieee754&gt;</span>,
+  weight: <span class="t">f64&lt;ieee754&gt;</span>,
+  active: <span class="t">bool</span>,
+}
+
+<span class="c">; External C/LLVM function imported at level L0: it only receives st&lt;world&gt; and eff&lt;io&gt;.</span>
+<span class="k">foreign</span> <span class="s">"C"</span> <span class="k">fn</span> c_audit_batch(
+  count: <span class="t">u64&lt;wrap&gt;</span>,
+  s_w:   <span class="t">st</span>&lt;<span class="r">world</span>&gt;,
+  e_io:  <span class="t">eff</span>&lt;io&gt;
+) -&gt; (<span class="t">st</span>&lt;<span class="r">world</span>&gt;, <span class="t">eff</span>&lt;io&gt;)
+
+<span class="c">; Main function with explicit regions and disjointness verified in the call contract.</span>
+<span class="k">fn</span> evaluate_orders&lt;R_in, R_out&gt;(
+  orders: <span class="t">slice</span>&lt;R_in,  <span class="r">shr</span>, Order&gt;,
+  out:    <span class="t">slice</span>&lt;R_out, <span class="r">mut</span>, <span class="t">f64&lt;ieee754&gt;</span>&gt;,
+  s_in:   <span class="t">st</span>&lt;R_in&gt;,
+  s_out:  <span class="t">st</span>&lt;R_out&gt;,
+  s_w:    <span class="t">st</span>&lt;<span class="r">world</span>&gt;,
+  e_io:   <span class="t">eff</span>&lt;io&gt;
+) -&gt; (total: <span class="t">f64&lt;reassoc(ulp=4)&gt;</span>, s_in': <span class="t">st</span>&lt;R_in&gt;, s_out': <span class="t">st</span>&lt;R_out&gt;, s_w': <span class="t">st</span>&lt;<span class="r">world</span>&gt;, e_io': <span class="t">eff</span>&lt;io&gt;)
+<span class="k">where</span>
+  <span class="r">disjoint</span>(R_in, R_out),
+  <span class="r">disjoint</span>(R_out, <span class="r">world</span>),
+  <span class="r">disjoint</span>(R_in, <span class="r">world</span>),
+  <span class="r">len</span>(orders) == <span class="r">len</span>(<span class="k">out</span>)
+{
+  <span class="c">; Statistical hint (does not change semantics if false)</span>
+  <span class="v">%n</span> = <span class="f">slice.len</span>(orders)
+  <span class="f">hint.typical_range</span>(<span class="v">%n</span>, <span class="n">1024</span>..<span class="n">65536</span>)
+  <span class="f">hint.selectivity</span>(active, <span class="n">0.85</span>)
+
+  <span class="c">; External call independent of R_in and R_out:</span>
+  <span class="c">; In the RVSDG there is no state edge between c_audit_batch and the par_map/par_reduce.</span>
+  <span class="c">; OSIR-Plan can run it before, after or overlapped with the pure computation.</span>
+  (<span class="v">%s_w1</span>, <span class="v">%e_io1</span>) = <span class="k">foreign</span>.<span class="f">call</span> <span class="s">"C"</span> c_audit_batch(<span class="v">%n</span>, s_w, e_io)
+
+  <span class="c">; Claim proposed by the AI (NOT trusted by default):</span>
+  <span class="c">; "all weights are finite and &gt; 0 and there is no NaN in amount".</span>
+  <span class="c">; The verifier CANNOT prove it statically -&gt; it turns it into `guarded`</span>
+  <span class="c">; (it cannot emit `proven` or `llvm.assume` without a dominating guard).</span>
+  (<span class="v">%total</span>, <span class="v">%s_in1</span>, <span class="v">%s_out1</span>) = <span class="f">contract</span>&lt;claim&gt;(
+    <span class="k">pred</span> = <span class="k">forall</span> i <span class="k">in</span> <span class="n">0</span>..<span class="v">%n</span>:
+      <span class="f">f64.is_finite</span>(orders[i].amount) &amp; <span class="f">f64.is_finite</span>(orders[i].weight) &amp; (orders[i].weight &gt; <span class="n">0.0</span>),
+
+    <span class="c">; Fast path (only valid when pred == true):</span>
+    <span class="c">; Allows fusion + branchless vectorization without complex NaN propagation.</span>
+    <span class="k">fast</span> = {
+      (<span class="v">%t_fast</span>, <span class="v">%si_f</span>, <span class="v">%so_f</span>) = <span class="f">par_map_reduce</span>&lt;R_in, R_out, +, <span class="t">f64&lt;reassoc(ulp=4)&gt;</span>&gt;(
+        <span class="k">in</span>  = (orders, s_in),
+        <span class="k">out</span> = (<span class="k">out</span>, s_out),
+        <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f64&lt;reassoc(ulp=4)&gt;</span>
+      ) |<span class="v">%i</span>, <span class="v">%ord</span>| {
+        <span class="v">%prod</span>  = <span class="f">f64.mul</span>&lt;<span class="t">reassoc(ulp=4)</span>&gt;(<span class="v">%ord</span>.amount, <span class="v">%ord</span>.weight)
+        <span class="v">%score</span> = <span class="k">select</span>(<span class="v">%ord</span>.active, <span class="v">%prod</span>, <span class="n">0.0</span>)
+        <span class="k">yield</span> (write_out = <span class="v">%score</span>, accum = <span class="v">%score</span>)
+      }
+      <span class="k">yield</span> (<span class="v">%t_fast</span>, <span class="v">%si_f</span>, <span class="v">%so_f</span>)
+    },
+
+    <span class="c">; Mandatory safe path (exact element-by-element IEEE 754 semantics):</span>
+    <span class="k">fallback</span> = {
+      (<span class="v">%t_safe</span>, <span class="v">%si_s</span>, <span class="v">%so_s</span>) = <span class="f">theta_seq</span>&lt;R_in, R_out&gt;(
+        <span class="k">in</span> = (orders, s_in), <span class="k">out</span> = (<span class="k">out</span>, s_out), <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f64&lt;ieee754&gt;</span>
+      ) |<span class="v">%i</span>, <span class="v">%acc</span>, <span class="v">%ord</span>| {
+        <span class="v">%score</span> = <span class="f">gamma</span>(<span class="v">%ord</span>.active,
+          <span class="k">then</span> = {
+            <span class="v">%p</span> = <span class="f">f64.mul</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%ord</span>.amount, <span class="v">%ord</span>.weight)
+            <span class="k">yield</span> <span class="v">%p</span>
+          },
+          <span class="k">else</span> = { <span class="k">yield</span> <span class="n">0.0</span>:<span class="t">f64&lt;ieee754&gt;</span> }
+        )
+        <span class="v">%acc'</span> = <span class="f">f64.add</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%acc</span>, <span class="v">%score</span>)
+        <span class="k">yield</span> (write_out = <span class="v">%score</span>, next_acc = <span class="v">%acc'</span>)
+      }
+      <span class="v">%t_cast</span> = <span class="f">cast</span>&lt;<span class="t">f64&lt;reassoc(ulp=4)&gt;</span>&gt;(<span class="v">%t_safe</span>)
+      <span class="k">yield</span> (<span class="v">%t_cast</span>, <span class="v">%si_s</span>, <span class="v">%so_s</span>)
+    }
+  )
+
+  <span class="k">return</span> (<span class="v">%total</span>, <span class="v">%s_in1</span>, <span class="v">%s_out1</span>, <span class="v">%s_w1</span>, <span class="v">%e_io1</span>)
+}</code></pre></figure>
+<hr/>
+<h2 id="3-qué-hace-cada-capa-del-compilador-sobre-este-ejemplo">3. What each compiler layer does with this example<a aria-label="Link to this section" class="ancla" href="#3-qué-hace-cada-capa-del-compilador-sobre-este-ejemplo">#</a></h2>
+<h3 id="paso-1--verificador-osir-verify">Step 1 — Verifier (<code>osir-verify</code>)<a aria-label="Link to this section" class="ancla" href="#paso-1--verificador-osir-verify">#</a></h3>
+<ol>
+<li>Checks the linearity of <code>s_in</code>, <code>s_out</code>, <code>s_w</code>, <code>e_io</code> (each token is consumed exactly once).</li>
+<li>Checks <code>disjoint(R_in, R_out)</code> and <code>disjoint(R_out, world)</code> → validates that <code>c_audit_batch</code> cannot invalidate reads/writes on <code>orders</code> or <code>out</code>.</li>
+<li>Detects <code>contract&lt;claim&gt;(pred, fast, fallback)</code>:
+<ul>
+<li>Tries to prove <code>pred</code> statically → fails (it depends on input data).</li>
+<li>Checks that <code>pred</code> is pure (does not mutate state) and that <code>fallback</code> is well typed.</li>
+<li><strong>Downgrades <code>claim</code> → <code>guarded</code></strong>, necessarily keeping the runtime check before entering <code>fast</code>.</li>
+<li>Emits a structured diagnostic for the AI/developer: <code>W104: claim lowered to runtime guard (unproven statically); consider hoisting check to caller</code>.</li></ul></li></ol>
+<h3 id="paso-2--planificador-osir-plan-explícito-e-inspeccionable">Step 2 — Planner (<code>OSIR-Plan</code>, explicit and inspectable)<a aria-label="Link to this section" class="ancla" href="#paso-2--planificador-osir-plan-explícito-e-inspeccionable">#</a></h3>
+<p>For a CPU with AVX2 or ARM64 NEON, <code>OSIR-Plan</code> generates a concrete plan:</p>
+<figure class="codigo" data-lenguaje="yaml"><pre tabindex="0"><code><span class="v">plan</span>: finance.<span class="v">scoring</span>::evaluate_orders
+<span class="v">target</span>: arm64-apple-m-series <span class="c"># or x86_64-avx2</span>
+<span class="v">decisions</span>:
+  <span class="v">layout</span>:
+    <span class="v">Order</span>: SoA { <span class="v">id</span>: u64[], <span class="v">amount</span>: f64[], <span class="v">weight</span>: f64[], <span class="v">active</span>: u8[] }
+    <span class="v">reason</span>: <span class="s">"layout_free + par_map_reduce does not read `id` (dead field in the hot loop)"</span>
+  <span class="v">guard_placement</span>:
+    <span class="v">strategy</span>: fused_preflight_or_chunked
+    <span class="v">detail</span>: <span class="s">"Vectorized finiteness/positivity check in blocks of 256 elements (fits in L1); if a block fails, it falls back only for that block or for the batch"</span>
+  <span class="v">parallelism</span>:
+    <span class="v">par_map_reduce</span>: SIMD(width=4, unroll=2) <span class="c"># o hilos si %n &gt; 32768 (guiado por PGO)</span>
+    <span class="v">schedule_foreign_call</span>: after_loop <span class="c"># legal porque R_in, R_out ⊥ world</span>
+  <span class="v">numeric</span>:
+    <span class="v">fast_accum</span>: tree_reduce_4way <span class="c"># permitido por f64&lt;reassoc(ulp=4)&gt;</span></code></pre></figure>
+<p><strong>Note what has just happened without the programmer rewriting anything:</strong></p>
+<ol>
+<li><strong>Elimination of dead memory traffic:</strong> <code>Order.id</code> (8 bytes per element, 25%–33% of cache bandwidth) is not even loaded into L1 cache in the hot loop, thanks to <code>layout_free</code> → SoA. In C++/Rust with <code>struct Order { uint64_t id; double amount; double weight; bool active; }</code> (32 bytes per element with <em>padding</em>), the loop loads 32 bytes/element and wastes half the bandwidth.</li>
+<li><strong>Vectorization without false aliasing:</strong> <code>disjoint(R_out, world)</code> allows <code>c_audit_batch</code> to be scheduled outside the loop and a clean <code>noalias</code> to be emitted in LLVM IR.</li>
+<li><strong>Speculation without UB:</strong> The vectorized fast path benefits from <code>pred == true</code> <strong>only</strong> after passing the vectorized guard; if a <code>NaN</code> or a negative weight gets in, it falls to <code>fallback</code> with exact IEEE 754 semantics.</li></ol>
+<h3 id="paso-3--lowering-a-osir-low--llvm-ir">Step 3 — Lowering to <code>OSIR-Low</code> → LLVM IR<a aria-label="Link to this section" class="ancla" href="#paso-3--lowering-a-osir-low--llvm-ir">#</a></h3>
+<ul>
+<li>Emits separate pointers for the SoA arrays (<code>%amount_ptr</code>, <code>%weight_ptr</code>, <code>%active_ptr</code>, <code>%out_ptr</code>), all marked <code>noalias readonly</code> / <code>noalias writeonly</code> and with <code>align 32</code>.</li>
+<li>Emits <code>llvm.assume</code> <strong>only</strong> in the basic block dominated by the <code>true</code> branch of the guard.</li>
+<li>Leaves LLVM to do what it does best: AVX2/NEON instruction selection (<code>fmul</code>, <code>fadd</code>, <code>vblendvpd</code>/<code>bsl</code>), register allocation and <em>micro-scheduling</em>.</li></ul>
+<hr/>
+<h2 id="4-qué-no-demuestra-todavía-este-ejemplo">4. What this example does NOT yet demonstrate<a aria-label="Link to this section" class="ancla" href="#4-qué-no-demuestra-todavía-este-ejemplo">#</a></h2>
+<p><strong>[Research honesty]:</strong> This example demonstrates <strong>expressiveness and plausibility of the mechanism</strong>; it does NOT yet demonstrate a real empirical <em>speedup</em>. That the cost of the runtime guard does not eat up the gain of the fast path, and that <code>layout_free</code> measurably beats idiomatic C++/Rust after <code>-O3</code>, must be proven experimentally (see <code>docs/05-roadmap-riesgos-experimento.md</code>).</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="architecture.html"><span>Previous<b>Why OSIR is like this</b></span></a><a class="siguiente" href="integration.html"><span>Next<b>LLVM, MLIR and other languages</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#1-problema-realista-evaluación-filtrado-y-reducción-con-llamada-externa">1. A realistic problem: evaluation, filtering and reduction with an external call</a></li><li class="n2"><a href="#2-código-en-sintaxis-canónica-osir-core">2. Code in canonical OSIR-Core syntax</a></li><li class="n2"><a href="#3-qué-hace-cada-capa-del-compilador-sobre-este-ejemplo">3. What each compiler layer does with this example</a></li><li class="n3"><a href="#paso-1--verificador-osir-verify">Step 1 — Verifier (osir-verify)</a></li><li class="n3"><a href="#paso-2--planificador-osir-plan-explícito-e-inspeccionable">Step 2 — Planner (OSIR-Plan, explicit and inspectable)</a></li><li class="n3"><a href="#paso-3--lowering-a-osir-low--llvm-ir">Step 3 — Lowering to OSIR-Low → LLVM IR</a></li><li class="n2"><a href="#4-qué-no-demuestra-todavía-este-ejemplo">4. What this example does NOT yet demonstrate</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

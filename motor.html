@@ -38,7 +38,7 @@
 </button>
 <nav aria-label="Principal" id="principal">
 <a aria-current="true" href="motor.html">Motor LLM</a>
-<a href="index.html#p2p">Entrenar</a>
+<a href="studio.html">Studio</a><a href="index.html#p2p">Entrenar</a>
 <a href="tutoriales/index.html">Tutoriales</a>
 <a href="docs/index.html">Documentación</a>
 <a href="rendimiento.html">Rendimiento</a>
@@ -68,7 +68,7 @@
 <li><h3>No relee las instrucciones</h3><p>Las instrucciones de sistema se pueden guardar ya leídas. En una L4, con 5.562 tokens de instrucciones, la primera respuesta empieza a los 0,17 segundos y no a los 10,4.</p></li>
 <li><h3>Escribe con borrador</h3><p>Con Glimmer, un modelo pequeño propone varias palabras y el grande las comprueba de una vez. Sin azar, el texto que sale es el mismo.</p></li>
 <li><h3>Se compila en tu equipo</h3><p>El motor entero, también el servidor, está escrito en OSIR y no necesita Python. Se compila al instalar, para tu procesador y tu gráfica. No se descargan programas ya compilados.</p></li>
-
+<li><h3>Se puede abrir por dentro</h3><p><a href="studio.html">OSIR Studio</a> usa los mismos núcleos para enseñar qué calcula Qwen3.5 en cada capa.</p></li>
 </ul>
 </div>
 <section class="faja producto" id="sglang">
@@ -100,9 +100,33 @@
 </table></div>
 <p>Un Qwen3.5 en formato GGUF se abre tal cual, sin convertirlo. En la gráfica de un M4 escribe unos 90 tokens por segundo y tarda alrededor de un segundo en leer un texto de 512 tokens.</p>
 </div>
-
-<div class="faja acciones" id="empezar"><a class="boton" href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Instalar el motor ↗</a><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/48-cluster.md">Inferencia distribuida ↗</a></div>
-<div class="faja" id="falta"><h2>Antes de empezar</h2><p>El motor es experimental. Revisa la licencia de cada modelo y mantén el servidor en localhost. La inferencia distribuida requiere una red privada de confianza porque el protocolo entre equipos carece de cifrado y autenticación.</p></div>
+<div class="faja" id="pruebas">
+<h2>En pruebas</h2>
+<p class="entrada">Dos programas aparte. El motor de siempre no cambia si no los usas.</p>
+<ul>
+<li><b>Leer con el Neural Engine de Apple.</b> En un M4, Qwen3.5 empieza a contestar a un texto de 512 tokens en 0,32 segundos y no en 1,04. Calcula con otra precisión, así que la respuesta puede cambiar. </li>
+<li><b>Repartir Glimmer entre varios equipos.</b> Da los mismos textos que uno solo. Con el segundo Mac simulado y una conexión como la de Thunderbolt, cada token tarda 6 milisegundos en vez de 8,6, en un modelo recortado. Falta probarlo con dos Macs y con el modelo entero. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/48-cluster.md">Cómo funciona</a>.</li>
+</ul>
+<p class="nota-publica">El reparto entre equipos no cifra ni autentica: úsalo solo en una red privada de confianza.</p></div>
+<div class="faja usos" id="empezar">
+<h2>Empezar</h2>
+<p class="entrada">Con <a href="tutoriales/primer-programa.html"><code>osirc</code> compilado</a>:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>osirc install osir-llm
+. ~/.osir/env
+osir-llm qwen3.5 "¿Qué es un compilador?"</code></pre></figure>
+<p>La primera vez descarga el modelo y lo prepara. Antes dice cuánto ocupa y comprueba si cabe. Para dejarlo como servidor:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>osir-llm qwen3.5 --port 8000 --paralelo 8</code></pre></figure>
+</div>
+<div class="faja" id="falta">
+<h2>Qué falta</h2>
+<p class="entrada">Es experimental: sirve para medir y probar, y sus opciones pueden cambiar.</p>
+<ul>
+<li>Con mucho texto nuevo en cada mensaje, la primera palabra tarda más que en SGLang: 4,6 segundos de mediana frente a 3,6 con 8 agentes.</li>
+<li>El servidor no admite todavía herramientas, <code>stop</code>, <code>n</code> ni <code>logprobs</code>. Tampoco tiene contraseña: por defecto solo escucha en tu equipo.</li>
+<li>La descarga automática se ha probado con un servidor simulado, no con las descargas reales.</li>
+</ul>
+<p>Todas las opciones y medidas están en la <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">guía técnica del motor</a>.</p>
+</div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -117,8 +141,8 @@
 <a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
-<nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="index.html#p2p">Entrenar</a> <a href="por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="studio.html">Studio</a> <a href="por-dentro.html">Por dentro</a> <a href="docs/guia.html">Guía de osirc</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
 </div>
 </footer>
 <dialog aria-label="Buscar en la documentación" class="buscador">

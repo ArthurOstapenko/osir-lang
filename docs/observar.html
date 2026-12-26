@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Ver un programa en marcha · OSIR</title>
+<meta content="Qué línea gasta el tiempo, cuántas veces pasa por ella y si otra versión gana." name="description"/>
+<link href="observar.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/observe.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="../rendimiento.html">Rendimiento</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="observar.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/observe.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Optimizar</p><h1>Ver un programa en marcha</h1><p class="entrada">Qué línea gasta el tiempo, cuántas veces pasa por ella y si otra versión gana.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="guia.html">Guía de osirc</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="recetas.html">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a aria-current="page" href="observar.html">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li><li><a href="reparto.html">CPU, GPU y Neural Engine</a></li><li><a href="instrucciones.html">Catálogo de instrucciones</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="entrada-salida.html">Entrada y salida</a></li><li><a href="paquetes.html">Paquetes</a></li><li><a href="docker.html">Producción con Docker</a></li></ul><h2>Diseño</h2><ul><li><a href="arquitectura.html">Por qué OSIR es así</a></li><li><a href="ejemplo.html">Un ejemplo, paso a paso</a></li><li><a href="integracion.html">LLVM, MLIR y otros lenguajes</a></li></ul></nav><article><p class="titulo-original"><code>osirc observe</code>: ver un programa mientras se ejecuta</p><figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> observe programa.osir -- ARGUMENTOS            <span class="c"># lo ejecuta y al acabar dice dónde se fue el tiempo</span>
+<span class="f">osirc</span> observe <span class="t">--background</span> programa.osir -- ARGS     <span class="c"># lo deja corriendo y dice el nombre de la sesión</span>
+<span class="f">osirc</span> observe <span class="t">--repeat</span>=40 programa.osir -- ARGS      <span class="c"># uno muy corto: 40 veces, y suma lo visto</span>
+<span class="f">osirc</span> look last <span class="t">--last</span>=1                             <span class="c"># por dónde va, y qué ha hecho en el último segundo</span>
+<span class="f">osirc</span> look last <span class="t">--asm</span>=FUNCIÓN                        <span class="c"># con el tiempo de cada instrucción del procesador</span>
+<span class="f">osirc</span> look last <span class="t">--diff</span>=SESIÓN                        <span class="c"># qué líneas y funciones suben o bajan frente a otra sesión</span>
+<span class="f">osirc</span> look last <span class="t">--phases</span>=FUNCIÓN                       <span class="c"># cuánto tarda cada bucle y cada pieza de esa función</span>
+<span class="f">osirc</span> look last <span class="t">--counts-from</span>=SESIÓN                 <span class="c"># tiempo medio y ciclos por pasada cruzando con --count</span>
+<span class="f">osirc</span> look last <span class="t">--stop</span>                               <span class="c"># lo termina</span>
+<span class="f">osirc</span> observe <span class="t">--count</span>=FUNCIÓN programa.osir -- ARGS  <span class="c"># cuántas veces pasa por cada línea y con qué valores</span>
+<span class="f">osirc</span> compare programa.osir <span class="t">--function</span>=F <span class="t">--with</span>=otra.osir -- ARGS   <span class="c"># ¿es más rápida esta otra versión?</span>
+<span class="f">osirc</span> compare SERVIDOR <span class="t">--load</span>=chat <span class="t">--with</span>=OTRO -- MODELO <span class="t">--port</span> {puerto}   <span class="c"># dos servidores de modelos, con la misma carga</span>
+<span class="f">osirc</span> compare SERVIDOR <span class="t">--load</span>=chat <span class="t">--path</span>=/ruta <span class="t">--bodies</span>=peticiones.jsonl <span class="t">--with</span>=OTRO -- <span class="t">--port</span> {puerto}   <span class="c"># si no es de chat</span>
+<span class="f">osirc</span> gpu SERVIDOR -- MODELO <span class="t">--port</span> {puerto}         <span class="c"># qué hace la GPU al leer y al escribir, y qué la frena</span>
+<span class="f">osirc</span> machine                                        <span class="c"># el procesador y cómo está el equipo</span>
+<span class="f">osirc</span> mcp                                            <span class="c"># todo lo anterior, como herramientas para un agente</span></code></pre></figure>
+<p>Un programa de varios ficheros se da con <code>--sources=B,C</code>: los módulos se juntan con él, y las recetas se le pasan a <code>osirc</code>. Si
+sale de un guion, <code>compilar</code> en el MCP lo ejecuta antes.</p>
+<p>Cada orden acepta <code>--format=json</code>. <code>osirc optimize</code> decide y guarda; <code>observe</code> solo mira, y <code>compare</code>
+solo mide.</p>
+<h2 id="lo-compilado-no-cambia">Lo compilado no cambia<a aria-label="Enlace a esta sección" class="ancla" href="#lo-compilado-no-cambia">#</a></h2>
+<ul>
+<li><strong>Sin pedirlo no queda nada.</strong> <code>build-exe</code>, <code>build-lib</code> y <code>emit-llvm</code> generan lo mismo que antes de
+existir estas órdenes. La prueba <code>sin_pedirlo_el_programa_es_el_mismo</code> y
+<code>identico.py</code> lo comparan byte a byte.</li>
+<li><strong>El observador va por fuera.</strong> Es una biblioteca aparte
+(<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/runtime/osir_observa.c"><code>osir_observa.c</code></a>) que el sistema carga solo en el proceso que se mira
+(<code>DYLD_INSERT_LIBRARIES</code> en macOS, <code>LD_PRELOAD</code> en Linux). El ejecutable es el mismo fichero.</li>
+<li><strong><code>--lines</code> es una opción aparte</strong> de <code>emit-llvm</code>, <code>build-exe</code> y <code>build-lib</code>. Añade de qué línea sale
+cada instrucción, para que el informe hable del <code>.osir</code>. Las instrucciones son las mismas. En macOS
+las líneas van fuera, en <code>SALIDA.dSYM</code>, y en Linux, dentro del ejecutable. <code>SALIDA.lines</code> guarda el
+texto con el que se compiló, para enseñar cada línea como era aunque el fichero cambie después.</li>
+<li><strong>Mientras se mira sí cuesta algo.</strong> Cada hilo se para el momento de leer dónde está. El
+observador mide lo que gasta y mira menos si pasa del 1 %. En programas muy cortos no le da tiempo a
+ajustarse. El informe dice siempre lo que ha costado.</li></ul>
+<h2 id="qué-enseña">Qué enseña<a aria-label="Enlace a esta sección" class="ancla" href="#qué-enseña">#</a></h2>
+<p><code>observe</code> admite un <code>.osir</code> con <code>main</code>, que compila antes con <code>--lines</code>, un guion <code>.py</code> o cualquier
+ejecutable propio. Con uno sin líneas se ven las funciones, sin su línea.</p>
+<div class="tabla"><table><thead><tr><th>Apartado</th><th>Qué dice</th></tr></thead><tbody>
+<tr><td>Ahora</td><td>En qué línea está cada hilo y quién la ha llamado (si sigue corriendo).</td></tr>
+<tr><td>Dónde se va la CPU</td><td>Las líneas que más gastan, con su texto, y las funciones. Entre paréntesis, quién llama a esa función: <code>← función fichero:línea</code>, o <code>en línea en función</code> si el compilador la copió dentro de otra. En JSON, <code>llamada_desde</code>.</td></tr>
+<tr><td>Dónde se espera</td><td>Qué hilo está parado, en qué línea y por qué: otro hilo, un fichero, la red o un núcleo libre.</td></tr>
+<tr><td>Por dónde ha pasado</td><td>El recorrido por tramos y los últimos pasos del hilo que más trabaja.</td></tr>
+<tr><td>Procesador</td><td>Núcleos ocupados, instrucciones por ciclo y frecuencia (macOS), memoria y disco.</td></tr>
+<tr><td>Equipo</td><td>Procesador, núcleos ocupados, carga, memoria, GPU, temperatura y otros programas que compiten.</td></tr>
+<tr><td>Pistas</td><td>Lo que llama la atención. Son sospechas: antes de cambiar algo, se mide con <code>compare</code>.</td></tr>
+<tr><td>Fases</td><td>Con <code>--phases=FUNCIÓN</code>, <a href="#el-tiempo-de-cada-fase-de-una-función">cuánto tarda cada parte de esa función</a>.</td></tr>
+<tr><td>Código máquina</td><td>Con <code>--asm=FUNCIÓN</code>, cada instrucción con su parte del tiempo y su línea. Necesita <code>objdump</code>.</td></tr>
+<tr><td>Rotura</td><td>Si se rompe, la señal, la línea y la pila.</td></tr></tbody></table></div>
+<p>El informe va a la salida de errores, o al fichero de <code>-o</code>, para no mezclarse con la del programa.
+<code>observe</code> termina con el código del programa, o con 128 más la señal si se rompió. <code>--every=S</code> lo
+enseña cada tantos segundos.</p>
+<p><strong>Un programa que dura menos de medio segundo</strong> deja pocas muestras. <code>--repeat=N</code> lo ejecuta N veces
+seguidas, siempre con la misma entrada, y suma lo visto: los porcentajes son del total y el recorrido
+pone todas las ejecuciones una encima de otra. Lo que escribe no sale en la consola. Si una falla, no sigue. Si en
+alguna no dio tiempo a mirar, lo dice. <code>--stdout=FICHERO</code> elige dónde queda lo que escribe;
+<code>/dev/null</code> evita guardarlo.</p>
+<p><strong>Con el equipo ocupado,</strong> un hilo puede estar listo y no tener núcleo. Ese tiempo sale como espera,
+«listo, a falta de un núcleo libre», y no como CPU: el total de CPU cuadra con lo que cuenta el
+sistema. En qué muestras exactas le faltó es aproximado.</p>
+<p><strong>Lo de cada hilo se ajusta</strong> a la CPU que el sistema dice que ha gastado. Si las muestras explican
+menos del 80 % de la del programa, una pista lo avisa: el resto es del arranque y de lo que los hilos
+hacen al nacer y al acabar, entre dos miradas. En JSON, <code>explican_porcentaje_de_la_cpu</code>.</p>
+<h3 id="el-tiempo-de-cada-fase-de-una-función">El tiempo de cada fase de una función<a aria-label="Enlace a esta sección" class="ancla" href="#el-tiempo-de-cada-fase-de-una-función">#</a></h3>
+<p>Cuando una sola función se lleva casi todo, la línea no basta: hay que saber cuál de sus partes. Con
+<code>--phases=FUNCIÓN</code>, en <code>observe</code> o en <code>look</code> (<code>fases</code> en el MCP), se reparte su tiempo así:</p>
+<figure class="codigo" data-lenguaje="text"><pre tabindex="0"><code>FASES DE atiende
+  Entre todos los hilos, 2413,0 ms de CPU: el 90,9 % del programa. Los porcentajes de abajo son de la función.
+    84,9 %     2049,5 ms  heads
+    21,7 %      522,5 ms    positions
+    21,4 %      517,3 ms    osir.tile.product
+    20,8 %      500,8 ms    osir.tile.normalize
+    17,5 %      422,2 ms    bias
+    15,1 %      363,5 ms  esperar girando a los demás hilos</code></pre></figure>
+<p>Es <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/observa/atencion.osir"><code>atencion.osir</code></a> con cuatro hilos, sin las filas pequeñas. Puede salir:</p>
+<ul>
+<li><p><strong>Bloques.</strong> Cada bucle o <code>{…}</code> de la fuente, con su primera y su última línea y unos dentro de otros.</p></li>
+<li><p><strong>Funciones a las que llama,</strong> también las que el compilador copia dentro y ya no se ven como llamadas.</p></li>
+<li><p><strong>Piezas del compilador.</strong> Algunas operaciones se cambian enteras por código preparado, sin líneas
+que separar. Cada parte de ese código lleva su nombre. En la atención con posiciones relativas:</p>
+<div class="tabla"><table><thead><tr><th>Pieza</th><th>Qué hace</th></tr></thead><tbody>
+<tr><td><code>heads</code></td><td>Una cabeza entera. Lo de abajo va dentro.</td></tr>
+<tr><td><code>positions</code></td><td>Los productos con las posiciones relativas.</td></tr>
+<tr><td><code>bias</code></td><td>Sumar esas posiciones a los resultados y buscar el máximo de la fila.</td></tr>
+<tr><td><code>osir.tile.normalize</code></td><td>El softmax; dentro, <code>osir.tile.exp</code> es la exponencial.</td></tr>
+<tr><td><code>osir.tile.product</code></td><td>Los productos de matrices.</td></tr>
+<tr><td><code>osir.tile.pack</code></td><td>Colocar los datos para esos productos.</td></tr></tbody></table></div></li>
+<li><p><strong>«Esperar girando a los demás hilos»</strong> es lo que un hilo gasta al acabar su parte antes que los otros.</p></li>
+<li><p>Lo que una parte gasta fuera de las que lleva dentro sale como «lo demás». Por debajo del 1 % no se enseña.</p></li></ul>
+<p>Sale de las mismas muestras: en el programa no se pone ningún reloj, y las instrucciones son las de siempre. Por eso una
+parte muy corta necesita más tiempo o <code>--repeat</code>. Lo que dos partes hacen a la vez en el mismo tramo de código, si se han
+fundido en una, no se puede separar.</p>
+<h3 id="programas-en-python">Programas en Python<a aria-label="Enlace a esta sección" class="ancla" href="#programas-en-python">#</a></h3>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> observe servidor.py -- <span class="t">--port</span> 8000             <span class="c"># con el python3 de PATH</span>
+<span class="f">osirc</span> observe .venv/bin/python -- servidor.py        <span class="c"># con otro</span></code></pre></figure>
+<p>De Python 3.12 a 3.15 se ven las líneas del guion, y si llama a una biblioteca de OSIR compilada con
+<code>--lines</code>, también las de esta, con la línea de Python que la llamó. El guion no cambia y Python no se
+entera: el observador lee su pila en memoria, sin ejecutar nada suyo ni pedirle permiso.</p>
+<ul>
+<li><strong>Lo que tarda una biblioteca de Python se cuenta en la línea del guion que la usa.</strong> Entre corchetes va
+dónde estaba: <code>resume [en JSONEncoder.iterencode encoder.py:258]</code>.</li>
+<li><strong>«Espera a que otro hilo suelte Python (GIL)»</strong> es un hilo listo al que Python no deja seguir: solo
+ejecuta uno a la vez.</li>
+<li>Con otra versión de Python se ve como un ejecutable cualquiera: las funciones del intérprete.</li></ul>
+<h3 id="sesiones">Sesiones<a aria-label="Enlace a esta sección" class="ancla" href="#sesiones">#</a></h3>
+<p>Cada programa observado es una sesión, en <code>~/Library/Caches/osirc/observe</code> en macOS y
+<code>~/.cache/osirc/observe</code> en Linux. <code>osirc look all</code> las enumera con su tamaño en disco; se borran a
+los siete días. La carpeta tiene un tope de 512 MiB, o lo que diga <code>OSIR_OBSERVA_MAX_MB</code> (0 lo quita): al empezar otra se borran las
+terminadas más antiguas, y el informe dice cuáles. No se tocan las que siguen corriendo ni las dos últimas. Guardan las muestras, la orden y, en segundo plano, lo que el programa escribe. Con
+<code>--background</code> el programa sigue aunque se cierre la terminal, hasta que acabe o se pida <code>--stop</code>.</p>
+<p><strong>Varios agentes a la vez.</strong> La carpeta es una sola, pero cada conexión con <code>osirc mcp</code> tiene las suyas:</p>
+<ul>
+<li><code>last</code> es la última que ha empezado esa conexión, y <code>osir_sesiones</code> enseña solo las propias y cuántas hay de otros. Con <code>todas</code> salen
+todas, cada una con su dueño.</li>
+<li>La de otro se abre por su nombre, para mirarla juntos. Si una conexión no ha empezado ninguna y pide <code>last</code>, el error dice cuáles hay.</li>
+<li>Al hacer sitio se borran antes las propias y las de quien ya se ha ido. Las de otra conexión abierta no se tocan nunca, aunque así se
+pase del tope.</li></ul>
+<p>En la consola no hay conexiones: <code>last</code> es la última de todas y <code>look all</code> pone de quién es cada una.</p>
+<h2 id="contar-y-ver-valores">Contar y ver valores<a aria-label="Enlace a esta sección" class="ancla" href="#contar-y-ver-valores">#</a></h2>
+<p>Las muestras dicen dónde se va el tiempo, no por qué. <code>--count</code> ejecuta el programa contando cuántas
+veces pasa por cada línea y con qué valores.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> observe <span class="t">--count</span>=lz4_dec_block_mut:%mlen,cli_d_blocks lz4.osir -- <span class="t">-qdc</span> fichero.lz4</code></pre></figure>
+<div class="tabla"><table><thead><tr><th>Se pide</th><th>Qué cuenta</th></tr></thead><tbody>
+<tr><td><code>FUNCIÓN</code></td><td>Todas sus líneas y valores.</td></tr>
+<tr><td><code>FUNCIÓN:%VALOR</code></td><td>Ese valor y la línea donde lo toma.</td></tr>
+<tr><td><code>FUNCIÓN:%VALOR si %OTRO &lt; N</code></td><td>Ese valor, solo cuando otro cumple la condición: <code>&lt;</code>, <code>&lt;=</code>, <code>==</code>, <code>!=</code>, <code>&gt;</code> o <code>&gt;=</code> y un número, que puede ser negativo o con decimales.</td></tr>
+<tr><td><code>FUNCIÓN:%A/%B</code></td><td>Los dos a la vez, en una tabla por tramos que se doblan: con qué distancia van las copias largas.</td></tr>
+<tr><td><code>LÍNEA</code>, <code>LÍNEA-LÍNEA</code></td><td>Esas líneas del programa. Con <code>FICHERO:</code> delante, las de otro fichero.</td></tr>
+<tr><td><code>all</code></td><td>Todo. Es lo más lento.</td></tr></tbody></table></div>
+<p>Se pueden juntar varias con comas, y cada filtro lleva su propia cuenta aunque sean del mismo valor. Si algo no existe, o
+un filtro pide un valor que no está donde se cuenta, lo dice, con lo que hay que se le parezca.</p>
+<ul>
+<li><strong>De cada línea,</strong> cuántas veces pasa. De un bucle, además, las vueltas y su media, y si alguna línea
+no se ejecuta nunca.</li>
+<li><strong>De cada valor,</strong> el menor, el mayor, la media, por debajo de cuánto quedan la mitad y el 90 %, y
+los que más se repiten. De una condición, cuántas veces se cumple. Si unos pocos valores grandes
+suman casi todo, lo dice: «el 0,5 % de las veces, con 8.192 o más, suma el 77 % del total».</li>
+<li><strong>Las cuentas son exactas,</strong> y las sumas de enteros también. «La mitad ≤ 7» sale de tramos que se doblan (0, 1, 2–3,
+4–7…), así que da el final del tramo. De los más repetidos guarda 16: cada porcentaje es un mínimo, y no
+falta ninguno que pase de 1 de cada 16.</li>
+<li><strong>Se cuenta lo que queda tras optimizar.</strong> Las líneas que el compilador quitó o juntó no aparecen.
+Los hilos y el plan son los del programa normal.</li>
+<li><strong>Se puede mirar en marcha</strong> con <code>look</code>, y si el programa se rompe, lo contado hasta ahí queda.</li>
+<li><strong>No dice dónde se va el tiempo,</strong> porque contar lo cambia. Para eso, sin <code>--count</code>.</li>
+<li><strong>Frena según lo que se cuente.</strong> En LZ4, un solo valor casi no se nota; una función entera cuesta entre 14 y
+41 veces más, y todo, entre 200 y 600. Si el valor cambia en cada vuelta de un bucle corto, él solo ya frena entre 4 y 10.
+Conviene mirar primero sin contar y pedir solo la función que gasta. Lo mide
+<code>contar.py</code>.</li></ul>
+<p>Es otro ejecutable o biblioteca: necesita el <code>.osir</code>, y el normal se compila igual que siempre. No se
+combina con <code>--observe</code>. Los registros, los tokens y los enteros de 128 bits no se enseñan como valores; de
+un <code>slice</code> se apunta el largo.</p>
+<p><strong>En una biblioteca</strong> se compila con <code>build-lib --count</code>, que deja a su lado <code>SALIDA.counts</code> con lo que significa cada
+cuenta. Al observar el programa que la carga, en C o en Python, salen solas. Si carga varias, cada una con las suyas.</p>
+<p><strong>En la GPU</strong> también se cuenta, con <code>--target=auto</code> o <code>metal</code>, dentro del propio núcleo. Sale lo mismo que en la CPU
+menos tres cosas: no dice cuáles son los valores que más se repiten, el menor y el mayor de un entero que no cabe en 32
+bits se quedan cortos en menos de 2³², y la suma de los decimales se hace con 32 bits. En Metal, los bucles de un lote
+que se cuentan van uno a uno.</p>
+<p><strong>Cuánto cuesta cada pasada.</strong> Contar frena y las muestras no cuentan, así que hacen falta dos sesiones: una sin contar
+y otra contando. <code>look SESIÓN --counts-from=LA_QUE_CUENTA</code> reparte el tiempo de la primera entre las pasadas de la segunda
+y da los nanosegundos y los ciclos de cada línea. Las dos tienen que ser del mismo programa y con la misma entrada.</p>
+<h2 id="reservas-de-memoria">Reservas de memoria<a aria-label="Enlace a esta sección" class="ancla" href="#reservas-de-memoria">#</a></h2>
+<p><code>--memory</code> apunta cada <code>malloc</code>, <code>calloc</code>, <code>realloc</code> y <code>free</code> con la línea que lo pide: cuántas, cuánto suman, lo más que ha
+habido a la vez y lo que sigue sin liberar. Se puede mirar mientras corre. El programa es el mismo; lo que se interpone va
+por fuera, como el observador, y no cuenta lo que reserva él.</p>
+<ul>
+<li>Lo que no se ha liberado al acabar no tiene por qué ser una fuga: puede ser memoria que el programa usa hasta el final.</li>
+<li>Se ven los primeros 4.096 sitios. Lo demás se suma en «otros sitios».</li>
+<li>No se combina con <code>--count</code> ni con <code>--repeat</code>.</li></ul>
+<h2 id="fallos-de-caché-saltos-y-programas-ya-en-marcha">Fallos de caché, saltos y programas ya en marcha<a aria-label="Enlace a esta sección" class="ancla" href="#fallos-de-caché-saltos-y-programas-ya-en-marcha">#</a></h2>
+<p>Solo en Linux, y solo por el MCP (<code>pmu</code> y <code>pid</code> en <code>osir_observa</code>):</p>
+<ul>
+<li><strong><code>pmu</code></strong> ejecuta el programa y lee los contadores del procesador: ciclos, instrucciones, fallos de memoria caché y
+saltos mal previstos, y en qué líneas caen. Hace falta <code>kernel.perf_event_paranoid</code> en 2 o menos y, en un contenedor, el
+permiso <code>CAP_PERFMON</code>. Un contador que el procesador no tiene, como en muchas máquinas virtuales, sale como que no está, no
+como cero.</li>
+<li><strong><code>pid</code></strong> mira un programa que ya estaba en marcha, sin reiniciarlo: las pilas de sus hilos, unas cuantas veces por segundo
+y durante 10 segundos como mucho. Cada mirada para los hilos un instante. Da la respuesta y no deja sesión. Hay que ser el
+dueño del programa y que <code>kernel.yama.ptrace_scope</code> sea 0, o ser administrador.</li></ul>
+<p>En macOS las dos cosas piden ser administrador, y lo dice.</p>
+<h2 id="comparar-otra-versión">Comparar otra versión<a aria-label="Enlace a esta sección" class="ancla" href="#comparar-otra-versión">#</a></h2>
+<p><code>compare ACTUAL --with=OTRA</code> ejecuta las dos con la misma entrada. <code>ACTUAL</code> puede ser un <code>.osir</code>, un
+ejecutable, una biblioteca o una sesión, que repite su orden.</p>
+<ul>
+<li><strong>El programa entero:</strong> <code>--with</code> es otro <code>.osir</code>, otro ejecutable u otra biblioteca ya compilada.</li>
+<li><strong>Una sola función:</strong> <code>--function=F</code> cambia solo esa. <code>--with</code> puede ser <code>.osir</code>, <code>.c</code>, <code>.ll</code>, <code>.s</code> o
+<code>.o</code>, así que vale un binario hecho a mano o por otro compilador. Sin <code>--with</code> dice cómo hay que
+declararla en C y en LLVM. Hace falta el <code>.osir</code> del programa, y la función deja de copiarse dentro
+de quien la llama.</li>
+<li><strong>Una biblioteca:</strong> tras <code>--</code> va la orden que la usa, con <code>{}</code> donde va su ruta.</li>
+<li><strong>Varias a la vez,</strong> por el MCP: <code>alternativas</code>, <code>entradas</code> y <code>equipos</code> son listas. Se miden todas frente a la actual con
+cada entrada y salen en una sola tabla. En <code>--with</code>, separadas por comas.</li></ul>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> compare examples/observa/primos.osir <span class="t">--function</span>=es_primo <span class="t">--with</span>=examples/observa/es_primo.osir -- 200000</code></pre></figure>
+<p>Cómo se mide:</p>
+<ul>
+<li>Cada ronda ejecuta tres: la actual, una copia de la actual y la alternativa, cambiando el orden. Lo
+que varía la copia es el ruido.</li>
+<li>La razón es la mediana por rondas, con su intervalo del 95 %. Con menos de seis rondas no concluye.</li>
+<li>Dice «más rápida» o «más lenta» solo si el intervalo lo deja claro y supera al ruido. Si no, «no se
+distinguen».</li>
+<li>También cuenta ciclos e instrucciones en macOS y tiempo de CPU en Linux. Con el equipo cargado son
+más firmes que el reloj, y si ahí sí hay diferencia, lo dice. Y al revés: si el reloj ve un cambio
+menor que lo que varía la copia y el procesador no lo nota, es «no se distinguen».</li>
+<li>La salida, el código y los ficheros de <code>--outputs</code> tienen que ser iguales. Si no, «NO VALE» y código 1.
+Los ficheros que ya hubiera con esos nombres se apartan y al acabar vuelven a su sitio.</li></ul>
+<p><code>compare</code> no cambia el programa. Para quedarse con una función distinta se pide al compilar, con
+<code>--replace=FUNCIÓN:FICHERO</code> en <code>build-exe</code> y <code>build-lib</code>. Esa función queda fuera de lo que verifica
+OSIR.</p>
+<h2 id="comparar-dos-servidores">Comparar dos servidores<a aria-label="Enlace a esta sección" class="ancla" href="#comparar-dos-servidores">#</a></h2>
+<p>Con <code>--load</code>, <code>compare</code> mide dos servidores con la API de OpenAI, o el mismo con otras opciones. Los
+arranca, les pone la misma carga por turnos y los para.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> compare osir-llm <span class="t">--load</span>=users=4,document=1000 <span class="t">--with-args</span>=<span class="s">"MODELO --port {puerto} --filas 32"</span> -- MODELO <span class="t">--port</span> {puerto}
+<span class="f">osirc</span> compare http://127.0.0.1:8000 <span class="t">--load</span>=chat <span class="t">--with</span>=http://127.0.0.1:8001       <span class="c"># dos que ya están en marcha</span></code></pre></figure>
+<ul>
+<li><strong>Qué se compara.</strong> <code>--with</code> es otro programa u otra dirección; <code>--with-args</code>, todos los argumentos de
+la alternativa, y <code>--with-env</code>, sus variables. Donde va el puerto se escribe <code>{puerto}</code>.</li>
+<li><strong>La carga es una conversación,</strong> como en <code>charla.py</code>: varias personas a la
+vez, con unas instrucciones comunes, un documento propio y mensajes cortos, cada uno con el historial. El
+trabajo es fijo. Los tamaños se dan en tokens y se ajustan preguntándole al servidor cuánto ocupa un texto.
+Los textos cambian en cada ronda y son los mismos para los dos; <code>--texts</code> pone otros.</li>
+<li><strong>Una ronda de calentamiento y otras por turnos,</strong> con el orden alternado. Si los dos no caben a la vez en
+memoria, van actual, alternativa y otra vez actual. Con <code>--one-at-a-time</code> se pide.</li>
+<li><strong>De cada medida,</strong> la mediana, el p95 y su margen del 95 %: el primer token con el documento y con los
+mensajes siguientes, cada token después, los tokens por segundo y la carga entera. Hacen falta seis rondas
+para concluir.</li>
+<li><strong>Los textos.</strong> Dice si son iguales letra a letra y, si no, dónde empieza a cambiar el primero y si la
+actual se repite a sí misma. Con textos de otro largo ya no es el mismo trabajo: decide la salida por segundo.</li>
+<li><strong>Con algo en la CPU no vale.</strong> Si un bucle que iba a la GPU acaba en la CPU, en cualquiera de los dos,
+dice «NO VALE» y sale con 1. Lo cuenta el propio servidor si es de OSIR y lo ha arrancado <code>osirc</code>; de los
+demás dice que no se sabe.</li></ul>
+<p>Un modelo sin plantilla de chat rechaza <code>/v1/chat/completions</code>. A ese se le dan los mensajes seguidos por
+<code>/v1/completions</code>.</p>
+<h3 id="un-servidor-que-no-es-de-chat">Un servidor que no es de chat<a aria-label="Enlace a esta sección" class="ancla" href="#un-servidor-que-no-es-de-chat">#</a></h3>
+<p>Con <code>--path</code> y <code>--bodies</code> se mandan las peticiones que se quieran a la ruta que se quiera, y vale para cualquier servidor HTTP que
+reciba JSON:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> compare decide <span class="t">--load</span>=users=2 <span class="t">--path</span>=/v1/systemone <span class="t">--bodies</span>=peticiones.jsonl <span class="t">--with</span>=decide-nuevo -- <span class="t">--model</span> M <span class="t">--port</span> {puerto}</code></pre></figure>
+<ul>
+<li><strong>Las peticiones</strong> van en un fichero, un JSON por línea o una lista. En cada ronda se mandan todas, las mismas y en el mismo orden,
+de <code>users</code> en <code>users</code>. Si el servidor guarda lo que ya contestó, se mide lo que tarda en devolverlo: hay que apagárselo.</li>
+<li><strong>Se mide</strong> la ronda entera y cada petición, con su mediana, su p95 y su margen.</li>
+<li><strong>Las respuestas se comparan campo a campo.</strong> Dice cuáles cambian, en cuántas peticiones, cuánto como mucho si son números, y el
+primer caso. Un campo que a la actual también le cambia de una ronda a otra, como una hora o un identificador, no cuenta, y se dice.</li>
+<li>Si una petición falla en cualquiera de los dos, para y dice cuál y por qué.</li>
+<li>El servidor está listo cuando contesta a <code>/health</code> algo que no sea un error suyo (5xx); que esa ruta no exista también vale.</li></ul>
+<h2 id="qué-hace-la-gpu">Qué hace la GPU<a aria-label="Enlace a esta sección" class="ancla" href="#qué-hace-la-gpu">#</a></h2>
+<p><code>osirc gpu</code> ejecuta un programa que calcula en la GPU por lotes (<code>osir_rt_lote_inicio</code>) y contesta tres cosas.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> gpu osir-llm <span class="t">--load</span>=users=4,document=1000 -- MODELO <span class="t">--port</span> {puerto} <span class="t">--borrador</span> BORRADOR
+<span class="f">osirc</span> gpu programa.osir -- ARGUMENTOS</code></pre></figure>
+<p><strong>1. En qué se va el tiempo, por fases.</strong> De cada función: cuántas filas lleva, cuántas veces se lanza en un lote y
+cuánto tarda. De un servidor de modelos separa los lotes que leen preguntas, los que escriben de token en token o
+comprueban lo que propone el borrador, los que proponen y los que ponen al día el borrador. De otro programa, los que
+ejecutan las mismas funciones con filas parecidas.</p>
+<ul>
+<li>Las fases no salen de los nombres. A un servidor se le ponen dos cargas: preguntas largas con respuestas de un token, y
+preguntas cortas con respuestas largas. Los lotes que están en cada vuelta de la segunda son los del modelo escribiendo;
+los que solo salen en ella, los que proponen. El servidor dice en <code>/health</code>, en <code>borrador</code>, si lo usa.</li>
+<li>El tiempo de cada lote es el de siempre. El de cada función sale de otra pasada más corta, que en Metal espera a cada
+núcleo y es varias veces más lenta: vale para repartir el lote, no para saber lo que dura.</li>
+<li>En CUDA hace falta un runtime que dé la tabla por lote con <code>OSIR_LOTE_TIEMPOS=2</code>. Con otro lo dice.</li></ul>
+<p><strong>2. Qué ha acabado en la CPU,</strong> con la función y el motivo: el bucle no tiene versión de GPU, junta resultados
+parciales, su memoria no es residente, no queda sitio en la tarjeta… Si no tiene versión, añade lo que dice de él
+<code>osirc verify</code>, con su línea. Un bucle así parte el lote en dos y la GPU espera.</p>
+<ul>
+<li>Para saberlo compila una copia con <code>--observe</code>, que da esos avisos. El programa que se mide es el tuyo, sin tocar. Hace
+falta el <code>.osir</code>: el que se le dé como programa o con <code>--source</code>, o el que esté junto al ejecutable con su nombre y
+<code>.osir</code> detrás, si no es más nuevo que él. La primera vez tarda lo que tarde en compilarse; luego la guarda.</li>
+<li>Sin el <code>.osir</code>, en Metal solo se cuentan los bucles que tenían versión de GPU, y lo avisa.</li></ul>
+<p><strong>3. Qué frena a la GPU</strong> en cada rato: otro programa, los vatios, la temperatura, la memoria, el cálculo o el programa,
+que no le da trabajo a tiempo. Y los números de los que sale.</p>
+<div class="tabla"><table><thead><tr><th></th><th>NVIDIA</th><th>Mac</th></tr></thead><tbody>
+<tr><td>De dónde</td><td><code>nvidia-smi</code>, diez veces por segundo</td><td>IOReport, los contadores del sistema de los que lee <code>powermetrics</code></td></tr>
+<tr><td>Ocupada, vatios y ritmo del reloj</td><td>Sí</td><td>Sí. Los vatios son solo los de la GPU, que los comparte con la CPU</td></tr>
+<tr><td>Cuándo baja el ritmo por vatios o por temperatura</td><td>Sí</td><td>Sí</td></tr>
+<tr><td>Memoria</td><td>Qué parte del tiempo se usa</td><td>GB/s, y los que da el chip si se conocen</td></tr>
+<tr><td>Qué otros programas la usan y cuánto</td><td>No se mira</td><td>Sí, el tiempo de cada uno</td></tr>
+<tr><td>Lo que no se sabe</td><td>Los GB/s</td><td>El tope de vatios, y qué espera cada núcleo por dentro: aritmética, registros o caché. Eso pide ser administrador (<code>powermetrics</code>) o Instruments</td></tr></tbody></table></div>
+<p>De un servidor que ya estaba en marcha solo se sabe esto último, y si la GPU es la de este equipo.</p>
+<p>En un Mac, si otro programa usa la GPU a la vez, lo dicen con su nombre <code>gpu</code>, <code>machine</code> y <code>compare</code> entre servidores, que
+lo mira durante toda la prueba. Desde el 5 % del tiempo avisan: así los tiempos salen peores y cambian de una vez a otra.</p>
+<h2 id="para-un-agente">Para un agente<a aria-label="Enlace a esta sección" class="ancla" href="#para-un-agente">#</a></h2>
+<p><code>osirc mcp</code> habla MCP por la entrada y la salida estándar:</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{<span class="v">"mcpServers"</span>: {<span class="v">"osirc"</span>: {<span class="v">"command"</span>: <span class="s">"osirc"</span>, <span class="v">"args"</span>: [<span class="s">"mcp"</span>]}}}</code></pre></figure>
+<p>Para tenerlo junto con el de los modelos, <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md"><code>docs/46</code></a>.</p>
+<div class="tabla"><table><thead><tr><th>Herramienta</th><th>Qué hace</th></tr></thead><tbody>
+<tr><td><code>osir_observa</code></td><td>Lo de <code>observe</code>, en segundo plano: vuelve enseguida con lo visto y la sesión. <code>cuenta</code> es <code>--count</code> y <code>memoria</code>, <code>--memory</code>. <code>pmu</code> y <code>pid</code>, <a href="#fallos-de-caché-saltos-y-programas-ya-en-marcha">en Linux</a>. Con <code>gpu</code>, una copia con <code>--observe</code>: qué copia, calcula, espera y reserva cada función en la GPU.</td></tr>
+<tr><td><code>osir_mira</code></td><td>Vuelve a mirar una sesión sin pararla. <code>referencia</code> es <code>--diff</code>, <code>cuentas_sesion</code>, <code>--counts-from</code>, y <code>fases</code>, <code>--phases</code>.</td></tr>
+<tr><td><code>osir_sesiones</code>, <code>osir_para</code></td><td>Enumera las sesiones de <a href="#sesiones">esta conexión</a>, o las de todos, con su tamaño; las reduce a <code>limpiar_mb</code>, y termina una.</td></tr>
+<tr><td><code>osir_compara</code></td><td>Lo de <code>compare</code>, con listas de versiones, de entradas y de equipos.</td></tr>
+<tr><td><code>osir_compara_servidores</code></td><td>Lo de <code>compare --load</code>: dos servidores de modelos con la misma carga, o cualquier otro con tus peticiones (<code>ruta</code> y <code>cuerpos</code>).</td></tr>
+<tr><td><code>osir_gpu</code></td><td>Lo de <code>gpu</code>: el tiempo de cada núcleo por fases, qué ha acabado en la CPU y qué frena a la GPU.</td></tr>
+<tr><td><code>osir_verifica</code>, <code>osir_plan</code>, <code>osir_consejos</code></td><td><code>verify</code>, <code>plan</code> y <code>advise</code>.</td></tr>
+<tr><td><code>osir_codigo</code></td><td>Lo que se genera, en LLVM, Metal, CUDA o PTX, de un módulo o de una función, con cuántas instrucciones hay de cada clase. Con <code>ablacion</code>, <a href="#qué-cuesta-cada-parte-de-un-núcleo">qué cuesta cada parte</a>.</td></tr>
+<tr><td><code>osir_corre</code>, <code>osir_optimiza</code></td><td><code>run</code>, también de una sola función, y <code>optimize</code>.</td></tr>
+<tr><td><code>osir_diff</code></td><td>Dos sesiones línea a línea, o dos <code>osirc</code>: qué funciones cambian en el código y en el plan de cada programa.</td></tr>
+<tr><td><code>osir_verifica_numerica</code></td><td>Si dos versiones dan los mismos números: dónde empieza a cambiar, cuánto como mucho y cuántos NaN, infinitos y ceros con signo no coinciden. Sin <code>alternativa</code>, el programa sin optimizar frente al optimizado.</td></tr>
+<tr><td><code>osir_equipo</code></td><td>Lo de <code>machine</code>.</td></tr>
+<tr><td><code>osir_envia</code></td><td>Copia ficheros a otro equipo.</td></tr></tbody></table></div>
+<p>Un argumento que la herramienta no conoce, o dos que no pueden ir juntos, dan un error que lo dice.</p>
+<h3 id="qué-cuesta-cada-parte-de-un-núcleo">Qué cuesta cada parte de un núcleo<a aria-label="Enlace a esta sección" class="ancla" href="#qué-cuesta-cada-parte-de-un-núcleo">#</a></h3>
+<p><code>osir_codigo</code> con <code>funcion</code>, <code>ablacion</code> y <code>dinamico</code> compila el núcleo varias veces, quitándole cada vez una cosa, y lo
+ejecuta por turnos en la GPU de este equipo: sin las comprobaciones de límites, sin divisiones de 64 bits, o con <code>fma</code> en lugar de producto y suma.
+Lo que baja el tiempo es lo que cuesta. Las variantes son para medir: sin comprobaciones un programa puede leer donde no debe.</p>
+<p>Para usar datos reales, pasa a <code>osir_codigo</code> los argumentos de la función en el formato de <code>run --args</code>.
+Por ejemplo, desde la raíz del proyecto se puede enviar a <code>osirc mcp</code> esta línea.</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{<span class="v">"jsonrpc"</span>:<span class="s">"2.0"</span>,<span class="v">"id"</span>:<span class="n">1</span>,<span class="v">"method"</span>:<span class="s">"tools/call"</span>,<span class="v">"params"</span>:{<span class="v">"name"</span>:<span class="s">"osir_codigo"</span>,<span class="v">"arguments"</span>:{<span class="v">"programa"</span>:<span class="s">"examples/observa/ablacion.osir"</span>,<span class="v">"funcion"</span>:<span class="s">"variable"</span>,<span class="v">"tipo"</span>:<span class="s">"metal"</span>,<span class="v">"ablacion"</span>:<span class="k">true</span>,<span class="v">"dinamico"</span>:<span class="k">true</span>,<span class="v">"argumentos_funcion"</span>:<span class="s">"a=[1,2,3,4],dim=1,y=zeros:2"</span>}}}</code></pre></figure>
+<p>Esto <strong>ejecuta la función nativa</strong>. Usa solo fuentes y argumentos de confianza. También se admite
+<code>a=@datos.bin</code> relativo a <code>carpeta</code>. No lo combines con <code>tamano</code> o <code>valores</code>. Se requiere un único
+<code>par_for</code> con salida simple y hasta 64 MiB de buffers. Se guardan temporalmente en un directorio privado
+los bytes previos, incluidas las longitudes y los escalares calculados por el programa. El informe indica
+filas y bytes. Las variantes <code>lectura_N</code> concentran en el índice cero las lecturas directas de cada entrada.
+Esto cambia los datos del cálculo y puede alterar otras partes del núcleo.</p>
+<p>En esta modalidad se repite el original tres veces desde el mismo estado y se comparan todos los bytes
+de salida y la palabra de trampa. Si cambian, se informa de <code>cambio_byte</code> y se omiten los tiempos.
+<code>repeticiones_iguales</code> solo se refiere a esas ejecuciones. Una carrera que siempre da el mismo resultado
+puede escapar a esta prueba, y una diferencia por sí sola tampoco identifica la causa.</p>
+<ul>
+<li>Sin <code>argumentos_funcion</code> trabaja con datos inventados. Los tamaños que use el núcleo se dan en <code>valores</code>, <code>{"dim": 512, "x": 262144}</code>: de un número,
+su valor; de un <code>slice</code>, su largo. Los que falten, los pide.</li>
+<li>Con otros tamaños el resultado cambia, así que conviene dar los del programa: <code>cuenta</code> los dice. Calcula tantos elementos
+como mida la salida que se le dé. De un <code>par_blocks</code>, <code>tamano</code> son los bloques.</li>
+<li><code>ptx</code> necesita un <code>clang</code> que sepa generarlo. El de Apple no sabe.</li></ul>
+<h3 id="núcleos-a-la-vez-en-un-lote-de-metal">Núcleos a la vez en un lote de Metal<a aria-label="Enlace a esta sección" class="ancla" href="#núcleos-a-la-vez-en-un-lote-de-metal">#</a></h3>
+<p>Dentro de un lote, la GPU de Apple hace a la vez los núcleos que no dependen unos de otros. El runtime sabe qué memoria lee
+y qué memoria escribe cada bucle. Pone una barrera antes del que lee lo que otro ha escrito desde la última, y antes del
+que escribe lo que otro lee o escribe. Los resultados son los de uno detrás de otro, y el programa no cambia.</p>
+<p>Para que se note, lanza seguidos los bucles independientes: con tres pasos por cada conversación, el primero de todas, después
+el segundo de todas y después el tercero. <code>OSIR_TRACE_LOTE=1</code> dice cuántas barreras ha habido en cada lote.
+<code>OSIR_LOTE_SERIE=1</code> vuelve a hacerlos de uno en uno, para comparar.</p>
+<h3 id="repetir-lanzamientos-y-lotes">Repetir lanzamientos y lotes<a aria-label="Enlace a esta sección" class="ancla" href="#repetir-lanzamientos-y-lotes">#</a></h3>
+<p>En una biblioteca <code>--target=auto</code>, <code>OSIR_GPU_REPLAY=1</code> repite tres veces los lanzamientos
+directos de bucles CUDA y Metal. Se conservan las entradas de solo lectura y se restaura antes de
+cada repetición la memoria modificable, incluida la salida, la trampa, los resultados parciales,
+las máscaras y los contadores presentes. Si cambian los bits, el proceso aborta con el nombre,
+argumento y primer byte diferente. El diagnóstico usa tres copias de la memoria escrita y altera
+los tiempos. Úsalo en pruebas, con <code>OSIR_GPU_PERCENT=100</code> para solicitar el reparto completo.
+En lote la unidad de comparación es el tramo enviado. En CUDA se repite el mismo grafo
+ejecutable, incluidas las ramas, o la misma cola de núcleos si todavía no se grabó el grafo.
+En Metal se codifican tres veces los mismos argumentos. Se comparan todas las zonas de escritura
+declaradas al final del tramo antes de restaurar las vistas que puedan solaparse. Una escritura
+posterior puede ocultar un resultado intermedio distinto. El diagnóstico detecta divergencias
+y una coincidencia no demuestra ausencia de carreras. Para aislar un núcleo Metal se puede usar
+<code>OSIR_LOTE_TROZO=1</code>. Las tandas con intercambio externo de Metal se desactivan en este modo.
+Quedan fuera la CPU y los efectos externos a la memoria declarada. La observación de tiempos
+por núcleo de CUDA desactiva los grafos, también durante el diagnóstico.</p>
+<h3 id="tiempos-de-gpu-y-comparaciones">Tiempos de GPU y comparaciones<a aria-label="Enlace a esta sección" class="ancla" href="#tiempos-de-gpu-y-comparaciones">#</a></h3>
+<p>En <code>osir_gpu</code>, cada rato con eventos de CUDA incluye <code>esperas_cuda</code>. Se suman por separado la espera
+del host, los huecos entre tramos de la cola y la pausa previa. Pueden solaparse y la cola observada
+puede estar parada mientras otra trabaja. Sin eventos suficientes el valor es nulo.</p>
+<p>En Metal, <code>OSIR_LOTE_ENCODERS=1</code> junto a <code>OSIR_LOTE_TIEMPOS</code> pide dos marcas por codificador.
+Se leen al vaciar el lote o cada 2.048 núcleos. Si faltan los contadores, <code>OSIR_LOTE_DEPURA=1</code>
+mantiene la espera individual. La herramienta activa las tres variables solo para la pasada de diagnóstico.</p>
+<p>En Mac con servidores locales, <code>osir_compara_servidores</code> acepta <code>esperar_gpu_segundos</code> entre 0 y 3.600.
+Cero conserva el comportamiento habitual. Si el resto de procesos usa al menos un 5 % de GPU,
+se espera antes de medir o se repite la ronda afectada. El presupuesto incluye las comprobaciones
+previas y las rondas descartadas. El informe devuelve <code>espera_gpu_s</code> y <code>descartadas_gpu</code>.
+Una ronda repetida vuelve a enviar la petición al servidor.</p>
+<h3 id="en-otro-equipo">En otro equipo<a aria-label="Enlace a esta sección" class="ancla" href="#en-otro-equipo">#</a></h3>
+<p>Todas admiten <code>equipo</code>: la orden que abre allí <code>osirc mcp</code>. El agente sigue en este equipo y el programa,
+las sesiones, las rutas y las carpetas son las de allí. Ese equipo tiene que tener <code>osirc</code>.</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{<span class="v">"programa"</span>: <span class="s">"servidor.py"</span>, <span class="v">"argumentos"</span>: [<span class="s">"--port"</span>, <span class="s">"8000"</span>], <span class="v">"equipo"</span>: <span class="s">"ssh lab osirc mcp"</span>}</code></pre></figure>
+<p>Vale cualquier orden que hable por la entrada y la salida estándar: <code>docker exec -i caja osirc mcp</code>,
+<code>ssh nodo kubectl exec -i pod -- osirc mcp</code>. La conexión se reutiliza entre llamadas. <code>osir_envia</code> copia
+ficheros de aquí a allí, para no tener que hacerlo aparte. Para la L4 de Modal, que no tiene ssh, el puente
+es <code>depura_l4.py</code>.</p>
+<p>Cada respuesta lleva el texto y los mismos datos en JSON, y lo último que ha escrito el programa. Si no
+es texto, dice cuántos bytes son en vez de enseñarlos. El servidor ejecuta los programas que se le
+piden con los permisos de quien lo arranca.</p>
+<h2 id="límites">Límites<a aria-label="Enlace a esta sección" class="ancla" href="#límites">#</a></h2>
+<ul>
+<li><strong>Son muestras, no cuentas.</strong> Mira cada milisegundo, menos con <code>--period-us</code> (mínimo 100): lo que
+dura poco puede no salir. Con pocas muestras avisa. Cuántas veces pasa por una línea lo dice <code>--count</code>.</li>
+<li><strong>El tiempo de una instrucción lenta suele salir en la siguiente,</strong> que es la que espera el
+resultado. Con <code>--asm</code> conviene mirar un par de instrucciones hacia atrás.</li>
+<li><strong>Una línea de la biblioteca que se copia en otra función</strong> se cuenta en la función que la contiene.</li>
+<li><strong>A un programa ya arrancado sin <code>observe</code></strong> solo se engancha en Linux, y con <a href="#fallos-de-caché-saltos-y-programas-ya-en-marcha">menos detalle</a>.</li>
+<li><strong>Una rotura dentro de una función con varias comprobaciones</strong> puede no saber cuál fue: comparten la
+instrucción que para el programa. Entonces dice la función, y no una línea que podría ser falsa.</li>
+<li><strong>En un contenedor con gVisor,</strong> como los de Modal, el sistema no dice en qué llamada espera un hilo. Se
+le pregunta a él, como mucho cada 50 ms mientras siga esperando. Probado en Modal, con un servidor en OSIR y otro en Python.</li>
+<li><strong>macOS no deja cargar el observador en programas protegidos,</strong> como los de <code>/bin</code>. Lo dice y sale con 1.</li>
+<li><strong><code>observe</code> ve la GPU por fuera:</strong> cuánto está ocupada, no qué núcleo ejecuta. El tiempo de cada núcleo lo da
+<a href="#qué-hace-la-gpu"><code>gpu</code></a>. Lo que copia y calcula cada función lo dice
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/optimize.md#la-gpu"><code>osirc optimize --explain</code></a>, que compila otra copia del programa: saberlo pide avisos dentro, y
+<code>observe</code> no toca el ejecutable.</li>
+<li><strong><code>--lines</code> y <code>--replace</code> no se combinan con <code>--observe</code>,</strong> que es la marca de <code>osirc optimize</code> y de <code>osirc gpu</code>.</li></ul>
+<p class="origen">Esta página se genera a partir de <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md"><code>spec/observe.md</code></a>.</p><nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="tabla.html"><span>Anterior<b>Tabla de decisiones</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#lo-compilado-no-cambia">Lo compilado no cambia</a></li><li class="n2"><a href="#qué-enseña">Qué enseña</a></li><li class="n3"><a href="#el-tiempo-de-cada-fase-de-una-función">El tiempo de cada fase de una función</a></li><li class="n3"><a href="#programas-en-python">Programas en Python</a></li><li class="n3"><a href="#sesiones">Sesiones</a></li><li class="n2"><a href="#contar-y-ver-valores">Contar y ver valores</a></li><li class="n2"><a href="#reservas-de-memoria">Reservas de memoria</a></li><li class="n2"><a href="#fallos-de-caché-saltos-y-programas-ya-en-marcha">Fallos de caché, saltos y programas ya en marcha</a></li><li class="n2"><a href="#comparar-otra-versión">Comparar otra versión</a></li><li class="n2"><a href="#comparar-dos-servidores">Comparar dos servidores</a></li><li class="n3"><a href="#un-servidor-que-no-es-de-chat">Un servidor que no es de chat</a></li><li class="n2"><a href="#qué-hace-la-gpu">Qué hace la GPU</a></li><li class="n2"><a href="#para-un-agente">Para un agente</a></li><li class="n3"><a href="#qué-cuesta-cada-parte-de-un-núcleo">Qué cuesta cada parte de un núcleo</a></li><li class="n3"><a href="#núcleos-a-la-vez-en-un-lote-de-metal">Núcleos a la vez en un lote de Metal</a></li><li class="n3"><a href="#repetir-lanzamientos-y-lotes">Repetir lanzamientos y lotes</a></li><li class="n3"><a href="#tiempos-de-gpu-y-comparaciones">Tiempos de GPU y comparaciones</a></li><li class="n3"><a href="#en-otro-equipo">En otro equipo</a></li><li class="n2"><a href="#límites">Límites</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../studio.html">Studio</a> <a href="../por-dentro.html">Por dentro</a> <a href="guia.html">Guía de osirc</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

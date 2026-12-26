@@ -38,7 +38,7 @@
 </button>
 <nav aria-label="Main" id="principal">
 <a aria-current="true" href="llm-engine.html">LLM engine</a>
-<a href="index.html#p2p">Training</a>
+<a href="studio.html">Studio</a><a href="index.html#p2p">Training</a>
 <a href="tutorials/index.html">Tutorials</a>
 <a href="docs/index.html">Documentation</a>
 <a href="performance.html">Performance</a>
@@ -68,7 +68,7 @@
 <li><h3>It does not reread the instructions</h3><p>System instructions can be stored already read. On an L4, with 5,562 tokens of instructions, the first answer starts after 0.17 seconds instead of 10.4.</p></li>
 <li><h3>It writes from a draft</h3><p>With Glimmer, a small model proposes several words and the large one checks them in one go. With no randomness, the resulting text is the same.</p></li>
 <li><h3>It is compiled on your machine</h3><p>The whole engine, server included, is written in OSIR and does not need Python. It is compiled at install time, for your processor and your graphics card. No precompiled programs are downloaded.</p></li>
-
+<li><h3>You can open it up</h3><p><a href="studio.html">OSIR Studio</a> uses the same kernels to show what Qwen3.5 computes in each layer.</p></li>
 </ul>
 </div>
 <section class="faja producto" id="sglang">
@@ -100,9 +100,34 @@
 </table></div>
 <p>A Qwen3.5 in GGUF format opens as it is, with no conversion. On the graphics card of an M4 it writes about 90 tokens per second and takes about one second to read a 512-token text.</p>
 </div>
-
-<div class="faja acciones" id="empezar"><a class="boton" href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Install the runner ↗</a><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/48-cluster.md">Distributed inference ↗</a></div>
-<div class="faja" id="falta"><h2>Before you start</h2><p>The engine is experimental. Check each model license and keep the server on localhost. Distributed inference requires a trusted private network because the cluster protocol has no encryption or authentication.</p></div>
+<div class="faja" id="pruebas">
+<h2>In testing</h2>
+<p class="entrada">Two separate programs. The usual engine does not change if you do not use them.</p>
+<ul>
+<li><b>Reading with Apple’s Neural Engine.</b> On an M4, Qwen3.5 starts answering a 512-token text in 0.32 seconds instead of 1.04. It computes with a different precision, so the answer may change. </li>
+<li><b>Splitting Glimmer across several machines.</b> It gives the same texts as a single one. With a simulated second Mac and a connection like Thunderbolt, each token takes 6 milliseconds instead of 8.6, on a cut-down model. It still has to be tried with two Macs and with the whole model. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/48-cluster.md" hreflang="es">How it works, in Spanish</a>.</li>
+</ul>
+<p class="nota-publica">The distributed mode has no encryption or authentication: use it only on a trusted private network.</p></div>
+<div class="faja usos" id="empezar">
+<h2>Get started</h2>
+<p class="entrada">With <a href="tutorials/first-program.html"><code>osirc</code> built</a>:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>osirc install osir-llm
+. ~/.osir/env
+osir-llm qwen3.5 "What is a compiler?"</code></pre></figure>
+<p>The first time, it downloads and prepares the model. Before that, it tells you how much space it needs and checks that it fits. To leave it running as a server:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>osir-llm qwen3.5 --port 8000 --paralelo 8</code></pre></figure>
+<p><code>--paralelo</code> is the number of conversations at once: the options are in Spanish.</p>
+</div>
+<div class="faja" id="falta">
+<h2>What is missing</h2>
+<p class="entrada">It is experimental: good for measuring and trying things out, and its options may change.</p>
+<ul>
+<li>With a lot of new text in every message, the first word takes longer than with SGLang: a median of 4.6 seconds against 3.6 with 8 agents.</li>
+<li>The server does not support tools, <code>stop</code>, <code>n</code> or <code>logprobs</code> yet. It has no password either: by default it only listens on your own machine.</li>
+<li>Automatic downloads have been tested against a simulated server, not with the real downloads.</li>
+</ul>
+<p>Every option and measurement is in the <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">engine’s technical guide</a>.</p>
+</div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -117,8 +142,8 @@
 <a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
-<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="index.html#p2p">Training</a> <a href="under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="studio.html">Studio</a> <a href="under-the-hood.html">Under the hood</a> <a href="docs/guide.html">osirc guide</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
 </div>
 </footer>
 <dialog aria-label="Search the documentation" class="buscador">

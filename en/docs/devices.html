@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>CPU, GPU and Neural Engine · OSIR</title>
+<meta content="Splitting loops across devices with --target=auto." name="description"/>
+<link href="../../docs/reparto.html" hreflang="es" rel="alternate"/>
+<link href="devices.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/reparto.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="devices.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Optimize</p><h1>CPU, GPU and Neural Engine</h1><p class="entrada">Splitting loops across devices with --target=auto.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a aria-current="page" href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">Dynamic work splitting between CPU, GPU and NPU</p><p><code>osirc build-lib --target=auto</code> keeps the signature of the functions. Each call uses the actual sizes and the timings of previous calls. It may choose CPU only. There is no need to write one function per device.</p>
+<h2 id="probarlo-en-macos">Trying it on macOS<a aria-label="Link to this section" class="ancla" href="#probarlo-en-macos">#</a></h2>
+<p>From the project root, with NumPy for the check and the macOS SDK for compiling:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">cargo</span> build <span class="t">--release</span> <span class="t">-p</span> osirc
+<span class="f">mkdir</span> <span class="t">-p</span> build
+target/release/osirc build-lib examples/parallel_devices.osir <span class="t">--target</span>=auto <span class="t">-o</span> build/libparallel.dylib
+target/release/osirc build-lib examples/parallel_devices.osir <span class="t">--target</span>=cpu <span class="t">--threads</span>=<span class="s">"$(sysctl -n hw.logicalcpu)"</span> <span class="t">-o</span> build/libcpu.dylib
+OSIR_NPU_FP16=1 python3 benchmarks/check_parallel_devices.py build/libparallel.dylib build/libcpu.dylib</code></pre></figure>
+<p>The program checks results with NumPy and prints the first call, the maximum of the first five and the median of the next twenty, in microseconds. The compiled library works without Python. The compilation of Metal and of the Core ML models is paid when a path is tried for the first time, which may be after several calls.</p>
+<p>To observe the work splitting from the first large call, even in cheap loops, run the test with the diagnostic variables. Traces and early probing affect the timings.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>OSIR_NPU_FP16=1 OSIR_TRACE_DEVICES=1 OSIR_DEVICE_PROBE=1 python3 benchmarks/check_parallel_devices.py build/libparallel.dylib</code></pre></figure>
+<p>The <code>cpu</code>, <code>gpu</code> and <code>npu</code> columns count elements completed by each path. In compaction they count input elements of the write pass. In a reduction, the CPU combines the partials. The NPU counter indicates Core ML predictions whose plan prefers the Neural Engine in all layers. Core ML decides the physical placement of each prediction.</p>
+<h2 id="los-mismos-bits-en-cada-llamada">The same bits on every call<a aria-label="Link to this section" class="ancla" href="#los-mismos-bits-en-cada-llamada">#</a></h2>
+<p>The split adjusts to how long each route takes. If the loop sums with <code>reassoc</code>, the rows that move to the GPU are added
+in another order, so two equal calls can differ in the last bits. The <code>reassoc</code> contract allows it. There are two ways
+to avoid it:</p>
+<ul>
+<li><code>OSIR_GPU_PERCENT=0</code>, for the whole process.</li>
+<li><code>osir_rt_solo_cpu(1)</code> (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/runtime/osir_dot.h"><code>osir_dot.h</code></a>), only for the calling thread and until
+<code>osir_rt_solo_cpu(0)</code>. It does not affect work queued in a GPU batch. The model runner uses it on the Mac to redo on the
+CPU what the GPU could not compute.</li></ul>
+<h2 id="compartir-cálculo-y-memoria-entre-cpu-y-gpu">Sharing computation and memory between CPU and GPU<a aria-label="Link to this section" class="ancla" href="#compartir-cálculo-y-memoria-entre-cpu-y-gpu">#</a></h2>
+<p>To compare work splits in a <code>build-lib --target=auto</code> library, set
+<code>OSIR_GPU_PERCENT=P</code> before calling the library. A function that opens
+several loops looks at it once in each thread, so a change made halfway
+through the call takes effect on the next one. It affects the
+independent <code>par_map</code> and <code>par_for</code> that have a GPU kernel and an LLVM
+worker. The policy is applied at run time, without changing the OSIR
+syntax or the C signature. The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/shared_rows.osir">row example</a>
+includes an integer sum with a tail and a non-zero initial value.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">mkdir</span> <span class="t">-p</span> build
+target/release/osirc build-lib <span class="t">--target</span>=auto <span class="t">--threads</span>=4 examples/optim/shared_rows.osir <span class="t">-o</span> build/librows.dylib
+OSIR_GPU_PERCENT=25 OSIR_TRACE_SHARING=1 python3 - &lt;&lt;<span class="s">'PY'</span>
+import ctypes as c
+lib = c.CDLL(<span class="s">"build/librows.dylib"</span>)
+n = 37 * 4099 - 317
+x = (c.c_uint64 * n)(*range(n))
+out = (c.c_uint64 * 37)()
+lib.row_totals.argtypes = [c.c_void_p, c.c_int64, c.c_void_p, c.c_int64]
+lib.row_totals.restype = None
+lib.row_totals(x, n, out, 37)
+for i in range(37):
+    assert out[i] == 17 + sum(v ^ i for v in x[i * 4099:(i + 1) * 4099])
+PY</code></pre></figure>
+<p>With a decimal integer from 0 to 100, the last ⌊N × P / 100⌋
+rows are assigned to the GPU and the prefix to the CPU. The kernel index is global. The
+CPU thread limit and the checks of each access are respected. 0
+allows measuring the CPU and 100 asks for the GPU for all rows. Explicit
+percentages skip the minimum row threshold and do not train the device
+selection profiles. A missing or invalid variable leaves the adaptive
+splitting. The batch mechanism, reductions with partials,
+compaction and products with their own providers keep their policy.
+The trace is only emitted when the loop reaches the explicit split.</p>
+<p>The call waits for both devices before returning the buffers to the
+caller. If the GPU is busy or not available, the CPU can do
+all the work. If the launch, the synchronization or a kernel check
+fails, LLVM recomputes the affected range. A real trap is still
+a trap. The CPU code never depends on partial data from the GPU.</p>
+<h3 id="residencia-y-transferencias">Residency and transfers<a aria-label="Link to this section" class="ancla" href="#residencia-y-transferencias">#</a></h3>
+<p>With <code>schedule scoped { reuse(device) }</code> and <code>optimize f using scoped</code>,
+the compiler can register inputs during a synchronous call of
+<code>build-lib --target=auto</code>. The selection is automatic among the arguments
+of the function. Only sequences of direct <code>par_map</code>s and <code>shr</code> inputs
+that at least two maps read and that are proven disjoint from all
+mutable destinations through <code>where disjoint</code> are accepted. The accepted types are
+integers of 8, 16, 32 or 64 bits and f32 without a codec. The policy is declared
+alone. The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/device.osir">example</a> has two destinations and
+one shared input. <code>plan</code> lists the inputs and their width in bytes.</p>
+<p>The length checks precede the registration. An empty input,
+an overlap with a host registration, an insufficient budget or
+batch mode skip the registration. Only registrations acquired by the
+call are released, in reverse order after the last map. The CPU path remains
+available. Mutations between calls do not need notices for these
+temporary registrations. It is still an option because of the
+cost of allocating and freeing.</p>
+<p>The caller keeps ownership of the regions. Without registration, the pointers
+are lent until return. To reuse the same allocations across several
+calls, use the library's <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/runtime/osir_dot.h">residency API</a>.</p>
+<p>The limit of registered data is configured with
+<code>osir_rt_residente_limite(bytes)</code>. It is shared by the threads of that
+runtime instance. The initial value is <code>UINT64_MAX</code> and zero prevents
+new registrations. A limit lower than the current usage returns −1 and leaves intact
+the previous limit and the regions. <code>osir_rt_residente_bytes()</code> queries
+the usage. Both functions and the registration are serialized with the launches.
+The registered logical bytes are counted, without page rounding,
+temporaries or driver overheads. A registration that exceeds the
+budget fails with −1 and the application can use the path without registration.</p>
+<ol>
+<li>Register each non-empty region with <code>osir_rt_residente(ptr, bytes)</code> and check
+that it returns zero. Regions cannot overlap.</li>
+<li>Keep its address and announce host writes with
+<code>osir_rt_residente_cambia(ptr, bytes)</code> before the next read.
+Do not modify the data while a call is using it.</li>
+<li>Run <code>osir_rt_residente_suelta(ptr)</code> with the original pointer before
+freeing or reusing the allocation.</li></ol>
+<p>Metal reuses shared memory views over host pages.
+If it cannot wrap a buffer, a copy is attempted. CUDA keeps a
+copy of the registered inputs, uploads the region on first use and updates
+the modified range in later uses. The outputs of synchronous calls
+are published to the host. To measure the cost of copies with
+the same percentage, <code>OSIR_GPU_MEMORY=copy</code> asks for staging buffers in Metal
+and avoids reusing resident inputs in CUDA.</p>
+<p>In Metal, reorderable 64-bit integer reductions exchange
+two 32-bit halves with the same neighbor and operate on the whole integer.
+In a <code>par_for</code> with a single <code>u64&lt;wrap&gt;</code> sum of literal width from zero
+of at least 4096 elements and a recognized contiguous read, even under a
+tail guard, 256 threads per row are used. Eight SIMD groups share
+64 bytes of partials and a group barrier before adding the seed
+only once. If the device does not support the SIMD width of 32, it goes back
+to the CPU. The order restrictions of IEEE, <code>trap</code> and <code>sat</code> are preserved.</p>
+<h3 id="medir-el-reparto">Measuring the work splitting<a aria-label="Link to this section" class="ancla" href="#medir-el-reparto">#</a></h3>
+<p><code>OSIR_TRACE_SHARING=1</code> writes one diagnostic line on stderr for each
+explicit dispatch. To measure total performance, it is advisable to repeat without
+traces. The times overlap and are expressed in nanoseconds.</p>
+<div class="tabla"><table><thead><tr><th>Field</th><th>What it measures</th></tr></thead><tbody>
+<tr><td><code>requested</code>, <code>cpu</code>, <code>gpu</code>, <code>fallback</code></td><td>Requested percentage, rows finished by each device and return to the CPU.</td></tr>
+<tr><td><code>shared</code>, <code>resident</code></td><td>Bytes bound without copy in Metal and bytes of arguments in registered regions. They can coincide. They are buffer extents, not memory traffic or RSS.</td></tr>
+<tr><td><code>upload</code>, <code>download</code></td><td>Bytes of data copied in Metal. In CUDA, driver transfers are counted, including scalars, alignment and flags.</td></tr>
+<tr><td><code>cpu_ns</code>, <code>cpu_launch_ns</code>, <code>cpu_barrier_ns</code></td><td>Time of the CPU work, delay until a worker starts and time from the caller's last partition until the pool returns. If the caller only waits, it is counted from the first start. The repetition due to a failure is added to the CPU total.</td></tr>
+<tr><td><code>prepare_ns</code>, <code>launch_ns</code>, <code>barrier_ns</code></td><td>Device preparation, command submission and host wait until it completes. The preparation includes cold compilation and data upload.</td></tr>
+<tr><td><code>gpu_ns</code>, <code>wall_ns</code></td><td>Execution interval reported by Metal (zero if not measured, including CUDA) and total wall time of the split, including recovery.</td></tr></tbody></table></div>
+<p>The LZ4 benchmark compares the computation
+of sizes, the five explicit stages and the installed executable. The
+measurement on M4 distinguishes between
+a memory improvement and a change in the full compression time.</p>
+<h2 id="operaciones-y-límites">Operations and limits<a aria-label="Link to this section" class="ancla" href="#operaciones-y-límites">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Operation</th><th>Possible work splitting</th></tr></thead><tbody>
+<tr><td><code>par_map</code>, <code>par_for</code></td><td>CPU and Metal for bodies that the Metal generator accepts. They keep global indices, lengths and captures. Core ML for the compatible expressions described below.</td></tr>
+<tr><td><code>par_map_reduce</code></td><td>For operations that allow reordering, Metal reduces groups of 256 and LLVM combines the partials with those of the CPU, in range order. The initial value is applied only once. Core ML can produce the contributions when they coincide with the output.</td></tr>
+<tr><td><code>par_compact</code></td><td>The CPU counts, checks the capacity and computes offsets. Metal can evaluate the mask and the values of the final span if the selection is exact. The CPU writes them in order.</td></tr>
+<tr><td><code>fold</code> inside a parallel loop</td><td>The rows are split. The inner loop keeps its semantics. The dot product pattern of <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/vector_search.osir">vector_search.osir</a> is also recognized.</td></tr>
+<tr><td><code>osir.batch_dot_f32</code></td><td>CPU, Metal and Core ML, also with fused ReLU. The accelerated rows are activated on return to the host.</td></tr>
+<tr><td><code>osir.relu_f32</code></td><td>CPU or CPU with Metal. The kernel operates on the bits to preserve NaN, -0 and subnormals.</td></tr>
+<tr><td><code>theta_seq</code> with an affine accumulator of <code>wrap</code> integer type</td><td>Block prefixes on the CPU. The compiler deduces the dependency from the body.</td></tr>
+<tr><td><code>theta_seq</code> that adds into the cells of a table (histogram)</td><td>One private row per task on the CPU; the rows are added at the end.</td></tr>
+<tr><td>Independent segments of <code>theta_seq</code>, block guards and parallel loops without a compatible lowering</td><td>Adjustment of the number of CPU workers. The state between iterations of the same segment is preserved.</td></tr></tbody></table></div>
+<p>Operations in <code>f64</code>, atomic captures, column-separated structures (SoA), undecoded compressed data and bodies incompatible with Metal stay on the CPU. A sequential loop with dependencies or a strict IEEE sum keeps the required order. In case of an accelerator error, of a trap signaled by the shader or of a possible loss of subnormals indicated by Metal, the LLVM worker repeats the affected span and applies the normal checks. Concurrent calls that find the devices busy continue on the CPU.</p>
+<h2 id="de-un-bucle-secuencial-a-un-prefijo-paralelo">From a sequential loop to a parallel prefix<a aria-label="Link to this section" class="ancla" href="#de-un-bucle-secuencial-a-un-prefijo-paralelo">#</a></h2>
+<p>This section and the next four (last-position tables, histograms, block producers and phase fusion) describe transformations that only use the CPU and give the same bytes as the original loop. Since 2026-12-19 they apply with <code>--target=cpu</code> and with <code>--target=auto</code> whenever there is more than one thread (measurements with <code>--target=cpu</code>).</p>
+<p>With <code>build-lib --threads=N</code> and more than one thread, the compiler follows the dependencies of the accumulator of each top-level <code>theta_seq</code>. If the next value has the form <code>a*x + b</code>, where only <code>x</code> depends on the previous state, the composition of a whole block has that same form. The coefficients may change in each iteration. Modular additions, subtractions and multiplications are accepted, and <code>select</code> with an independent condition. This includes cumulative sums, some hashes and the propagation of the last selected value.</p>
+<p>Each task computes the result of the block with seed zero and, if it needs to deduce the coefficient, also with one. The first block uses the initial state directly. The CPU combines up to 64 results in order and corrects in parallel the outputs that depend on the seed. If the state is only preserved or replaced, the correction ends as soon as it detects a change of value, because from there on the result is already independent of the seed.</p>
+<p>For <code>a' = a + x</code> with output <code>a</code> or <code>a'</code> of the same type, <code>@osir_rt_scan_sum</code> first sums each block without writing provisional prefixes. With those sums it computes the initial value of each block and writes the final results only once. See the measurements and limitations.</p>
+<p>It requires disjoint input and output, a single <code>wrap</code> integer accumulator of 8 to 64 bits, reads independent of the state and a body of primitive operations without effects. If the proof fails, the original execution is kept. With fewer than 32,768 elements a single pass is run. The transformation is disabled with <code>--threads=1</code>, <code>--baseline</code> or <code>--no-opt</code>. To inspect it, look for the calls to <code>@osir_rt_scan</code> in the output of <code>emit-llvm --threads=10</code>. At run time, <code>OSIR_TRACE_DEVICES=1</code> indicates the number of partitions and how many needed correction.</p>
+<p>See the LZ4 comparison.</p>
+<h2 id="tablas-de-última-posición">Last-position tables<a aria-label="Link to this section" class="ancla" href="#tablas-de-última-posición">#</a></h2>
+<p>With several threads, <code>theta_seq</code> can carry the token of a mutable <code>u32&lt;wrap&gt;</code> table and, optionally, a <code>u64&lt;wrap&gt;</code> cursor initialized to zero. The input, the output and the table must be slice-of-scalars parameters of disjoint regions, without atomic accesses. The analysis follows the values through <code>gamma</code> and bounded <code>theta_while</code> counters. It does not look at the function name.</p>
+<ul>
+<li>A single write point stores <code>i + 1</code>; zero means absence. For a block of size <code>B</code>, a power of two, <code>i &amp; (B-1)</code> measures the available prefix. If the distance to the position read exceeds that prefix, the previous input must be indistinguishable from an empty cell. For example, <code>select(distancia &lt;= prefijo, distancia, 0)</code> is accepted.</li>
+<li>The cursor can be preserved or advance to a position strictly before the end of the block. The analysis checks that the subtractions that bound the counter do not overflow and that its increments do not exceed the reservation. The uses of the cursor must give the same result when it is reset at the boundary.</li>
+<li>The runtime cuts at multiples of <code>B</code>. Each partition uses an initially empty private table. The maximum position per cell reconstructs the last write, and the last non-zero cursor preserves the final state. <code>OSIR_TRACE_DEVICES=1</code> shows <code>osir table cpu</code>, the deduced size and the number of partitions.</li></ul>
+<p>If the proof is missing, the compiler keeps the original loop. <code>osir_rt_table</code> also runs a single partition if the table contains data, has more than 65,536 entries, memory cannot be allocated, the positions do not fit in 32 bits, there is only one thread available or the input is too small. Windows that allow references to the previous block are left out of this transformation. Frequency tables have their own (<a href="#histogramas">Histograms</a>).</p>
+<p>Comparison with CPU, previous automatic and manual LZ4.</p>
+<h3 id="guardar-el-elemento-junto-con-su-última-posición">Storing the element together with its last position<a aria-label="Link to this section" class="ancla" href="#guardar-el-elemento-junto-con-su-última-posición">#</a></h3>
+<p>If the loop looks up <code>entrada[posición - 1]</code> after validating the distance, the compiler can avoid that second read. To do so it checks that the input is <code>u8</code>, <code>u16</code> or <code>u32</code> with <code>wrap</code> semantics, that the loop has no additional cursor and that the load and the write of <code>i + 1</code> are done unconditionally in the same cell. The position must come from that load, widened to <code>u64</code>. Computing the previous index before the guard or in the valid branch is accepted.</p>
+<p>Each private <code>u64</code> cell stores the element in the high 32 bits and the position plus one in the low ones. The public table is still <code>u32</code>. The key check is preserved, and LLVM can remove it if the preconditions and the key computation prove the bound. The compiler asks to unroll the loop four by four while keeping the order of the writes.</p>
+<p><code>osir_rt_table_cached</code> allocates one table per task and hands out spans in increasing order to each task. The spans can be discontinuous: the distance guard discards any position from a previous span. At the end, the maximum of the low 32 bits of each cell is combined. If the runtime finds a preloaded table or cannot split the work, the original loop runs over the public table. If only the proof for storing the element fails, the previous parallelization of positions remains available.</p>
+<p>Measurements, test cases and reproduction.</p>
+<h2 id="histogramas">Histograms<a aria-label="Link to this section" class="ancla" href="#histogramas">#</a></h2>
+<p>With several threads, a <code>theta_seq</code> whose only accumulator is the token of a table, and whose body does exactly <code>load</code> → modular add → <code>store</code> on the same cell, is a histogram: modular addition is associative and commutative in each cell. The compiler requires that the key, the addend and the output do not depend on the table, that the cells are <code>wrap</code> integers of 8 to 64 bits and that the input, the output and the table are disjoint regions. It is not necessary to know the size of the table at compile time; with <code>where len(hist) == 256</code> the key check disappears.</p>
+<p><code>osir_rt_histogram</code> allocates one zeroed row per task, separated by multiples of 128 bytes, and the tasks pick up spans with a counter. At the end it adds each row to the caller's table, which may already hold previous counts. The original loop runs if there is only one thread, fewer than 32,768 elements, more than 65,536 cells, fewer than four iterations per cell and row, or if the allocation fails. <code>OSIR_TRACE_DEVICES=1</code> shows <code>osir histogram cpu</code> with the rows and the spans. It is used, without changing the source, by the <code>fa_scan</code> and <code>fe3_scan</code> phases of the <code>float_ans</code> and <code>float_exp3</code> compressors.</p>
+<p>Measurements, checks and reproduction.</p>
+<h2 id="productores-de-bloques-con-salida-variable">Block producers with variable output<a aria-label="Link to this section" class="ancla" href="#productores-de-bloques-con-salida-variable">#</a></h2>
+<p>With several threads, the compiler recognizes a sequential <code>theta_while</code> that divides a byte input into blocks, calls a producer and concatenates the results. The analysis follows the values of the loop and checks the independence of the blocks. For this pattern the producer must exist in the source. In LZ4, <code>lz4_encode_block</code> is reused, which finds matches and emits bytes in the same pass.</p>
+<p>The pattern accepted in this version is conservative:</p>
+<ol>
+<li>Shared byte input, <code>u64</code> offsets and byte destination, all three disjoint. The slice starts at <code>j * B</code> and its length is <code>min(remaining, B)</code>, with <code>B</code> constant.</li>
+<li>Two local allocations of constant size are reset to zero in each iteration: a <code>u64</code> table and a byte buffer. It is checked that they have no other uses. The producer receives only the block and those two temporaries, and returns a length. The helpers it calls are also inspected to rule out external effects and atomic accesses.</li>
+<li>The cursor starts at zero. The iteration stores <code>offsets[j] = cursor</code>, copies <code>longitud</code> bytes starting at the cursor and increments it by that length. Both loops must continue until they exhaust their bounds.</li></ol>
+<p>If any condition is missing, the sequential traversal is kept. The specialized LLVM calls <code>osir_rt_pack</code>: the workers claim blocks dynamically and the caller computes the offsets and copies each result in order. One table per task and one buffer per block of the batch bound the memory. Batches have up to 64 blocks and are reduced if the allocation fails. The bounds of the slice, the index, the temporary and the destination are checked. <code>OSIR_TRACE_DEVICES=1</code> shows <code>osir pack cpu</code> with the blocks and the slots of the batch.</p>
+<p>LZ4 measurements with the same source code and with the previous phased version.</p>
+<h2 id="fusión-de-búsqueda-y-emisión-desde-cinco-fases">Fusion of search and emission from five phases<a aria-label="Link to this section" class="ancla" href="#fusión-de-búsqueda-y-emisión-desde-cinco-fases">#</a></h2>
+<p>For the packed span format, with several threads the compiler can also create the producer. The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/crates/osir-llvm/src/generic/stream_spans.rs">LLVM analysis</a> checks the whole graph: search with a last-position table, inverse match index, sizes per block, exclusive prefix and emission state machine. It verifies how the vectors, tokens and lengths are passed between phases, including the trimming of the output, the padding and the error result.</p>
+<p>The compiler extracts the multiplier and the shift of the hash. Each private cell stores the four-byte word in the high half and the local position plus one in the low half. This distinguishes an empty cell from a zero word and discards collisions without rereading the candidate. The distance guard prevents using candidates from previous blocks and allows starting each table at zero. The search still updates the table at positions covered by a match. The end of the last match marks the start of the pending literals. When the next one appears, the generated code writes the whole span; at the end of the block it flushes the final literals. This removes the record vectors and inverse indices and the pass to compute sizes. For one block it writes directly to the destination. For several, <code>osir_rt_pack</code> concatenates the results in order.</p>
+<p>The search only looks at positions with at least twelve bytes available. A valid candidate is before the current position. After the first four bytes, eight-byte words can be compared in both windows up to the block limit, and the length trimmed to leave the last five literals. Measurements and cost of the private table.</p>
+<p>Blocks of 256 to 65,536 bytes and tables of 2 to 65,536 <code>u32</code> entries are accepted, both with a power-of-two size. The recognized encoding uses two four-bit lengths, 255 extensions and a 16-bit distance with the least significant byte first. Other formats or changes to the checked operations keep the original phases. The original path is also used if the input is empty or exceeds <code>UINT32_MAX</code>, if there are too few or too many offsets, or if the capacity is less than <code>n + floor(n/255) + 16 * bloques</code>.</p>
+<p>Results with the same phased source and differential tests.</p>
+<h2 id="precisión-y-neural-engine">Precision and Neural Engine<a aria-label="Link to this section" class="ancla" href="#precisión-y-neural-engine">#</a></h2>
+<p><code>OSIR_NPU_FP16=1</code> authorizes reduced precision. It is read when the devices are initialized in the library. Without it, the native paths keep the NPU disabled. It requires macOS 14.4 or later and a compatible SDK. Rounding, range and subnormals may differ from FP32. A non-finite result from the model causes the block to be repeated on the CPU. If FP32 precision is needed, leave this variable undefined.</p>
+<p>OSIR generates models without trained weights for chains of <code>f32</code> additions, subtractions and multiplications with <code>reassoc</code> or <code>approx</code>, per-element inputs and scalars. It uses blocks of 65,536 positions. For dot products a 2048 × 128 model is used, with edge padding and the partial results added on the CPU. It can be regenerated with <code>python3 runtime/generate_dot.py</code> and coremltools 9.0. The compiler embeds the model from the repository. A valid model may be left out of the work splitting if Core ML prefers the CPU for some layer.</p>
+<h2 id="qué-aprende-el-runtime">What the runtime learns<a aria-label="Link to this section" class="ancla" href="#qué-aprende-el-runtime">#</a></h2>
+<ul>
+<li>Without <code>--threads=N</code>, automatic compilation uses the parallelism available at compile time up to the pool limit of 64 threads. At run time the CPU budget is respected. The useful limit and half of it are compared, plus one thread in short coarse-grained loops. The work queue hands more blocks to whoever finishes first. Changing the workers keeps the boundaries of the CPU partitions.</li>
+<li>Generic loops try accelerators from 262,144 elements, or 4,096 rows for bodies with an inner loop. First they measure four CPU calls. While the estimated cost is below 250 µs, compiling accelerators is avoided. <code>OSIR_DEVICE_PROBE=1</code> skips this wait; <code>OSIR_DEVICE_PROBE=2</code> also uses all devices in every call even if they measure slower (for testing only). For the dot product intrinsic, immediate probing is kept from 256 rows and 1,048,576 products.</li>
+<li>Each accelerator starts with one third of the CPU's weight. Then the throughput of each path is measured, including transfers, and the total time of the mixed execution against CPU alone. The first sample of the accelerator is excluded because of compilation. The following measurements get 25% weight. Up to 64 profiles are kept per kernel, dimension and binary size range. Slow or failed devices are probed again periodically. The profiles live in the process and do not guarantee the best combination for all inputs.</li>
+<li>The policy applies to <code>build-lib</code> with target <code>auto</code>, also in JSON scenarios with that target, except with <code>--baseline</code>. Scenarios keep their own thread limit. <code>plan</code> and <code>emit-gpu</code> still describe the static selection by hints.</li></ul>
+<h2 id="probar-el-intrínseco-y-los-proveedores">Trying the intrinsic and the providers<a aria-label="Link to this section" class="ancla" href="#probar-el-intrínseco-y-los-proveedores">#</a></h2>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>target/release/osirc build-lib examples/vector_search_intrinsics.osir <span class="t">--target</span>=auto <span class="t">-o</span> build/libdot.dylib
+OSIR_NPU_FP16=1 OSIR_TRACE_DOT=1 python3 benchmarks/check_devices.py build/libdot.dylib
+<span class="f">cargo</span> test <span class="t">-p</span> osirc <span class="t">--test</span> auto_devices</code></pre></figure>
+<p>The header of the intrinsic exposes <code>osir_rt_set_dot_device</code> to replace a provider or disable it with NULL. On Linux the starting point is the CPU, and external providers can be registered for the intrinsic. Each synchronous provider must respect the bounds, keep the inputs intact and return zero only after completing the whole output. The caller keeps the provider alive until it is replaced.</p>
+<h2 id="medición-local-de-referencia">Local reference measurement<a aria-label="Link to this section" class="ancla" href="#medición-local-de-referencia">#</a></h2>
+<p>On a Mac with 10 logical CPUs, with the native library compiled by clang with <code>-O3</code> and <code>OSIR_NPU_FP16=1</code>, a run of the test above gave the following medians in microseconds. They are 20 calls after the first five, without traces or early probing. The test runs the automatic library first and then the CPU one. It is a local measurement, sensitive to other tasks and to the state of the cache.</p>
+<div class="tabla"><table><thead><tr><th>Function</th><th style="text-align:right">Automatic</th><th style="text-align:right">CPU, 10 threads</th></tr></thead><tbody>
+<tr><td><code>scale</code></td><td style="text-align:right">60.6</td><td style="text-align:right">65.3</td></tr>
+<tr><td><code>sum_reassoc</code></td><td style="text-align:right">60.6</td><td style="text-align:right">48.9</td></tr>
+<tr><td><code>shifted</code></td><td style="text-align:right">162.1</td><td style="text-align:right">95.6</td></tr>
+<tr><td><code>keep_even</code></td><td style="text-align:right">179.0</td><td style="text-align:right">187.3</td></tr>
+<tr><td><code>sample_sum</code></td><td style="text-align:right">6,196.3</td><td style="text-align:right">10,265.4</td></tr>
+<tr><td><code>relu</code></td><td style="text-align:right">34.1</td><td style="text-align:right">114.3</td></tr></tbody></table></div>
+<p><code>sample_sum</code> operates on 131,073 rows with 1,024 terms per row. Its slowest call of the first five took 81.65 ms in automatic and 10.46 ms on the CPU. The warm savings may take several calls to make up for the startup. The other functions process 1,048,589 elements. The automatic tuning lost time on <code>shifted</code> and <code>sum_reassoc</code>. The reference uses a limit of ten threads, although the previous ReLU implementation is sequential.</p>
+<p>In another run, with early probing, <code>scale</code> and <code>sum_reassoc</code> initially split 629,165 elements to the CPU, 209,712 to Metal and 209,712 to Core ML. The compaction test assigned 196,608 elements to Metal and preserved the output order. These splits are calibration samples, not fixed percentages.</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="siguiente" href="instructions.html"><span>Next<b>Instruction catalogue</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#probarlo-en-macos">Trying it on macOS</a></li><li class="n2"><a href="#los-mismos-bits-en-cada-llamada">The same bits on every call</a></li><li class="n2"><a href="#compartir-cálculo-y-memoria-entre-cpu-y-gpu">Sharing computation and memory between CPU and GPU</a></li><li class="n3"><a href="#residencia-y-transferencias">Residency and transfers</a></li><li class="n3"><a href="#medir-el-reparto">Measuring the work splitting</a></li><li class="n2"><a href="#operaciones-y-límites">Operations and limits</a></li><li class="n2"><a href="#de-un-bucle-secuencial-a-un-prefijo-paralelo">From a sequential loop to a parallel prefix</a></li><li class="n2"><a href="#tablas-de-última-posición">Last-position tables</a></li><li class="n3"><a href="#guardar-el-elemento-junto-con-su-última-posición">Storing the element together with its last position</a></li><li class="n2"><a href="#histogramas">Histograms</a></li><li class="n2"><a href="#productores-de-bloques-con-salida-variable">Block producers with variable output</a></li><li class="n2"><a href="#fusión-de-búsqueda-y-emisión-desde-cinco-fases">Fusion of search and emission from five phases</a></li><li class="n2"><a href="#precisión-y-neural-engine">Precision and Neural Engine</a></li><li class="n2"><a href="#qué-aprende-el-runtime">What the runtime learns</a></li><li class="n2"><a href="#probar-el-intrínseco-y-los-proveedores">Trying the intrinsic and the providers</a></li><li class="n2"><a href="#medición-local-de-referencia">Local reference measurement</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

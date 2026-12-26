@@ -124,6 +124,13 @@
     for (const inicia of sumas) inicia();
   };
 
+  // El ejemplo de Studio: apagar un canal y ver la otra respuesta. Las dos vienen ya escritas en la página.
+  for (const b of document.querySelectorAll('.apaga')) b.onclick = () => {
+    const apagado = b.getAttribute('aria-pressed') !== 'true';
+    b.setAttribute('aria-pressed', apagado);
+    b.closest('.laboratorio').dataset.canal = apagado ? 'sin' : 'con';
+  };
+
   // Al cambiar de idioma se sigue en la misma sección
   for (const a of document.querySelectorAll('.idiomas a')) a.addEventListener('click', () => { a.hash = location.hash; });
 

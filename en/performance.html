@@ -24,7 +24,7 @@
 </button>
 <nav aria-label="Main" id="principal">
 <a href="llm-engine.html">LLM engine</a>
-<a href="index.html#p2p">Training</a>
+<a href="studio.html">Studio</a><a href="index.html#p2p">Training</a>
 <a href="tutorials/index.html">Tutorials</a>
 <a href="docs/index.html">Documentation</a>
 <a aria-current="true" href="performance.html">Performance</a>
@@ -51,23 +51,23 @@
 <div class="medida"><p><b><code>batch_dot</code> 100,000 × 768, 1 and 8 threads</b><span>C++ with <code>reassoc</code> · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,0.00%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,0.64%);top:calc(50% + 2px)"></s></div><strong>1.00× and 1.02×</strong></div>
 <div class="medida"><p><b><code>batch_dot</code> 100,000 × 768, 1 and 8 threads</b><span>Accelerate <code>cblas_sgemv</code>, with its own threads · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:10.33%;width:max(3px,15.42%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,8.95%);top:calc(50% + 2px)"></s></div><strong>0.62× and 1.32×</strong></div>
 <div class="medida"><p><b>Two-layer MLP, 8 threads</b><span>C++ with the same freedoms · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,0.00%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:25.75%;width:max(3px,19.84%);top:calc(50% + -6px)"></s></div><strong>1.00–1.85×</strong></div>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<div class="medida"><p><b>mDeBERTa encoder, 4 threads</b><span>PyTorch eager · i5-9500T</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,22.99%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:48.74%;width:max(3px,5.11%);top:calc(50% + -6px)"></s></div><strong>2.04–2.39×</strong></div>
+<div class="medida"><p><b>mDeBERTa encoder, 4 threads</b><span>PyTorch SDPA · i5-9500T</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,8.21%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:33.96%;width:max(3px,3.32%);top:calc(50% + -6px)"></s></div><strong>1.29–1.43×</strong></div>
+<div class="medida"><p><b>LZ4 decompression, 1 thread</b><span>liblz4 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,2.48%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:28.23%;width:max(3px,2.03%);top:calc(50% + -6px)"></s></div><strong>1.08–1.15×</strong></div>
+<div class="medida"><p><b>LZ4 decompression, 1 thread</b><span>liblz4 · i5-9500T</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:19.35%;width:max(3px,6.40%);top:calc(50% + -6px)"></s></div><strong>0.82×</strong></div>
+<div class="medida"><p><b>LZ4 compression, same threads</b><span>liblz4 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:20.51%;width:max(3px,5.24%);top:calc(50% + -6px)"></s><s class="pierde tramo" style="left:18.55%;width:max(3px,1.96%);top:calc(50% + -6px)"></s></div><strong>0.80–0.85×</strong></div>
+<div class="medida"><p><b>lz4-osir program, compressing and decompressing, 28–450 MB, 8 threads</b><span>lz4 1.11.1, with its threads · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,13.07%);top:calc(50% + -14px)"></s><s class="gana tramo" style="left:38.82%;width:max(3px,9.28%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,26.86%);top:calc(50% + 2px)"></s><s class="gana tramo" style="left:52.61%;width:max(3px,13.54%);top:calc(50% + 2px)"></s></div><strong>1.5–2.0× and 2.3–3.5×</strong></div>
+<div class="medida"><p><b>lz4-osir program, compressing and decompressing, 28–450 MB, compressing with -T1</b><span>lz4 -T1 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,8.46%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:34.21%;width:max(3px,10.49%);top:calc(50% + -6px)"></s></div><strong>1.3–1.8×</strong></div>
+<div class="medida"><p><b>Compressing and decompressing 400 MB, 4 threads</b><span>lz4 1.9.4, with one thread · Ryzen 5 3600</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,43.05%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,23.92%);top:calc(50% + 2px)"></s></div><strong>3.8× and 2.1×</strong></div>
+<div class="medida"><p><b>zstd-osir program, compressing 119 MB and decompressing its own files</b><span>zstd -3 1.6.0, with its threads · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,22.35%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,37.51%);top:calc(50% + 2px)"></s></div><strong>2.0× and 3.2×</strong></div>
+<div class="medida"><p><b>Compressing the same</b><span>zstd -3 -T0 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,0.00%);top:calc(50% + -6px)"></s></div><strong>1.0×</strong></div>
+<div class="medida"><p><b>Compressing the same with -T1</b><span>zstd -3 -T1 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:20.51%;width:max(3px,5.24%);top:calc(50% + -6px)"></s></div><strong>0.85×</strong></div>
+<div class="medida"><p><b>Compressing and decompressing its own files, 400 MB, 4 threads</b><span>zstd -3 1.5.5 · Ryzen 5 3600</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,33.20%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,25.42%);top:calc(50% + 2px)"></s></div><strong>2.8× and 2.2×</strong></div>
+<div class="medida"><p><b>Compressing the same</b><span>zstd -3 -T0 · Ryzen 5 3600</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:23.75%;width:max(3px,2.00%);top:calc(50% + -6px)"></s></div><strong>0.94×</strong></div>
+<div class="medida"><p><b>Compressing the same with -T1</b><span>zstd -3 -T1 · Ryzen 5 3600</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:23.41%;width:max(3px,2.34%);top:calc(50% + -6px)"></s></div><strong>0.93×</strong></div>
+<div class="medida"><p><b>Decompressing a file made with zstd -3, 119 MB</b><span>zstd 1.6.0 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,22.35%);top:calc(50% + -6px)"></s></div><strong>2.0×</strong></div>
+<div class="medida"><p><b>Decompressing a file made with zstd -3, 400 MB, 4 threads</b><span>zstd 1.5.5 · Ryzen 5 3600</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,20.70%);top:calc(50% + -6px)"></s></div><strong>1.9×</strong></div>
+<div class="medida"><p><b>Decompressing bf16 weights, 8 threads</b><span>zstd -1 · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,68.24%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:93.99%;width:max(3px,2.25%);top:calc(50% + -6px)"></s></div><strong>8.3–8.9×</strong></div>
 <div class="medida"><p><b>osir-llm server, chat with 8 clients and Glimmer 1.5, output tokens/s</b><span>llama.cpp with a draft model, SGLang and vLLM · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,15.16%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,18.95%);top:calc(50% + 2px)"></s></div><strong>1.60×, 1.61× and 1.80×</strong></div>
 <div class="medida"><p><b>osir-llm server, chat with 8 clients and Glimmer 1.5, first token, median</b><span>llama.cpp with a draft model, SGLang and vLLM · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,52.54%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,26.86%);top:calc(50% + 2px)"></s></div><strong>5.1×, 2.0× and 2.3×</strong></div>
 <div class="medida"><p><b>osir-llm server, chat with 8 clients and Glimmer 1.5, 8 agents with 20,000 input tokens, output tokens/s</b><span>SGLang, measured on another day · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,11.08%);top:calc(50% + -6px)"></s></div><strong>1.41×</strong></div>
@@ -82,11 +82,11 @@
 <li><strong>Against C++ as it is usually written,</strong> OSIR wins because the program states what C++ cannot safely infer: which memory does not overlap, which loops are parallel and which sums can be reordered. In <code>batch_dot</code> and the MLP, almost all of the single-threaded advantage comes from that last permission, which changes the rounding within the declared margin.</li>
 <li><strong>If someone gives C++ those same freedoms by hand,</strong> they often tie, because both go through LLVM. In OSIR they are part of the program, and the verifier checks the ones that can be checked.</li>
 <li><strong>Beyond that,</strong> the advantage comes from avoiding work: merging steps, computing only the rows that are needed or not preparing the weights again.</li>
-
-
+<li><strong>The <code>lz4-osir</code> program</strong> reads, computes and writes at the same time. On the M4 its compressor also uses less CPU than that of <code>lz4</code> with one thread. On x86-64 it does not: it uses the same and wins by splitting the work. Its files come out around 2% smaller, although one in ten comes out slightly larger.</li>
+<li><strong>The <code>zstd-osir</code> program</strong> wins by splitting the work among threads. Compressing with only one, it reaches between 0.80 and 0.99× of <code>zstd -3 -T1</code>, depending on the file. Its files take almost the same space: between 1.6% less and 0.5% more on the M4, and 3% more in the Ryzen test.</li>
 <li><strong><code>osirc run</code></strong> runs a program without compiling it first. In long computations it finishes before Bun, Java, Node and LuaJIT. In programs that take a few milliseconds LuaJIT starts sooner and, counting only the computation, Java wins in 7 of the 10.</li>
-<li><strong>Per instruction,</strong> 769 of 781 variants match the fastest known form on a Zen 2, compared with C from Clang or hand-written AVX2. They have not been compared with MKL or oneDNN.</li>
-</ul>
+<li><strong>Per instruction,</strong> 769 of 781 variants match the fastest known form on a Zen 2, compared with C from Clang or hand-written AVX2 (<a href="docs/instructions.html">catalogue</a>). They have not been compared with MKL or oneDNN.</li>
+<li><strong>The first figures from phase 6</strong> are no longer quoted here. Some compared with fewer threads or without the same freedoms, and the advantage with <code>NaN</code> (1.76×) came from an incorrect transformation that was removed.</li></ul>
 <h2 id="tabla">The same figures as a table</h2><div class="tabla"><table><thead><tr><th>Program</th><th>Machine</th><th>Rival</th><th style="text-align:center">Rival / OSIR</th></tr></thead><tbody>
 <tr><td><code>evaluate_orders</code>, 1 thread</td><td>M4</td><td>Idiomatic C++, strict IEEE</td><td style="text-align:center">1.58×</td></tr>
 <tr><td><code>batch_dot</code> 100,000 × 768, 1 thread</td><td>M4</td><td>Idiomatic C++, strict IEEE</td><td style="text-align:center">8.0–8.3×</td></tr>
@@ -95,23 +95,23 @@
 <tr><td><code>batch_dot</code> 100,000 × 768, 1 and 8 threads</td><td>M4</td><td>C++ with <code>reassoc</code></td><td style="text-align:center">1.00× and 1.02×</td></tr>
 <tr><td>Same</td><td>M4</td><td>Accelerate <code>cblas_sgemv</code>, with its own threads</td><td style="text-align:center"><strong>0.62×</strong> and 1.32×</td></tr>
 <tr><td>Two-layer MLP, 8 threads</td><td>M4</td><td>C++ with the same freedoms</td><td style="text-align:center">1.00–1.85×</td></tr>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<tr><td>mDeBERTa encoder, 4 threads</td><td>i5-9500T</td><td>PyTorch <em>eager</em></td><td style="text-align:center">2.04–2.39×</td></tr>
+<tr><td>Same</td><td>i5-9500T</td><td>PyTorch SDPA</td><td style="text-align:center">1.29–1.43×</td></tr>
+<tr><td>LZ4 decompression, 1 thread</td><td>M4</td><td>liblz4</td><td style="text-align:center">1.08–1.15×</td></tr>
+<tr><td>Same</td><td>i5-9500T</td><td>liblz4</td><td style="text-align:center"><strong>0.82×</strong></td></tr>
+<tr><td>LZ4 compression, same threads</td><td>M4</td><td>liblz4</td><td style="text-align:center"><strong>0.80–0.85×</strong></td></tr>
+<tr><td><code>lz4-osir</code> program, compressing and decompressing, 28–450 MB, 8 threads</td><td>M4</td><td><code>lz4</code> 1.11.1, with its threads</td><td style="text-align:center">1.5–2.0× and 2.3–3.5×</td></tr>
+<tr><td>Same, compressing with <code>-T1</code></td><td>M4</td><td><code>lz4 -T1</code></td><td style="text-align:center">1.3–1.8×</td></tr>
+<tr><td>Compressing and decompressing 400 MB, 4 threads</td><td>Ryzen 5 3600</td><td><code>lz4</code> 1.9.4, with one thread</td><td style="text-align:center">3.8× and 2.1×</td></tr>
+<tr><td><code>zstd-osir</code> program, compressing 119 MB and decompressing its own files</td><td>M4</td><td><code>zstd -3</code> 1.6.0, with its threads</td><td style="text-align:center">2.0× and 3.2×</td></tr>
+<tr><td>Compressing the same</td><td>M4</td><td><code>zstd -3 -T0</code></td><td style="text-align:center">1.0×</td></tr>
+<tr><td>Compressing the same with <code>-T1</code></td><td>M4</td><td><code>zstd -3 -T1</code></td><td style="text-align:center"><strong>0.85×</strong></td></tr>
+<tr><td>Compressing and decompressing its own files, 400 MB, 4 threads</td><td>Ryzen 5 3600</td><td><code>zstd -3</code> 1.5.5</td><td style="text-align:center">2.8× and 2.2×</td></tr>
+<tr><td>Compressing the same</td><td>Ryzen 5 3600</td><td><code>zstd -3 -T0</code></td><td style="text-align:center"><strong>0.94×</strong></td></tr>
+<tr><td>Compressing the same with <code>-T1</code></td><td>Ryzen 5 3600</td><td><code>zstd -3 -T1</code></td><td style="text-align:center"><strong>0.93×</strong></td></tr>
+<tr><td>Decompressing a file made with <code>zstd -3</code>, 119 MB</td><td>M4</td><td><code>zstd</code> 1.6.0</td><td style="text-align:center">2.0×</td></tr>
+<tr><td>Same, 400 MB, 4 threads</td><td>Ryzen 5 3600</td><td><code>zstd</code> 1.5.5</td><td style="text-align:center">1.9×</td></tr>
+<tr><td>Decompressing bf16 weights, 8 threads</td><td>M4</td><td>zstd -1</td><td style="text-align:center">8.3–8.9×</td></tr>
 <tr><td><code>osir-llm</code> server, chat with 8 clients and Glimmer 1.5, output tokens/s</td><td>L4</td><td>llama.cpp with a draft model, SGLang and vLLM</td><td style="text-align:center">1.60×, 1.61× and 1.80×</td></tr>
 <tr><td>Same, first token, median</td><td>L4</td><td>llama.cpp with a draft model, SGLang and vLLM</td><td style="text-align:center">5.1×, 2.0× and 2.3×</td></tr>
 <tr><td>Same, 8 agents with 20,000 input tokens, output tokens/s</td><td>L4</td><td>SGLang, measured on another day</td><td style="text-align:center">1.41×</td></tr>
@@ -120,7 +120,7 @@
 <tr><td>Ten programs with <code>osirc run</code>, long computation and nothing compiled yet</td><td>M4</td><td>Bun and Node</td><td style="text-align:center">1.5× and 2.1×</td></tr>
 <tr><td>Same</td><td>M4</td><td>Java and LuaJIT</td><td style="text-align:center">1.9× and 2.2×</td></tr>
 <tr><td>Same, short program</td><td>M4</td><td>LuaJIT and Bun</td><td style="text-align:center"><strong>0.85×</strong> and 2.2×</td></tr>
-<tr><td>Same, computation only, already warmed up</td><td>M4</td><td>Java and Bun</td><td style="text-align:center">1.1× and 1.5×</td></tr></tbody></table></div></div>
+<tr><td>Same, computation only, already warmed up</td><td>M4</td><td>Java and Bun</td><td style="text-align:center">1.1× and 1.5×</td></tr></tbody></table></div><p class="nota-publica">The mDeBERTa program is not in the public release. The compression programs were published after 1.0.0 and are installed separately.</p></div>
 </main>
 <footer class="pie" id="pie">
 <div class="autoria">
@@ -135,8 +135,8 @@
 <a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
-<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="index.html#p2p">Training</a> <a href="under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="llm-engine.html">LLM engine</a> <a href="studio.html">Studio</a> <a href="under-the-hood.html">Under the hood</a> <a href="docs/guide.html">osirc guide</a> <a href="docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
 </div>
 </footer>
 <dialog aria-label="Search the documentation" class="buscador">

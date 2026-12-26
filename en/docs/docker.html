@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Production with Docker · OSIR</title>
+<meta content="Compiling on first start, probes and Kubernetes." name="description"/>
+<link href="../../docs/docker.html" hreflang="es" rel="alternate"/>
+<link href="docker.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/docker.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="docker.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Programs and deployment</p><h1>Production with Docker</h1><p class="nota-publica">The image and the example on this page are not in the public repository yet.</p><p class="entrada">Compiling on first start, probes and Kubernetes.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a aria-current="page" href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">Production with Docker: compile on first start</p><p>A binary compiled with <code>-mcpu=native</code> and the thread count of the CI machine is not the best one
+for the production machine, which may have a different CPU and a different CPU limit. That is why the OSIR
+production image does not ship the compiled program, but <code>osirc</code> and clang instead.</p>
+<p>On startup, <code>osirc launch</code>:</p>
+<ol>
+<li>Looks at what the container has: the CPU and its extensions, how many CPUs the
+limit leaves it, the memory and the GPU.</li>
+<li>Compiles the package in <code>/app</code> for that machine, with <code>osirc install</code>.</li>
+<li>Saves it in <code>/var/lib/osir</code>.</li>
+<li>Runs its program.</li>
+<li>If the package asks for it, validates the binary and warms it up with test requests
+(<a href="#validación-y-precalentamiento">Validation and warm-up</a>).</li></ol>
+<p>If it is already compiled for that same machine, it starts without compiling.</p>
+<p>While it compiles or validates, the container is <strong>alive</strong> but <strong>not ready</strong>: the
+orchestrator does not restart it and does not send it requests. While it compiles, the program
+is not listening yet.</p>
+<figure class="codigo"><pre tabindex="0"><code>arranque ─► detectando ─► compilando ─► arrancando ─► validando ─► listo ─► terminando
+/livez        200            200           200          200        200        200
+/readyz       503            503           503          503        200        503</code></pre></figure>
+<h2 id="la-imagen">The image<a aria-label="Link to this section" class="ancla" href="#la-imagen">#</a></h2>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">docker</span> build <span class="t">-t</span> osir <span class="t">--build-arg</span> OSIRC_COMMIT=<span class="v">$(git rev-parse --short HEAD)</span> .</code></pre></figure>
+<p>The Dockerfile has two stages:</p>
+<ul>
+<li><strong>Compile <code>osirc</code>:</strong> on <code>rust:1.99-slim-trixie</code>.</li>
+<li><strong>Final image:</strong> <code>debian:trixie-slim</code> with clang, binutils, <code>libc6-dev</code>, <code>tini</code> and <code>osirc</code>.</li></ul>
+<p>The final image:</p>
+<ul>
+<li>runs as the user <code>osir</code> (uid 10001);</li>
+<li><code>tini</code> is process 1;</li>
+<li>what is compiled goes in the volume <code>/var/lib/osir</code>;</li>
+<li>the probes are served on port 8081.</li></ul>
+<h3 id="adjuntar-el-programa">Attaching the program<a aria-label="Link to this section" class="ancla" href="#adjuntar-el-programa">#</a></h3>
+<p>The program is an <strong>OSIR package</strong>: a directory with its <code>osir.json</code>, its <code>.osir</code>
+libraries and its C program (<a href="packages.html">spec/paquetes.md</a>). Its Dockerfile
+starts with <code>FROM osir</code>, and <code>ONBUILD</code> copies the directory into <code>/app</code>. This is the
+example service:</p>
+<figure class="codigo" data-lenguaje="dockerfile"><pre tabindex="0"><code>FROM osir
+ENV OSIR_PROFILE=produccion
+EXPOSE 8080</code></pre></figure>
+<p>The program that runs, its port and when it is ready go in the package's
+<code>osir-launch.json</code> (see
+<a href="#perfiles">Profiles</a>).</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">docker</span> build <span class="t">-t</span> servicio examples/servicio
+<span class="f">docker</span> run <span class="t">--cpus</span>=2 <span class="t">--memory</span>=1g <span class="t">-p</span> 8080:8080 <span class="t">-p</span> 8081:8081 \
+    <span class="t">-v</span> osir-servicio:/var/lib/osir servicio
+<span class="f">curl</span> localhost:8081/status
+<span class="f">curl</span> <span class="s">'localhost:8080/prefijos?n=1000000'</span></code></pre></figure>
+<p>You can also mount the package without building another image:
+<code>docker run -v ./my-package:/app:ro osir</code>.</p>
+<p>If the package is a subdirectory that uses files from the rest of the repository, it is started
+from the root with <code>--path</code>: <code>osirc launch . --path=engine</code>. It is only compiled again if
+that subdirectory changes, or any of the files its <code>osir.json</code> names.</p>
+<p>What goes in <code>CMD</code> are options of <code>osirc launch</code>, because the <code>ENTRYPOINT</code> is already
+<code>osirc launch /app</code>; they override what <code>osir-launch.json</code> says. To run something else
+with the compiled package (a Java service, Python with <code>ctypes</code>), put the command
+after <code>--</code>, or in <code>"command"</code> inside a profile:</p>
+<figure class="codigo" data-lenguaje="dockerfile"><pre tabindex="0"><code>CMD ["--ready-http=127.0.0.1:8080/salud", "--", "sh", "-c", "exec java -cp \"/app/servicio.jar:$OSIR_HOME/java/*\" Servicio"]</code></pre></figure>
+<p>The command receives:</p>
+<ul>
+<li>the <code>PATH</code>, with the package's programs first;</li>
+<li><code>OSIR_HOME</code>, the compiled prefix;</li>
+<li><code>LD_LIBRARY_PATH</code>, <code>PKG_CONFIG_PATH</code> and <code>CLASSPATH</code>, pointing to that prefix.</li></ul>
+<h2 id="perfiles">Profiles<a aria-label="Link to this section" class="ancla" href="#perfiles">#</a></h2>
+<p><code>osir-launch.json</code>, at the root of the package, says how to start it. Common settings
+go at the top and named profiles go in <code>profiles</code>:</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{
+  <span class="v">"osir_launch"</span>: <span class="n">1</span>,
+  <span class="v">"program"</span>: <span class="s">"servidor"</span>,
+  <span class="v">"env"</span>: {<span class="v">"PUERTO"</span>: <span class="s">"8080"</span>},
+  <span class="v">"ready"</span>: {<span class="v">"tcp"</span>: <span class="s">"127.0.0.1:${PUERTO}"</span>},
+  <span class="v">"validate"</span>: [
+    {<span class="v">"name"</span>: <span class="s">"suma pequeña"</span>, <span class="v">"http"</span>: <span class="s">"127.0.0.1:${PUERTO}/prefijos?n=1000"</span>,
+     <span class="v">"contains"</span>: <span class="s">"\"total\":500500"</span>, <span class="v">"repeat"</span>: <span class="n">20</span>}
+  ],
+  <span class="v">"profiles"</span>: {
+    <span class="v">"desarrollo"</span>: {
+      <span class="v">"threads"</span>: <span class="n">1</span>,
+      <span class="v">"health"</span>: <span class="s">"127.0.0.1:8091"</span>,
+      <span class="v">"env"</span>: {<span class="v">"PUERTO"</span>: <span class="s">"8090"</span>},
+      <span class="v">"validate"</span>: <span class="k">null</span>
+    },
+    <span class="v">"produccion"</span>: {<span class="v">"threads"</span>: <span class="s">"auto"</span>, <span class="v">"ready"</span>: {<span class="v">"http"</span>: <span class="s">"127.0.0.1:${PUERTO}/salud"</span>}},
+    <span class="v">"contenedor-pequeno"</span>: {<span class="v">"threads"</span>: <span class="n">2</span>}
+  }
+}</code></pre></figure>
+<p>Each level accepts these keys:</p>
+<div class="tabla"><table><thead><tr><th>Key</th><th>What it is</th></tr></thead><tbody>
+<tr><td><code>program</code></td><td>The package program that runs.</td></tr>
+<tr><td><code>command</code></td><td>A command instead, as a list: <code>["java", "-jar", "app.jar"]</code>. It cannot be combined with <code>program</code> at the same level; the one in a profile replaces the one above.</td></tr>
+<tr><td><code>threads</code></td><td>From 1 to 64, or <code>"auto"</code> (the process's CPUs). It is part of the key: changing it recompiles.</td></tr>
+<tr><td><code>health</code></td><td>Where the probes are served.</td></tr>
+<tr><td><code>ready</code></td><td><code>{"tcp": "HOST:PORT"}</code>, <code>{"http": "HOST:PORT/PATH"}</code>, or <code>null</code> to remove a probe that comes from above.</td></tr>
+<tr><td><code>env</code></td><td>Variables for the program. They are added to the ones above; with the same name, the profile wins.</td></tr>
+<tr><td><code>validate</code></td><td>The validation steps (<a href="#validación-y-precalentamiento">below</a>). A profile's list replaces the one above entirely; <code>null</code> removes it.</td></tr></tbody></table></div>
+<p><strong><code>${VAR}</code></strong> is replaced with the variable from the program's environment (the process's, or,
+if it is not there, the one in <code>env</code>) in <code>ready</code> and in the <code>http</code> steps of <code>validate</code>: the address,
+the path, the headers and the body. This way the port is stated only once. A variable
+that does not exist is an error before compiling. Nothing is replaced in <code>command</code>: the
+arguments go as they are, as in <code>exec</code>; to expand, <code>["sh", "-c", "…"]</code>.</p>
+<p><strong>Choosing profiles.</strong> With <code>--profile=produccion</code> or with the variable
+<code>OSIR_PROFILE=produccion</code>. Several separated by commas are applied in order and the last one
+wins: <code>OSIR_PROFILE=produccion,contenedor-pequeno</code>. Without a profile, only the common
+settings apply. A profile that does not exist is an error before compiling, which says which ones there are.</p>
+<p><strong>Another file.</strong> <code>--profiles=FILE</code> or <code>OSIR_PROFILES_FILE</code>. It lets you mount the
+profiles from a ConfigMap without rebuilding the image.</p>
+<p><strong>Who wins.</strong> From highest to lowest:</p>
+<ol>
+<li>the command-line options (<code>CMD</code>, <code>--threads</code>, <code>--ready-tcp</code>…);</li>
+<li>environment variables: <code>OSIR_HEALTH_ADDR</code> and also the program's, because
+a variable already in the environment (<code>docker run -e</code>, the Deployment's <code>env</code>)
+wins over the one in <code>env</code>;</li>
+<li>the chosen profiles, in order;</li>
+<li>the common settings of the file.</li></ol>
+<p>That is why <code>health</code> is not used in the image: the Dockerfile sets <code>OSIR_HEALTH_ADDR</code>.</p>
+<p><strong>Changing profiles does not recompile.</strong> Profile files are not part of the key: neither
+the package's <code>osir-launch.json</code> nor the one from <code>--profiles</code>. The only thing of theirs that changes the
+binary, the thread count, is already included separately.</p>
+<p>Errors:</p>
+<ul>
+<li>An unknown key or a badly set value is an error with its line and column:
+<code>osir-launch.json:3:11: clave desconocida «memoria» en el perfil «p»: se admiten program, command, threads, health, ready, env, validate</code>.</li>
+<li><code>osir_launch</code> is the schema version; today, 1.</li></ul>
+<p><code>/status</code> says which profiles were applied (<code>"perfiles": ["produccion"]</code>).</p>
+<h2 id="validación-y-precalentamiento">Validation and warm-up<a aria-label="Link to this section" class="ancla" href="#validación-y-precalentamiento">#</a></h2>
+<p>With <code>validate</code>, between starting the program and declaring it ready there is one more phase,
+<code>validando</code>. The program is already listening, but <code>/readyz</code> stays at 503, so no
+traffic reaches it. The phase starts when the <code>ready</code> probe responds; without a probe, as soon as
+the program starts, and the <code>http</code> steps then wait for it to listen.</p>
+<p>Each step is one of two things:</p>
+<ul>
+<li><strong><code>http</code>:</strong> a request to the running program, <code>"HOST:PORT/PATH"</code>.</li>
+<li><strong><code>command</code>:</strong> a command with the package environment (<code>OSIR_HOME</code>, <code>PATH</code>…), for
+example a self-test that ships with the package.</li></ul>
+<div class="tabla"><table><thead><tr><th>Key</th><th>What it is</th></tr></thead><tbody>
+<tr><td><code>http</code></td><td><code>"HOST:PORT/PATH"</code>. With <code>method</code> (<code>GET</code> by default, <code>POST</code> if there is a <code>body</code>), <code>headers</code> (object) and <code>body</code> (text).</td></tr>
+<tr><td><code>command</code></td><td>List: <code>["autotest", "--rapido"]</code>.</td></tr>
+<tr><td><code>status</code></td><td>The expected code. By default, any 2xx for <code>http</code> and 0 for <code>command</code>.</td></tr>
+<tr><td><code>contains</code></td><td>A text that must be in the response or in standard output.</td></tr>
+<tr><td><code>repeat</code></td><td>How many times, from 1 to 100,000. Default, 1.</td></tr>
+<tr><td><code>timeout</code></td><td>Seconds per attempt, from 1 to 3600. Default, 30.</td></tr>
+<tr><td><code>name</code></td><td>For the log and <code>/status</code>. By default, <code>GET /path</code> or the command.</td></tr></tbody></table></div>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code><span class="v">"validate"</span>: [
+  {<span class="v">"name"</span>: <span class="s">"decidir"</span>, <span class="v">"http"</span>: <span class="s">"127.0.0.1:${PUERTO}/decidir"</span>, <span class="v">"method"</span>: <span class="s">"POST"</span>,
+   <span class="v">"headers"</span>: {<span class="v">"Content-Type"</span>: <span class="s">"application/json"</span>}, <span class="v">"body"</span>: <span class="s">"{\"texto\": \"hola\"}"</span>,
+   <span class="v">"contains"</span>: <span class="s">"\"decision\""</span>, <span class="v">"repeat"</span>: <span class="n">50</span>},
+  {<span class="v">"command"</span>: [<span class="s">"autotest"</span>, <span class="s">"--rapido"</span>], <span class="v">"contains"</span>: <span class="s">"bien"</span>, <span class="v">"timeout"</span>: <span class="n">120</span>}
+]</code></pre></figure>
+<p><strong>Why it warms up.</strong> The <code>http</code> steps go through the same process that will serve.
+The first call to an OSIR library pays for what the runtime does once per
+process:</p>
+<ul>
+<li>it creates the thread pool;</li>
+<li>it calibrates how many parts to use at each size, during the first calls;</li>
+<li>it loads the library pages and resolves their symbols.</li></ul>
+<p><code>repeat</code> makes all of that happen before the first real request. In the example
+service, the first real request is <strong>3.2× faster</strong> (4.69 → 1.47 ms; the computation
+alone, 2.7×), and becoming ready costs 39 ms more
+(measurement). A <code>command</code>
+is another process: it validates and fills the system page cache, but does not warm up the
+program.</p>
+<p>The log says what was warmed up, with the first time against the median:</p>
+<figure class="codigo"><pre tabindex="0"><code>osirc launch: validado «suma en paralelo»: 20 veces; primera 6.45 ms, mediana 2.28 ms</code></pre></figure>
+<p><code>/status</code> gives it in <code>validacion</code> (<code>primera_ms</code>, <code>mediana_ms</code>, <code>maxima_ms</code> per step).</p>
+<p><strong>If a step fails,</strong> the program never becomes ready:</p>
+<ol>
+<li>The failure is recorded in <code>/var/lib/osir/&lt;key&gt;/.osir-validacion.json</code>.</li>
+<li>SIGTERM is sent to the program, and SIGKILL if it does not close within 10 s.</li>
+<li><code>osirc launch</code> exits with 1 and the orchestrator retries it.</li></ol>
+<p>If that binary <strong>had already passed</strong> validation, it may have been damaged in the
+volume: it is discarded and compiled again, only once. A freshly compiled one that fails is not
+recompiled on each restart, because the failure is recorded. A program that <strong>dies
+from a signal</strong> before passing (SIGSEGV, SIGILL) is also a failure. One that <strong>exits
+on its own</strong> returns its code, like a one-off command.</p>
+<p>The steps must test the program, not its dependencies. If a step calls a database that
+is down, the service does not start.</p>
+<h2 id="qué-se-detecta-y-qué-cambia-el-binario">What is detected and what changes the binary<a aria-label="Link to this section" class="ancla" href="#qué-se-detecta-y-qué-cambia-el-binario">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Resource</th><th>How it is read</th><th>What it does with it</th></tr></thead><tbody>
+<tr><td>CPU and extensions</td><td><code>clang -mcpu=native -###</code> (<code>-march=native</code> on x86-64), <code>/proc/cpuinfo</code></td><td>Everything is compiled for that CPU. It is part of the key.</td></tr>
+<tr><td>Container CPU</td><td>The quota (<code>cpu.max</code> in cgroup v2, or <code>cpu.cfs_quota_us</code> in v1) and the affinity (<code>available_parallelism</code>)</td><td>These are the threads of the libraries that do not set their own, or with <code>"threads": "auto"</code>. With more than one thread, parallel loops and the transformations in <a href="devices.html">reparto-dinamico.md</a> are enabled. It is part of the key. <code>--threads=N</code> sets it.</td></tr>
+<tr><td>Memory</td><td><code>memory.max</code> (v2), <code>memory.limit_in_bytes</code> (v1), <code>MemTotal</code></td><td>It does not change the binary: the runtime reads it at run time (<code>env.mem_available</code> in the <code>variant</code>s), already with the container limit. It is shown in <code>/status</code>.</td></tr>
+<tr><td>GPU</td><td><code>/proc/driver/nvidia</code>, <code>/dev/nvidia*</code>, <code>/dev/dri/renderD*</code>, <code>/dev/kfd</code>, <code>NVIDIA_VISIBLE_DEVICES</code></td><td>It is shown in the log and in <code>/status</code>. Only libraries with <code>"target": "auto"</code> in <code>osir.json</code> use it, and on Linux only if it is NVIDIA; the rest are compiled for the CPU. CUDA kernels are compiled for the GPU that <code>nvidia-smi</code> shows on the first start. <strong>The GPU is not part of the key</strong>: if it changes and the CPU is the same, you have to use another <code>launch</code> directory so it is compiled again.</td></tr></tbody></table></div>
+<p>On startup a summary is written. This is the one from <code>docker run --cpus=2 --memory=1g</code> in
+Docker Desktop on an M4 Mac:</p>
+<figure class="codigo"><pre tabindex="0"><code>osirc launch: CPU Apple, fabricante 0x61, modelo 0x000 (generic con 6 extensiones), 2 de 4 CPU para el proceso (cuota 200000 100000)
+osirc launch: memoria 1024 MiB, límite del contenedor 1024 MiB; el runtime la lee al ejecutar (env.mem_available)
+osirc launch: sin GPU
+osirc launch: bibliotecas con 2 hilos y -mcpu=native</code></pre></figure>
+<p>On Linux on ARM, <code>/proc/cpuinfo</code> does not include the CPU name. What is shown
+comes from the manufacturer (<code>CPU implementer</code>) and the model (<code>CPU part</code>).</p>
+<ul>
+<li><strong>Docker Desktop on a Mac:</strong> Apple's virtualization sets the model to 0. clang does not
+recognize the core and compiles for <code>generic</code>, but with the extensions it reads from
+<code>/proc/cpuinfo</code> (<code>i8mm</code>, <code>bf16</code>, <code>dotprod</code>…).</li>
+<li><strong>A real ARM server (Graviton, Ampere):</strong> the model identifies the core, for
+example <code>neoverse-n1</code>.</li></ul>
+<h2 id="la-clave-y-la-caché">The key and the cache<a aria-label="Link to this section" class="ancla" href="#la-clave-y-la-caché">#</a></h2>
+<p>What is compiled goes in <code>/var/lib/osir/&lt;key&gt;/</code>, with the same layout as <code>osirc install</code>
+(<code>bin/</code>, <code>lib/</code>, <code>include/</code>, <code>java/</code>). The key is a SHA-256 of:</p>
+<ul>
+<li>the whole <code>osirc</code> executable: a new image recompiles, even if it reports the same version;</li>
+<li>the output of <code>clang -###</code>: version, triple, CPU and extensions;</li>
+<li>the thread count;</li>
+<li>all the files of the package, except <code>.git</code>.</li></ul>
+<p>How it works:</p>
+<ul>
+<li><strong>Completion marker:</strong> <code>/var/lib/osir/&lt;key&gt;/.osir-compilado.json</code> is written only if
+compilation finished successfully; without it, that key is not compiled. It stores the detected
+machine and how long it took. Next to it, <code>.osir-validacion.json</code> stores the last
+validation.</li>
+<li><strong>Several replicas:</strong> if they share a volume, they do not compile the same thing at once. The first
+takes a lock (<code>&lt;key&gt;.lock</code>, <code>flock</code>) and the others wait and reuse.</li>
+<li><strong>Interrupted compilation:</strong> if it is interrupted, it is redone from the start on the
+next startup.</li>
+<li><strong>Runtime object:</strong> it is saved in <code>/var/lib/osir/runtime</code>, in the same volume.</li>
+<li><strong>Old keys:</strong> they are not deleted, because another replica on another machine with the same
+volume may use them. To clean up, empty the volume.</li></ul>
+<p>What happens in each case:</p>
+<div class="tabla"><table><thead><tr><th>Case</th><th>Recompiles?</th></tr></thead><tbody>
+<tr><td>Container restart (same volume)</td><td>No</td></tr>
+<tr><td>New container on the same machine with a named volume</td><td>No</td></tr>
+<tr><td>Another CPU, another CPU limit or another image version</td><td>Yes</td></tr>
+<tr><td>Anonymous volume or <code>emptyDir</code> in a new pod</td><td>Yes</td></tr></tbody></table></div>
+<h2 id="sondas-y-señales">Probes and signals<a aria-label="Link to this section" class="ancla" href="#sondas-y-señales">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Path (port 8081)</th><th>Responds</th></tr></thead><tbody>
+<tr><td><code>/livez</code></td><td>200 while <code>osirc launch</code> is alive, also while compiling.</td></tr>
+<tr><td><code>/readyz</code></td><td>200 only with the program running. With <code>--ready-tcp=HOST:PORT</code>, also, when it accepts connections. With <code>--ready-http=HOST:PORT/PATH</code>, while that path responds 2xx: if the program stops responding, it goes back to 503.</td></tr>
+<tr><td><code>/status</code></td><td>JSON with the phase, <code>listo</code>, the key, <code>reutilizado</code>, the profiles, the validation and the detected machine.</td></tr></tbody></table></div>
+<p>Signals and exit:</p>
+<ul>
+<li><strong>SIGTERM or SIGINT:</strong> <code>/readyz</code> goes to 503 immediately and the signal is forwarded to the
+program's group. If it arrives while compiling, it is forwarded to the compilation.</li>
+<li><strong>Exit code:</strong> the program's, or 128 + signal if a signal killed it.</li>
+<li><strong>If compilation fails,</strong> it exits with 1: the orchestrator retries it and the error remains
+in the log.</li></ul>
+<p><code>osirc launch --check=ready</code> (or <code>live</code>) queries the probe and exits with 0 if it responds</p>
+<ol start="200">
+<li>This is what the image's <code>HEALTHCHECK</code> uses, as the image does not ship curl. Docker does not count
+failures during <code>--start-period</code> (10 minutes), which covers the first compilation.</li></ol>
+<h2 id="docker-compose">Docker Compose<a aria-label="Link to this section" class="ancla" href="#docker-compose">#</a></h2>
+<figure class="codigo" data-lenguaje="yaml"><pre tabindex="0"><code><span class="v">services</span>:
+  <span class="v">servicio</span>:
+    <span class="v">build</span>: examples/servicio
+    <span class="v">cpus</span>: 2
+    <span class="v">mem_limit</span>: 1g
+    <span class="v">ports</span>: [<span class="s">"8080:8080"</span>, <span class="s">"8081:8081"</span>]
+    <span class="v">volumes</span>: [<span class="s">"osir-servicio:/var/lib/osir"</span>]
+  <span class="v">cliente</span>:
+    <span class="v">image</span>: mi-cliente
+    <span class="v">depends_on</span>:
+      <span class="v">servicio</span>:
+        <span class="v">condition</span>: service_healthy   <span class="c"># waits until compilation finishes</span>
+<span class="v">volumes</span>:
+  <span class="v">osir-servicio</span>:</code></pre></figure>
+<h2 id="kubernetes">Kubernetes<a aria-label="Link to this section" class="ancla" href="#kubernetes">#</a></h2>
+<figure class="codigo" data-lenguaje="yaml"><pre tabindex="0"><code><span class="v">apiVersion</span>: apps/v1
+<span class="v">kind</span>: Deployment
+<span class="v">metadata</span>: {<span class="v">name</span>: servicio}
+<span class="v">spec</span>:
+  <span class="v">replicas</span>: 2
+  <span class="v">selector</span>: {<span class="v">matchLabels</span>: {<span class="v">app</span>: servicio}}
+  <span class="v">template</span>:
+    <span class="v">metadata</span>: {<span class="v">labels</span>: {<span class="v">app</span>: servicio}}
+    <span class="v">spec</span>:
+      <span class="v">terminationGracePeriodSeconds</span>: 30
+      <span class="v">containers</span>:
+        - <span class="v">name</span>: servicio
+          <span class="v">image</span>: registro/<span class="v">servicio</span>:1.0
+          <span class="v">env</span>:
+            - {<span class="v">name</span>: OSIR_PROFILE, <span class="v">value</span>: produccion}
+            - {<span class="v">name</span>: OSIR_PROFILES_FILE, <span class="v">value</span>: /etc/osir/osir-launch.json}  <span class="c"># optional</span>
+          <span class="v">ports</span>:
+            - {<span class="v">name</span>: http, <span class="v">containerPort</span>: 8080}
+            - {<span class="v">name</span>: sondas, <span class="v">containerPort</span>: 8081}
+          <span class="v">resources</span>:
+            <span class="v">requests</span>: {<span class="v">cpu</span>: <span class="s">"2"</span>, <span class="v">memory</span>: 1Gi}
+            <span class="v">limits</span>: {<span class="v">cpu</span>: <span class="s">"2"</span>, <span class="v">memory</span>: 1Gi}   <span class="c"># the CPU limit sets the thread count</span>
+          <span class="v">livenessProbe</span>:          <span class="c"># 200 also while compiling: does not restart it halfway</span>
+            <span class="v">httpGet</span>: {<span class="v">path</span>: /livez, <span class="v">port</span>: sondas}
+            <span class="v">periodSeconds</span>: 10
+            <span class="v">failureThreshold</span>: 3
+          <span class="v">readinessProbe</span>:         <span class="c"># 503 until the program is serving</span>
+            <span class="v">httpGet</span>: {<span class="v">path</span>: /readyz, <span class="v">port</span>: sondas}
+            <span class="v">periodSeconds</span>: 2
+            <span class="v">failureThreshold</span>: 1
+          <span class="v">lifecycle</span>:
+            <span class="v">preStop</span>:              <span class="c"># gives the Service time to remove it before SIGTERM</span>
+              <span class="v">exec</span>: {<span class="v">command</span>: [<span class="s">"sleep"</span>, <span class="s">"5"</span>]}
+          <span class="v">volumeMounts</span>:
+            - {<span class="v">name</span>: osir, <span class="v">mountPath</span>: /var/lib/osir}
+            - {<span class="v">name</span>: perfiles, <span class="v">mountPath</span>: /etc/osir}    <span class="c"># ConfigMap with osir-launch.json</span>
+      <span class="v">volumes</span>:
+        - <span class="v">name</span>: perfiles
+          <span class="v">configMap</span>: {<span class="v">name</span>: servicio-perfiles}
+        - <span class="v">name</span>: osir
+          <span class="v">emptyDir</span>: {}            <span class="c"># survives container restarts within the pod</span></code></pre></figure>
+<p>Notes:</p>
+<ul>
+<li><strong>No <code>startupProbe</code>:</strong> it is not needed, because <code>/livez</code> already responds 200 while compiling.</li>
+<li><strong>No CPU limit:</strong> if there are only <code>requests</code>, <code>cpu.max</code> is <code>max</code> and all
+the node's CPUs are used. It is advisable to set a limit or pass <code>--threads</code>.</li>
+<li><strong>Shared volume:</strong> with a <code>ReadWriteMany</code> volume across nodes with different CPUs,
+each CPU has its own key. The lock uses <code>flock</code>, which is not reliable on all
+network file systems. In that case one volume per node is better.</li></ul>
+<h2 id="opciones-de-osirc-launch"><code>osirc launch</code> options<a aria-label="Link to this section" class="ancla" href="#opciones-de-osirc-launch">#</a></h2>
+<figure class="codigo"><pre tabindex="0"><code>osirc launch [options] &lt;package&gt; [-- COMMAND ARGUMENTS...]</code></pre></figure>
+<div class="tabla"><table><thead><tr><th>Option or variable</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>--dir=DIR</code>, <code>OSIR_LAUNCH_DIR</code></td><td>Where what is compiled is saved. By default, in the user's cache (<code>~/.cache/osirc/launch</code>). The image uses <code>/var/lib/osir</code>.</td></tr>
+<tr><td><code>--threads=N</code></td><td>Threads of the libraries that do not set their own. By default, the process's CPUs.</td></tr>
+<tr><td><code>--program=NAME</code></td><td>The package program, if it has more than one.</td></tr>
+<tr><td><code>--health=ADDRESS</code>, <code>OSIR_HEALTH_ADDR</code></td><td>Where the probes are served. By default, <code>127.0.0.1:8081</code>; the image uses <code>0.0.0.0:8081</code>.</td></tr>
+<tr><td><code>--ready-tcp=HOST:PORT</code></td><td>Ready when the program accepts connections.</td></tr>
+<tr><td><code>--ready-http=HOST:PORT/PATH</code></td><td>Ready while that path responds 2xx.</td></tr>
+<tr><td><code>--profile=A[,B]</code>, <code>OSIR_PROFILE</code></td><td>Profiles from <code>osir-launch.json</code> to apply, in order.</td></tr>
+<tr><td><code>--profiles=FILE</code>, <code>OSIR_PROFILES_FILE</code></td><td>Profile file. By default, the package's <code>osir-launch.json</code>, if present.</td></tr>
+<tr><td><code>--check=live|ready</code></td><td>Queries a running <code>osirc launch</code>.</td></tr>
+<tr><td><code>OSIRC_RUNTIME_CACHE</code></td><td>Where the runtime object goes. By default, <code>&lt;dir&gt;/runtime</code>.</td></tr></tbody></table></div>
+<h2 id="límites">Limits<a aria-label="Link to this section" class="ancla" href="#límites">#</a></h2>
+<ul>
+<li><strong>GPU:</strong> only libraries with <code>"target": "auto"</code> use it, and it is not part of the key of
+what is compiled, as explained above. There is no recorded test of <code>launch</code>
+with a GPU inside a container.</li>
+<li><strong><code>tune-cpu</code>:</strong> it is not applied, because it needs the function and the data shapes,
+which the manifest does not record.</li>
+<li><strong>The first compilation</strong> consumes the CPU and memory of the container itself. With
+small limits it takes longer, and the service is not ready until it finishes.</li>
+<li><strong>The warm-up is not saved:</strong> the thread pool and the calibration live in the
+process, so they are repeated on every startup, even if what is compiled is reused.</li>
+<li><strong>Reproducibility:</strong> the binary is not part of the image. The image is the same
+everywhere; what is compiled depends on the machine, which is exactly the point.
+If you need to attest the exact binary that runs, this scheme does not work.</li></ul>
+<p>The test launch.rs starts the example service
+with a clang that takes one second on each compilation, and checks the following:</p>
+<ul>
+<li>while it compiles, <code>/livez</code> returns 200 and <code>/readyz</code> returns 503, and the program is not yet listening;</li>
+<li>afterwards, <code>/readyz</code> returns 200 and the program responds;</li>
+<li>SIGTERM closes the program cleanly and exits with its code;</li>
+<li>the second startup compiles nothing;</li>
+<li>a profile changes the command, the threads and the probe, and the process environment wins over
+its <code>env</code>;</li>
+<li>changing the profile file does not recompile;</li>
+<li>a profile or a file that does not exist fails before compiling;</li>
+<li>while it validates, the program is already listening and <code>/readyz</code> returns 503;</li>
+<li>a binary that had already passed and now fails is recompiled once; the next
+failure does not recompile;</li>
+<li>a program that dies from a signal before passing validation is a failure, and one
+that exits on its own returns its code.</li></ul>
+<p><strong>Tested in Docker</strong> (Docker Desktop 29, <code>linux/arm64</code>, M4 Mac, 2026-12-19):</p>
+<div class="tabla"><table><thead><tr><th>Test</th><th>Result</th></tr></thead><tbody>
+<tr><td><code>docker build -t osir .</code></td><td>1 min 48 s; 663 MB image with Debian's clang 19.</td></tr>
+<tr><td>First start, <code>--cpus=2 --memory=1g</code></td><td><code>/readyz</code> at 503 while detecting, compiling (1.5 s), starting and validating; 200 at 2 s. <code>healthy</code> at 5 s.</td></tr>
+<tr><td><code>docker restart</code></td><td>Reuses what was compiled; ready in 1.5 s.</td></tr>
+<tr><td><code>docker stop</code></td><td>SIGTERM to the program, which closes cleanly; 0.4 s and exit 0.</td></tr>
+<tr><td>New container with <code>--cpus=1</code></td><td>Another key: compiles with 1 thread.</td></tr>
+<tr><td>New container with <code>--cpus=2</code>, same volume</td><td>Reuses the 2-thread key.</td></tr></tbody></table></div>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="packages.html"><span>Previous<b>Packages</b></span></a><a class="siguiente" href="architecture.html"><span>Next<b>Why OSIR is like this</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#la-imagen">The image</a></li><li class="n3"><a href="#adjuntar-el-programa">Attaching the program</a></li><li class="n2"><a href="#perfiles">Profiles</a></li><li class="n2"><a href="#validación-y-precalentamiento">Validation and warm-up</a></li><li class="n2"><a href="#qué-se-detecta-y-qué-cambia-el-binario">What is detected and what changes the binary</a></li><li class="n2"><a href="#la-clave-y-la-caché">The key and the cache</a></li><li class="n2"><a href="#sondas-y-señales">Probes and signals</a></li><li class="n2"><a href="#docker-compose">Docker Compose</a></li><li class="n2"><a href="#kubernetes">Kubernetes</a></li><li class="n2"><a href="#opciones-de-osirc-launch">osirc launch options</a></li><li class="n2"><a href="#límites">Limits</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Packages · OSIR</title>
+<meta content="The osir.json format and osirc install." name="description"/>
+<link href="../../docs/paquetes.html" hreflang="es" rel="alternate"/>
+<link href="packages.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/paquetes.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="packages.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Programs and deployment</p><h1>Packages</h1><p class="entrada">The osir.json format and osirc install.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="io.html">Input and output</a></li><li><a aria-current="page" href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="titulo-original">OSIR packages (<code>osir_package</code> 1) and <code>osirc install</code></p><p>An OSIR package is a repository with OSIR programs that others want to use. <code>osirc install</code> downloads it from GitHub (or from another git repository, or from a directory), compiles it on the machine where it is installed (it never downloads binaries: everything is built for that CPU) and leaves ready:</p>
+<ul>
+<li>the compiled <strong>programs</strong>, on the <code>PATH</code> when you load <code>env</code>;</li>
+<li>each <strong>native library</strong> with its <strong>C header</strong> and its pkg-config <code>.pc</code>, to use it from C;</li>
+<li>its <strong>Java FFM class</strong>, as source and as <code>.jar</code>, and its <strong>Rust crate</strong>, which load the library without having to be told where it is.</li></ul>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> install owner/repository                  <span class="c"># GitHub, main branch</span>
+<span class="f">osirc</span> install github.com/owner/repository <span class="t">--ref</span>=v1.2.0
+<span class="f">osirc</span> install owner/repository@1.2.0            <span class="c"># the same; if there is no “1.2.0”, it tries “v1.2.0”</span>
+<span class="f">osirc</span> install ploybot-ai/osir-lang/lib/compress@1.2.0       <span class="c"># only the package in the lib/compress subdirectory</span>
+<span class="f">osirc</span> install ploybot-ai/osir-lang@1.2.0 <span class="t">--path</span>=lib/compress  <span class="c"># the same</span>
+<span class="f">osirc</span> install osir-llm                                  <span class="c"># the model runner, by its name: ploybot-ai/osir-lang/engine</span>
+<span class="f">osirc</span> install https://gitlab.com/team/package.git     <span class="c"># another git URL</span>
+<span class="f">osirc</span> install ./my-package                               <span class="c"># a local directory</span>
+<span class="f">osirc</span> install ./my-package -- program arguments...     <span class="c"># and when done runs it once, to leave something already computed</span>
+<span class="f">osirc</span> uninstall package</code></pre></figure>
+<p>Libraries are compiled with <code>osirc build-lib</code>, so they are built for that machine's CPU (<code>-mcpu=native</code>) and with the threads that the package asks for.</p>
+<h2 id="qué-se-puede-pasar">What you can pass<a aria-label="Link to this section" class="ancla" href="#qué-se-puede-pasar">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Form</th><th>What it is</th></tr></thead><tbody>
+<tr><td><code>owner/repository</code></td><td><code>https://github.com/owner/repository.git</code></td></tr>
+<tr><td><code>github.com/owner/repository</code></td><td>The same.</td></tr>
+<tr><td><code>https://github.com/owner/repository[.git]</code></td><td>The same. A GitHub page (<code>/tree/dev</code>, <code>/blob/…</code>) is an error: the branch goes in <code>@</code> or <code>--ref</code>.</td></tr>
+<tr><td><code>osir-llm</code>, <code>osir-lz4</code> (the latter, after 1.0.0)</td><td>OSIR's own packages, by name: <code>ploybot-ai/osir-lang/engine</code> and <code>ploybot-ai/osir-lang/lib/compress</code>. Also with <code>@REV</code>.</td></tr>
+<tr><td><code>owner/repository/DIR</code> (in any of the three GitHub forms)</td><td>The package in the <code>DIR</code> subdirectory, like <code>--path=DIR</code>.</td></tr>
+<tr><td>Any of the above with <code>@REV</code> at the end</td><td>The branch, tag or revision <code>REV</code>, like <code>--ref=REV</code>. Also in other <code>https://</code> URLs. The <code>@</code> of <code>git@host:path</code> or of a user in the URL does not count.</td></tr>
+<tr><td>Another git URL (<code>https://</code>, <code>ssh://</code>, <code>git://</code>, <code>file://</code>, <code>git@host:path</code>)</td><td>It is cloned as is.</td></tr>
+<tr><td><code>.</code>, <code>./dir</code>, <code>../dir</code>, <code>/dir</code>, <code>~/dir</code></td><td>A local directory: it is used without copying it.</td></tr></tbody></table></div>
+<p>Options:</p>
+<ul>
+<li><code>--ref=REV</code>: branch, tag or full 40 hexadecimal digit commit identifier. Only for remote repositories. The server must allow downloading the revision. For a full identifier, it is checked before compiling that the commit obtained matches. For branches or tags, if <code>REV</code> starts with a digit and does not exist, <code>vREV</code> is tried: <code>@1.2.0</code> installs the tag <code>v1.2.0</code>. It cannot be combined with <code>@REV</code>.</li>
+<li><code>--path=DIR</code>: the package is the <code>DIR</code> subdirectory of the repository: its <code>osir.json</code> (with paths relative to <code>DIR</code>, which may go up with <code>..</code> without leaving the repository) or, without a manifest, its <code>.osir</code> files and those in <code>DIR/src</code>, in a package named like <code>DIR</code>. It is relative, without <code>..</code>, and cannot leave the repository even through a link. It cannot be combined with <code>owner/repository/DIR</code>.</li>
+<li><code>--prefix=DIR</code>: where it is installed. By default, <code>OSIR_HOME</code>, and if it is not defined, <code>~/.osir</code>.</li>
+<li><code>--target=cpu|auto</code> sets the default target of libraries without <code>target</code> or <code>scenario</code>. For example, <code>osirc install . --path=engine --target=auto --prefix=build/engine</code>. Without the option, CPU is kept for those libraries. The <code>engine</code> package already declares <code>auto</code> for <code>llm_lote</code> and its launcher passes <code>--lote</code> to compatible models.</li>
+<li><code>--threads=N</code>: threads of the libraries that do not set their own. By default, 1, as in <code>build-lib</code>.</li></ul>
+<p><strong>Precomputing at compile time.</strong> With <code>-- PROGRAM ARGUMENTS...</code>, <code>osirc install</code> runs that program of the package once when everything is compiled and in place. It serves to compute then, and not on the first startup, what only depends on data that is already known. For example, a model's system instructions:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> install osir-llm -- osir-llm glimmer <span class="t">--prefijo</span> sistema.txt <span class="t">--precalcula</span></code></pre></figure>
+<ul>
+<li>It receives the arguments as is, in the directory you install from and with the freshly compiled libraries. What it computes and where it stores it is up to the program: it does not go into the receipt and <code>uninstall</code> does not delete it.</li>
+<li>It has to be a program of the package. If it is not, this is reported before compiling.</li>
+<li>If it fails, the package stays installed and <code>osirc</code> exits with 1. When reinstalling you have to ask for it again.</li></ul>
+<p>The clone is shallow (<code>--depth=1</code>) and never asks for a password: a repository that is private or does not exist fails at once.</p>
+<h2 id="el-manifiesto-osirjson">The <code>osir.json</code> manifest<a aria-label="Link to this section" class="ancla" href="#el-manifiesto-osirjson">#</a></h2>
+<p>It goes at the root of the repository, or in the <code>--path</code> subdirectory. A repository can have several: OSIR's has the root one (<code>osir</code>, with the compiler), the one in <a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/osir.json"><code>lib/compress</code></a> (<code>osir-lz4</code>: <code>lz4-osir</code>, <code>zstd-osir</code> and <code>lz4osir</code>) and the one in <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/osir.json"><code>engine</code></a> (<code>osir-llm</code>: the <code>lib/llm</code> kernels, the model runner <code>osir-llm</code> and its Python version, <code>osir-llm-py</code>). Two packages with the same library are not installed in the same prefix: the second one stops (see “Nothing belonging to others is overwritten”).</p>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{
+  <span class="v">"osir_package"</span>: <span class="n">1</span>,
+  <span class="v">"name"</span>: <span class="s">"osir"</span>,
+  <span class="v">"version"</span>: <span class="s">"0.1.0"</span>,
+  <span class="v">"description"</span>: <span class="s">"Compilador OSIR y su biblioteca de compresión"</span>,
+  <span class="v">"libraries"</span>: [
+    {<span class="v">"name"</span>: <span class="s">"lz4osir"</span>, <span class="v">"source"</span>: <span class="s">"lib/compress/lz4.osir"</span>, <span class="v">"threads"</span>: <span class="n">8</span>,
+     <span class="v">"java_class"</span>: <span class="s">"Lz4Osir"</span>, <span class="v">"java_package"</span>: <span class="s">"org.osir.compress"</span>},
+    {<span class="v">"name"</span>: <span class="s">"pedidos"</span>, <span class="v">"source"</span>: <span class="s">"src/pedidos.osir"</span>,
+     <span class="v">"config"</span>: <span class="s">"escenarios/pedidos.json"</span>, <span class="v">"scenario"</span>: <span class="s">"pyme"</span>, <span class="v">"java"</span>: <span class="k">false</span>}
+  ],
+  <span class="v">"programs"</span>: [
+    {<span class="v">"name"</span>: <span class="s">"osirc"</span>, <span class="v">"cargo_package"</span>: <span class="s">"osirc"</span>},
+    {<span class="v">"name"</span>: <span class="s">"osir-lz4-demo"</span>, <span class="v">"sources"</span>: [<span class="s">"docs/ejemplos/lz4.c"</span>], <span class="v">"libraries"</span>: [<span class="s">"lz4osir"</span>]}
+  ]
+}</code></pre></figure>
+<div class="tabla"><table><thead><tr><th>Key</th><th>What it is</th></tr></thead><tbody>
+<tr><td><code>osir_package</code></td><td>Schema version. Today, <code>1</code>.</td></tr>
+<tr><td><code>name</code></td><td>Package name: that of the receipt and of <code>osirc uninstall</code>.</td></tr>
+<tr><td><code>version</code></td><td>Optional. Digits, letters, <code>.</code>, <code>-</code>, <code>+</code> or <code>_</code>. It goes into the receipt and the <code>.pc</code> files.</td></tr>
+<tr><td><code>description</code></td><td>Optional. It goes into the <code>.pc</code> files.</td></tr>
+<tr><td><code>libraries</code></td><td>The libraries, each made of one or several <code>.osir</code> files.</td></tr>
+<tr><td><code>programs</code></td><td>The programs. At least one library or one program.</td></tr></tbody></table></div>
+<p>Each <strong>library</strong>:</p>
+<div class="tabla"><table><thead><tr><th>Key</th><th>What it is</th></tr></thead><tbody>
+<tr><td><code>name</code></td><td>Name: <code>lib&lt;name&gt;.dylib</code> (or <code>.so</code>), <code>lib&lt;name&gt;.h</code>, <code>-l&lt;name&gt;</code>, <code>pkg-config &lt;name&gt;</code>, <code>java/&lt;name&gt;.jar</code>.</td></tr>
+<tr><td><code>source</code></td><td>Its <code>.osir</code>.</td></tr>
+<tr><td><code>sources</code></td><td>Instead of <code>source</code>, a list of <code>.osir</code> files that form a single module, as in programs: the <code>module</code> line is that of the last one.</td></tr>
+<tr><td><code>target</code></td><td><code>"cpu"</code> (default) or <code>"auto"</code>: <code>build-lib --target=auto</code>, which splits work between the CPU and the GPU (Metal on a Mac, CUDA on Linux). The GPU is checked at install time: on Linux without an NVIDIA GPU it is built only for the CPU, and if one is added later you have to reinstall. It cannot be combined with <code>scenario</code>, which already sets the target.</td></tr>
+<tr><td><code>threads</code></td><td>From 1 to 64, or <code>"auto"</code>: the cores of the machine where it is installed. If absent, those of <code>--threads</code>.</td></tr>
+<tr><td><code>config</code>, <code>scenario</code></td><td>The code of that scenario (<a href="scenarios.html"><code>config-escenarios.md</code></a>): it sets threads and target, so it cannot be combined with <code>threads</code>.</td></tr>
+<tr><td><code>java</code></td><td><code>false</code> to not generate the Java class. By default, <code>true</code>.</td></tr>
+<tr><td><code>java_class</code></td><td>Class name. By default, the library's in CamelCase: <code>float_exp3</code> gives <code>FloatExp3</code>.</td></tr>
+<tr><td><code>java_package</code></td><td>Java package of the class. Without it, the class goes in the unnamed package, which a Java project with packages cannot import.</td></tr>
+<tr><td><code>rust</code></td><td><code>false</code> to not generate the Rust crate. By default, <code>true</code>. Its type is named like the Java class.</td></tr></tbody></table></div>
+<p>Each <strong>program</strong> is of one of five kinds:</p>
+<ul>
+<li><strong>OSIR</strong>: <code>osir</code> (<code>.osir</code> files) and, optionally, <code>threads</code> and <code>target</code> (as in libraries; without <code>target</code>, only the CPU). It is compiled with <code>osirc build-exe</code> (<code>-mcpu=native</code>). Until OSIR has <code>import</code>, several files form a single module: the last one, the one that defines <code>main</code>, has the <code>module</code> line, and the others contribute their functions. This is how <code>lib/compress</code> installs <code>lz4-osir</code> with <code>["lz4.osir", "lz4_cli.osir"]</code>. With <code>overrides</code> (more <code>.osir</code> files), its functions replace those with the same name: the existing one becomes <code>antes_NOMBRE</code>, and the new one can call it. It is for making a variant of a program without touching it: <code>osir-llm-cluster</code> (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/cluster/osir.json"><code>engine/cluster/osir.json</code></a>) is <code>osir-llm</code> with a few functions changed.</li>
+<li><strong>Java</strong>. For example, <code>{"name":"saludo","java":["Hola.java"],"main_class":"demo.Hola"}</code>. It requires <code>javac</code>, <code>jar</code> and <code>java</code> on the PATH. It compiles the UTF-8 sources against the package's Java libraries and stores the program in <code>share/osir/java/&lt;package&gt;/&lt;name&gt;.jar</code>. The launcher in <code>bin/</code> passes the arguments to the given class and enables FFM native access.</li>
+<li><strong>C</strong>: <code>sources</code> (<code>.c</code> files) and, optionally, <code>libraries</code> (by default, all those of the package). It is compiled with <code>clang -O2 -mcpu=native</code> from the repository root, with the package's headers and libraries. It is linked with the prefix's <code>rpath</code>, so it works from any directory.</li>
+<li><strong>Python</strong>: <code>python</code> (the script), optional <code>modules</code> (the <code>.py</code> files it imports), <code>files</code> (the other files it reads next to it, of any type) and <code>library_args</code>, which gives each library of the package the option with which the script receives its path (<code>{"--gemv": "llm_gemv"}</code>). Python is not compiled: the script, its modules and its files are copied to <code>share/osir/python/&lt;package&gt;/</code>, and <code>bin/&lt;name&gt;</code> is an <code>sh</code> launcher that runs it with <code>--gemv=&lt;prefix&gt;/lib/libllm_gemv.so</code> and whatever is passed afterwards, which wins (<code>argparse</code> keeps the last one). <code>OSIR_PYTHON</code> chooses the interpreter (by default, <code>python3</code>); the Python dependencies (numpy…) are provided by whoever installs.</li>
+<li><strong>Rust</strong>: <code>cargo_package</code>. It is compiled with <code>cargo build --release -p &lt;cargo_package&gt; --bin &lt;name&gt;</code>. This is how OSIR's own repository installs <code>osirc</code>.</li></ul>
+<p>All names start with a letter or digit and continue with letters, digits, <code>_</code>, <code>.</code> or <code>-</code> (up to 64). Paths are relative to the root, without <code>..</code>, and cannot leave the repository, not even with a symbolic link.</p>
+<p><strong>Without <code>osir.json</code></strong>, each <code>.osir</code> at the root and in <code>src/</code> is a library with the file's name, and the package is named like the repository. To install programs you need the manifest.</p>
+<p>Errors say <code>osir.json:line:column</code>, like those of <code>--config</code>. An unknown key is an error, so that a typo is not ignored.</p>
+<h2 id="qué-queda-instalado">What gets installed<a aria-label="Link to this section" class="ancla" href="#qué-queda-instalado">#</a></h2>
+<figure class="codigo"><pre tabindex="0"><code>~/.osir/
+  bin/                         the programs
+  lib/lib&lt;x&gt;.dylib             each library (on Linux, .so)
+  lib/pkgconfig/&lt;x&gt;.pc         to compile in C
+  include/lib&lt;x&gt;.h             its C header, the one from build-lib
+  java/&lt;Class&gt;.java, &lt;x&gt;.jar   its Java FFM class
+  rust/&lt;x&gt;/                    its Rust crate (Cargo.toml and src/lib.rs)
+  share/osir/python/&lt;p&gt;/       the package's Python scripts, their modules and their files
+  env                          what you have to load in the shell
+  share/osir/paquetes/&lt;p&gt;.json the package receipt</code></pre></figure>
+<p><strong>C.</strong> The <code>.pc</code> gives <code>-I</code>, <code>-L</code>, <code>-l</code> and the <code>rpath</code>:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">clang</span> app.c <span class="v">$(pkg-config --cflags --libs lz4osir)</span> <span class="t">-o</span> app</code></pre></figure>
+<p>On macOS the library is installed with the name <code>@rpath/lib&lt;x&gt;.dylib</code>: <code>build-lib</code> gives it the path it was created with, which would be that of the staging directory. If changing it makes the ad hoc signature no longer valid (ARM64 does not load an unsigned library), it is signed again.</p>
+<p><strong>Java.</strong> The class holds the path of the installed library in <code>LIBRARY</code> and a constructor that loads it from there:</p>
+<figure class="codigo" data-lenguaje="java"><pre tabindex="0"><code><span class="k">import</span> org.osir.compress.Lz4Osir;
+
+<span class="k">try</span> (Arena arena = Arena.<span class="f">ofConfined</span>()) {
+    Lz4Osir lz4 = <span class="k">new</span> <span class="f">Lz4Osir</span>(arena);   <span class="c">// or new Lz4Osir(otherPath, arena)</span>
+    ...
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">java</span> <span class="t">--enable-native-access</span>=ALL-UNNAMED <span class="t">-cp</span> ~/.osir/java/lz4osir.jar App.java</code></pre></figure>
+<p>It is what <code>osirc build-lib --java --java-library=PATH --java-package=PACKAGE</code> generates. Compiling the FFM bindings requires <code>javac</code> 22 or later and <code>jar</code>. If they are missing, only the source is installed and a warning is given. Java programs that do not use FFM can still be compiled with an earlier JDK.</p>
+<p><strong>Rust.</strong> <code>rust/&lt;x&gt;</code> is a crate with no dependencies and no <code>build.rs</code> (in the name, <code>.</code> becomes <code>_</code>). Its type loads with <code>dlopen</code> the library installed on this machine, like the Java class, so the program needs no <code>rpath</code> and no linking at compile time:</p>
+<figure class="codigo" data-lenguaje="toml"><pre tabindex="0"><code>[dependencies]
+lz4osir = { path = <span class="s">"/Users/me/.osir/rust/lz4osir"</span> }</code></pre></figure>
+<figure class="codigo" data-lenguaje="rust"><pre tabindex="0"><code><span class="k">let</span> lz4 = lz4osir::Lz4Osir::<span class="f">load</span>()?;              <span class="c">// or Lz4Osir::open(other_path)</span>
+<span class="k">let</span> m = lz4.<span class="f">lz4_encode</span>(&amp;src, &amp;<span class="k">mut</span> starts, &amp;<span class="k">mut</span> data);</code></pre></figure>
+<p>Each function with slices and scalars is a method over <code>&amp;[T]</code> and <code>&amp;mut [T]</code>. Before calling, it checks the <code>where len(..)</code> preconditions of the signature (if they fail, <code>panic!</code>); inside, an out-of-range index traps as in C. Those that receive <code>record</code>, compressed slices, <code>f16</code> or 128-bit integers are not exposed: the module says which ones and refers to the C header. It is what <code>osirc build-lib --rust --rust-library=PATH</code> generates (<code>lib&lt;x&gt;.rs</code>).</p>
+<p><strong><code>env</code>.</strong> It adds the prefix to <code>PATH</code>, <code>PKG_CONFIG_PATH</code> and <code>CLASSPATH</code> (with <code>java/*</code>) and defines <code>OSIR_HOME</code>. It can be loaded twice without repeating paths. <code>osirc install</code> does not touch <code>~/.zshrc</code> or <code>~/.bashrc</code>: it says which line to add.</p>
+<p><code>osirc list [--prefix=DIR]</code> shows the package names in alphabetical order, one per line. A nonexistent prefix gives an empty list. <code>osirc env [--prefix=DIR]</code> prints the command to load the environment. With <code>--append-to=FILE</code> it adds the command at the end of that profile if there is not yet an identical line. It creates the file if missing and keeps the previous lines.</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">.</span> ~/.osir/env</code></pre></figure>
+<h2 id="varias-versiones-a-la-vez">Several versions at once<a aria-label="Link to this section" class="ancla" href="#varias-versiones-a-la-vez">#</a></h2>
+<p>Each prefix is an independent installation, with its <code>env</code>, its programs, its libraries and its Rust crate, which points to its own library. Two versions of the same package go in two prefixes:</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> install ploybot-ai/osir-lang/lib/compress@1.2.0 <span class="t">--prefix</span>=~/.osir-1.2.0
+<span class="f">osirc</span> install ploybot-ai/osir-lang/lib/compress@1.3.0 <span class="t">--prefix</span>=~/.osir-1.3.0
+~/.osir-1.2.0/bin/lz4-osir <span class="t">-d</span> x.lz4 ; ~/.osir-1.3.0/bin/lz4-osir <span class="t">-d</span> x.lz4</code></pre></figure>
+<p>Within one prefix, two packages cannot install the same file (see below).</p>
+<p><strong>Base against candidate.</strong> To measure a change, <code>benchmarks/instalar_base.sh PACKAGE REV DIR</code> (with <code>lib/compress</code> or <code>engine</code>) leaves in <code>DIR/base</code> the package of revision <code>REV</code> (branch, tag or commit), compiled with that revision's <code>osirc</code>, and in <code>DIR/candidata</code> that of the working tree, compiled with the current <code>osirc</code>. Both are compiled on the same machine and with the same options, so they can be measured with the same input and the same threads.</p>
+<h2 id="el-recibo-y-la-reinstalación">The receipt and reinstalling<a aria-label="Link to this section" class="ancla" href="#el-recibo-y-la-reinstalación">#</a></h2>
+<p><code>share/osir/paquetes/&lt;package&gt;.json</code> stores the source, the branch or tag that was used (<code>v1.2.0</code> if <code>1.2.0</code> was requested), the subdirectory, the repository commit, the osirc version and the list of installed files. The commit is only recorded if it is true: in a local directory, only if it is the root of its repository and has no uncommitted changes (in the whole repository, also with <code>--path</code>).</p>
+<ul>
+<li><strong>All or nothing.</strong> Everything is compiled in a staging directory inside the prefix (<code>.instalando-*</code>). Only if everything goes well is it moved into place, with <code>rename</code>: no half-written files remain, and a program that is using the previous library keeps using it.</li>
+<li><strong>Nothing belonging to others is overwritten.</strong> If a file belongs to another package, or exists and was not installed by <code>osirc install</code>, the installation stops before moving anything.</li>
+<li><strong>Reinstalling updates.</strong> The package's files are replaced and those that the new version no longer has are removed.</li>
+<li><strong><code>osirc uninstall &lt;package&gt;</code></strong> deletes the files in its receipt and the receipt. A damaged receipt cannot cause anything outside the prefix to be deleted: each file has to be a relative path without <code>..</code>.</li></ul>
+<h2 id="seguridad">Security<a aria-label="Link to this section" class="ancla" href="#seguridad">#</a></h2>
+<p>Installing a package means trusting it: its programs run on the machine, and a cargo program can execute code while compiling (<code>build.rs</code>), as in <code>cargo install</code>. <code>osirc install</code> does not make this worse: manifest paths cannot leave the repository, the manifest cannot pass options to <code>clang</code>, and names cannot escape their directory.</p>
+<h2 id="límites">Limits<a aria-label="Link to this section" class="ancla" href="#límites">#</a></h2>
+<ul>
+<li>Java programs use the local JDK and the package's own libraries. They do not resolve external dependencies.</li>
+<li>Each library carries its own runtime. Two <code>"target": "auto"</code> libraries that use the same weights upload them to the GPU twice: it is better to join their <code>.osir</code> files into one with <code>sources</code>, like <code>llm_lote</code> in <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/osir.json"><code>engine</code></a>.</li>
+<li><code>osirc install</code> does not calibrate libraries (<code>tune-cpu</code>): it only compiles them for the machine's CPU.</li>
+<li>To measure each revision with its own compiler, you install from a directory: <code>benchmarks/instalar_base.sh</code> creates a <code>git worktree</code> at that revision.</li>
+<li>Windows is not supported, as in the rest of <code>osirc</code>.</li></ul>
+<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md"><code>spec/paquetes.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="io.html"><span>Previous<b>Input and output</b></span></a><a class="siguiente" href="docker.html"><span>Next<b>Production with Docker</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#qué-se-puede-pasar">What you can pass</a></li><li class="n2"><a href="#el-manifiesto-osirjson">The osir.json manifest</a></li><li class="n2"><a href="#qué-queda-instalado">What gets installed</a></li><li class="n2"><a href="#varias-versiones-a-la-vez">Several versions at once</a></li><li class="n2"><a href="#el-recibo-y-la-reinstalación">The receipt and reinstalling</a></li><li class="n2"><a href="#seguridad">Security</a></li><li class="n2"><a href="#límites">Limits</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

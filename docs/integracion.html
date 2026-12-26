@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>LLVM, MLIR y otros lenguajes · OSIR</title>
+<meta content="Cómo convive OSIR con código que ya existe." name="description"/>
+<link href="integracion.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/integration.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="../rendimiento.html">Rendimiento</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="integracion.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/integration.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Diseño</p><h1>LLVM, MLIR y otros lenguajes</h1><p class="entrada">Cómo convive OSIR con código que ya existe.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="guia.html">Guía de osirc</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="recetas.html">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="observar.html">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li><li><a href="reparto.html">CPU, GPU y Neural Engine</a></li><li><a href="instrucciones.html">Catálogo de instrucciones</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="entrada-salida.html">Entrada y salida</a></li><li><a href="paquetes.html">Paquetes</a></li><li><a href="docker.html">Producción con Docker</a></li></ul><h2>Diseño</h2><ul><li><a href="arquitectura.html">Por qué OSIR es así</a></li><li><a href="ejemplo.html">Un ejemplo, paso a paso</a></li><li><a aria-current="page" href="integracion.html">LLVM, MLIR y otros lenguajes</a></li></ul></nav><article><p class="titulo-original">04. Estrategia de Integración con LLVM, MLIR y Frontends</p><blockquote><p><strong>Requisito de primer nivel (Sección 17):</strong> OSIR debe ser un punto de encuentro entre código generado por IA y décadas de software en lenguajes existentes, <strong>sin que la compatibilidad destruya la capacidad de optimización ni obligue a reinventar backends</strong>.</p>
+</blockquote>
+<hr/>
+<h2 id="1-niveles-graduados-de-información-semántica-l0l3">1. Niveles graduados de información semántica (L0–L3)<a aria-label="Enlace a esta sección" class="ancla" href="#1-niveles-graduados-de-información-semántica-l0l3">#</a></h2>
+<p>La ausencia de contratos ricos nunca impide compilar, pero <strong>nunca autoriza a inventar garantías inexistentes</strong>. Todo módulo o función OSIR declara el nivel de información que aporta:</p>
+<div class="tabla"><table><thead><tr><th>Nivel</th><th>Fuentes típicas</th><th>Qué conoce <code>OSIR-Core</code></th><th>Qué NO puede asumir</th></tr></thead><tbody>
+<tr><td><strong>L0 — Opaco / Foreign</strong></td><td>LLVM IR importado, bibliotecas C/C++ binarias (ABI/FFI)</td><td>Tipos máquina, ABI exacta, <code>st&lt;world&gt;</code>, <code>eff&lt;io/atomic/unsafe&gt;</code></td><td>Disjunción de punteros (salvo <code>noalias</code> explícito), <em>layout</em> libre, ausencia de aliasing con <code>world</code></td></tr>
+<tr><td><strong>L1 — Estructurado / Tipado</strong></td><td>Bytecode JVM (Java/Kotlin), C++ AST, Python/JS AST + perfiles</td><td>Control estructurado, tipos de alto nivel, excepciones explícitas, llamadas a runtime (<code>eff&lt;runtime&gt;</code>, <code>opaque&lt;gc&gt;</code>)</td><td>Propiedad exclusiva (<code>own</code>), ausencia de escape global, pureza sin análisis adicional</td></tr>
+<tr><td><strong>L2 — Regional / Ownership</strong></td><td>Rust MIR, C++ analizado con anotaciones de lifetime, IA básica</td><td>Regiones disjuntas (<code>R1 ⊥ R2</code>), <code>own</code>/<code>mut</code>/<code>shr</code>, efectos finos por región</td><td>Equivalencias algorítmicas (<code>alt</code>), libertad de <em>layout</em> global (<code>layout_free</code>)</td></tr>
+<tr><td><strong>L3 — Semántico / Contractual</strong></td><td>IA generando OSIR nativo, DSLs numéricos/de datos</td><td>Todo lo anterior + <code>layout_free</code>, <code>par_map</code>/<code>par_reduce</code>, contratos <code>claim</code>/<code>guarded</code>, variantes <code>alt</code>, contratos numéricos <code>reassoc(ulp=k)</code></td><td>Nada sin verificación: <code>claim</code> nunca se vuelve <code>proven</code> sin prueba</td></tr></tbody></table></div>
+<p><strong>Clave arquitectónica:</strong> Un mismo ejecutable puede mezclar módulos <strong>L0 + L2 + L3</strong> (módulos mixtos). El verificador mantiene la frontera explícita: si un dato L3 (<code>own</code>, <code>layout_free</code>) se pasa a una función L0 (<code>foreign "C"</code>), exige una materialización explícita (<code>repr_c</code>) y, si escapa un puntero, <code>region.escape(R → world)</code>.</p>
+<hr/>
+<h2 id="2-ruta-de-exportación-osir--llvm-ir-y-ruta-opcional-a-mlir">2. Ruta de exportación: OSIR → LLVM IR (y ruta opcional a MLIR)<a aria-label="Enlace a esta sección" class="ancla" href="#2-ruta-de-exportación-osir--llvm-ir-y-ruta-opcional-a-mlir">#</a></h2>
+<h3 id="21-backend-principal-osir--llvm-ir-ll--bitcode">2.1 Backend principal: OSIR → LLVM IR (<code>.ll</code> / bitcode)<a aria-label="Enlace a esta sección" class="ancla" href="#21-backend-principal-osir--llvm-ir-ll--bitcode">#</a></h3>
+<ol>
+<li><strong><code>OSIR-Core</code> → <code>OSIR-Plan</code>:</strong> fija <em>layout</em> (AoS/SoA), elige estrategia de paralelismo (SIMD / hilos / secuencial), resuelve <code>alt</code>, ubica guardas <code>guarded</code> y ejecuta e-graphs acotados únicamente en transformaciones no direccionales.</li>
+<li><strong><code>OSIR-Plan</code> → <code>OSIR-Low</code>:</strong> linealiza cada región RVSDG a un CFG/SSA plano (algoritmo de destrucción RVSDG → CFG de Reissmann et al.).</li>
+<li><strong><code>OSIR-Low</code> → LLVM IR:</strong>
+<ul>
+<li>Emite <code>noalias</code>, <code>readonly</code>, <code>writeonly</code>, <code>align</code>, <code>noundef</code> solo donde las regiones de OSIR lo demuestran.</li>
+<li>Emite <code>llvm.assume(P)</code> <strong>exclusivamente</strong> si <code>P</code> es <code>proven</code> o está dominado por la rama <code>true</code> de una guarda <code>guarded</code>.</li>
+<li>Emite aritmética <code>nsw</code>/<code>nuw</code> <strong>solo</strong> si el tipo es <code>trap</code> y el verificador probó ausencia de overflow (o bajo guarda); para <code>wrap</code> emite aritmética estándar modular; para <code>f64&lt;reassoc(ulp=k)&gt;</code> emite <code>reassoc contract</code> <strong>solo</strong> en las operaciones cubiertas por el contrato, nunca globalmente.</li>
+<li>Delega en LLVM (<code>opt -O3</code>, <code>llc</code>, <code>lld</code>, ThinLTO, PGO/BOLT) la generación de código máquina para x86-64, ARM64 y RISC-V.</li></ul></li></ol>
+<h3 id="22-relación-con-mlir-interoperabilidad-sin-acoplamiento">2.2 Relación con MLIR (interoperabilidad sin acoplamiento)<a aria-label="Enlace a esta sección" class="ancla" href="#22-relación-con-mlir-interoperabilidad-sin-acoplamiento">#</a></h3>
+<ul>
+<li><strong>Decisión:</strong> <code>OSIR-Core</code> <strong>no</strong> depende de MLIR (ni de su árbol C++/TableGen) para existir, verificarse o compilar a CPU.</li>
+<li><strong>Puente opcional (Fase 5+):</strong> Para nodos densos <code>par_map</code>/<code>par_reduce</code> sobre tensores multidimensionales con destino GPU/NPU o transformaciones poliédricas complejas, <code>OSIR-Plan</code> puede exportar esa subregión a dialectos MLIR (<code>linalg</code>/<code>affine</code>/<code>scf</code>/<code>gpu</code>) y enlazar el kernel resultante, beneficiándose también de la investigación en <code>eqsat</code>/DialEgg cuando sea relevante.</li></ul>
+<hr/>
+<h2 id="3-ruta-de-importación-llvm-ir--osir-estrategia-inicial-y-frontends-profundos">3. Ruta de importación: LLVM IR → OSIR (estrategia inicial) y frontends profundos<a aria-label="Enlace a esta sección" class="ancla" href="#3-ruta-de-importación-llvm-ir--osir-estrategia-inicial-y-frontends-profundos">#</a></h2>
+<h3 id="fase-inicial-prioritaria-importación-llvm-ir--osir-l0">Fase inicial (prioritaria): Importación LLVM IR → OSIR (L0)<a aria-label="Enlace a esta sección" class="ancla" href="#fase-inicial-prioritaria-importación-llvm-ir--osir-l0">#</a></h3>
+<ul>
+<li><strong>Cómo funciona:</strong>
+<ol>
+<li>Parseo de LLVM IR (bitcode/<code>.ll</code>).</li>
+<li>Reestructuración CFG → RVSDG mediante <em>Predicate Continuation Normal Form</em> (Reissmann et al.), preservando CFGs irreducibles sin explosión de código.</li>
+<li>Mapeo conservador de memoria: todas las cargas/almacenes sobre punteros opacos se encadenan a <code>st&lt;world&gt;</code> (salvo argumentos <code>noalias</code> de funciones hoja verificables).</li>
+<li>Preservación exacta de <code>poison</code>/overflow/atómicos/excepciones (<code>invoke</code>/<code>landingpad</code> → <code>eff&lt;unwind&gt;</code>).</li></ol></li>
+<li><strong>Límite fundamental (advertencia técnica):</strong> Una ruta <code>LLVM IR → OSIR</code> <strong>NO puede recuperar</strong> información ya destruida por el frontend original (estructura lógica de structs antes de GEP, invariantes de dominio, ownership perdido de C++, contratos de ordenación). Su valor inicial es:
+<ul>
+<li>Permitir <strong>módulos mixtos</strong> (código OSIR L3 llamando a bibliotecas C/C++/Rust compiladas a LLVM IR con <em>inlining</em> y LTO cruzado).</li>
+<li>Servir como <em>baseline</em> para enriquecimiento gradual (análisis de escape, PGO y especialización con guardas sobre funciones calientes importadas).</li></ul></li></ul>
+<h3 id="frontends-profundos-roadmap-posterior-para-capturar-l1l2-antes-del-lowering">Frontends profundos (roadmap posterior, para capturar L1–L2 antes del lowering)<a aria-label="Enlace a esta sección" class="ancla" href="#frontends-profundos-roadmap-posterior-para-capturar-l1l2-antes-del-lowering">#</a></h3>
+<div class="tabla"><table><thead><tr><th>Lenguaje</th><th>Punto de entrada recomendado</th><th style="text-align:center">Nivel alcanzable</th><th>Requisitos de runtime y límites honestos</th></tr></thead><tbody>
+<tr><td><strong>Rust</strong></td><td>Rust MIR (<code>rustc_driver</code> / Stable MIR)</td><td style="text-align:center"><strong>L2</strong></td><td>Sin GC; ownership y <code>&amp;mut</code>/<code>&amp;</code> mapean casi 1:1 a <code>own</code>/<code>mut</code>/<code>shr</code>. Excepciones = <code>panic</code> (<code>unwind</code>/<code>abort</code>). Máxima sinergia con OSIR</td></tr>
+<tr><td><strong>C / C++</strong></td><td>Clang AST / ClangIR (CIR)</td><td style="text-align:center"><strong>L1</strong> (L2 con anotaciones)</td><td>ABI C/C++, excepciones Itanium/SEH, UB histórico de C/C++ encapsulado en <code>foreign.unsafe</code></td></tr>
+<tr><td><strong>Java / Kotlin</strong></td><td>Bytecode JVM + perfiles JIT (o Graal)</td><td style="text-align:center"><strong>L1</strong></td><td><strong>Requiere runtime JVM / GC / safepoints / reflexión / carga dinámica de clases.</strong> OSIR puede compilar rutas calientes AOT con guardas de tipo/clase y <em>deopt</em> al runtime, pero <strong>no</strong> sustituye a la JVM ni elimina el GC mágicamente</td></tr>
+<tr><td><strong>Python / JavaScript</strong></td><td>Bytecode / AST + perfiles de tipos (estilo PyPy/V8)</td><td style="text-align:center"><strong>L1</strong> (especulativo)</td><td><strong>Requiere runtime dinámico</strong> (objetos, <em>hidden classes</em>, GC, <code>eval</code>, GIL/event loop). Solo los núcleos numéricos/tipados pueden bajarse a L2/L3 mediante guardas de forma/tipo (<code>guarded</code>) con <em>fallback</em> al intérprete</td></tr></tbody></table></div>
+<hr/>
+<h2 id="4-coste-de-la-universalidad-análisis-honesto">4. Coste de la universalidad (análisis honesto)<a aria-label="Enlace a esta sección" class="ancla" href="#4-coste-de-la-universalidad-análisis-honesto">#</a></h2>
+<p>Convertir OSIR en punto de encuentro universal tiene costes reales que deben gestionarse explícitamente:</p>
+<ol>
+<li><strong>Complejidad del verificador:</strong> soportar <code>st&lt;world&gt;</code> (L0) junto a regiones disjuntas (L2–L3) exige reglas de escape estrictas para no introducir <em>unsoundness</em> en la frontera.</li>
+<li><strong>Mantenimiento de frontends:</strong> mantener frontends propios para 6 lenguajes es inviable en un proyecto pequeño; por eso la estrategia es <strong>reutilizar LLVM IR (L0) + Rust MIR (L2)</strong> primero, y evaluar ClangIR/JVM solo si el experimento falsable demuestra valor real.</li>
+<li><strong>Tamaño de IR y tiempo de compilación:</strong> las regiones y tokens explícitos aumentan ligeramente el número de aristas respecto a SSA plana; se mitiga con representación compacta en arenas contiguas (lección de V8 Turboshaft) y formato binario basado en tablas indexadas.</li></ol>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="ejemplo.html"><span>Anterior<b>Un ejemplo, paso a paso</b></span></a><span></span></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#1-niveles-graduados-de-información-semántica-l0l3">1. Niveles graduados de información semántica (L0–L3)</a></li><li class="n2"><a href="#2-ruta-de-exportación-osir--llvm-ir-y-ruta-opcional-a-mlir">2. Ruta de exportación: OSIR → LLVM IR (y ruta opcional a MLIR)</a></li><li class="n3"><a href="#21-backend-principal-osir--llvm-ir-ll--bitcode">2.1 Backend principal: OSIR → LLVM IR (.ll / bitcode)</a></li><li class="n3"><a href="#22-relación-con-mlir-interoperabilidad-sin-acoplamiento">2.2 Relación con MLIR (interoperabilidad sin acoplamiento)</a></li><li class="n2"><a href="#3-ruta-de-importación-llvm-ir--osir-estrategia-inicial-y-frontends-profundos">3. Ruta de importación: LLVM IR → OSIR (estrategia inicial) y frontends profundos</a></li><li class="n3"><a href="#fase-inicial-prioritaria-importación-llvm-ir--osir-l0">Fase inicial (prioritaria): Importación LLVM IR → OSIR (L0)</a></li><li class="n3"><a href="#frontends-profundos-roadmap-posterior-para-capturar-l1l2-antes-del-lowering">Frontends profundos (roadmap posterior, para capturar L1–L2 antes del lowering)</a></li><li class="n2"><a href="#4-coste-de-la-universalidad-análisis-honesto">4. Coste de la universalidad (análisis honesto)</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../studio.html">Studio</a> <a href="../por-dentro.html">Por dentro</a> <a href="guia.html">Guía de osirc</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

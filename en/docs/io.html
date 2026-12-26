@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Input and output · OSIR</title>
+<meta content="Files, console, sockets and clock from OSIR." name="description"/>
+<link href="../../docs/entrada-salida.html" hreflang="es" rel="alternate"/>
+<link href="io.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../studio.html">Studio</a><a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="../performance.html">Performance</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/entrada-salida.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="io.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Programs and deployment</p><h1>Input and output</h1><p class="entrada">Files, console, sockets and clock from OSIR.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="guide.html">osirc guide</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="recipes.html">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="observe.html">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li><li><a href="devices.html">CPU, GPU and Neural Engine</a></li><li><a href="instructions.html">Instruction catalogue</a></li></ul><h2>Programs and deployment</h2><ul><li><a aria-current="page" href="io.html">Input and output</a></li><li><a href="packages.html">Packages</a></li><li><a href="docker.html">Production with Docker</a></li></ul><h2>Design</h2><ul><li><a href="architecture.html">Why OSIR is like this</a></li><li><a href="example.html">An example, step by step</a></li><li><a href="integration.html">LLVM, MLIR and other languages</a></li></ul></nav><article><p class="aviso" lang="en">The <a href="../../docs/entrada-salida.html">Spanish original</a> has changed since this translation: 1. Programa ejecutable.</p><p class="titulo-original">Input and output: complete programs in OSIR</p><p><strong>Status: phase 1 implemented, 2026-12-20</strong> (§7.1: <code>build-exe</code>, <code>main</code>, <code>io.open</code>, <code>io.size</code>, <code>io.map</code>, <code>io.write</code>, <code>io.close</code> and <code>lz4d</code> in <code>lib/compress/lz4d.osir</code>). <strong>Since 2026-12-23</strong> also: writing without waiting, checking whether there is data, sockets, clock, views with another type and fixed texts (§3). The rest is still [Proposal]. Before phase 1, OSIR only generated libraries (<code>osirc build-lib</code>): the main program was in C, Python or Java, and the only access to the system was <code>foreign.call</code> with the <code>st&lt;world&gt;</code> token (spec/type-and-effect-rules.md §2.3).</p>
+<p><strong>What phase 1 changed from the proposal</strong> (the sections below already say it this way):</p>
+<ul>
+<li>The descriptor is <code>i32&lt;wrap&gt;</code>, not <code>opaque</code>: <code>opaque</code> is lowered as a pointer and a descriptor is an integer. 0, 1 and 2 are standard input, standard output and standard error.</li>
+<li><code>eff&lt;io&gt;</code> is not needed yet: <code>st&lt;world&gt;</code> gives the order, as in <code>foreign.call</code>.</li>
+<li><code>io.write(fd, buf, w)</code> writes sequentially (<code>write</code> in a loop, also to pipes), without the region's token: it reads <code>buf</code> like an indexed read (<a class="diagnostico" href="errors.html#E207"><code>E207</code></a>). A buffer that the function fills is frozen first with <code>region.freeze</code>, or its token is passed: <code>io.write(fd, buf, s, w)</code> also returns <code>s'</code> and lets the buffer be reused. Positional writing (<code>pwrite</code>) is left for <code>io.write_blocks</code>.</li>
+<li>A <code>theta_while</code> can carry <code>st&lt;world&gt;</code>: I/O in a sequential loop happens in order. lz4d decompresses this way in 4 MiB chunks (docs/07 §5.82).</li>
+<li><code>main</code> receives and returns <code>sa: st&lt;A&gt;</code>, so that <code>argv</code> can be split with <code>region.split</code>.</li>
+<li>The flat copy of the arguments is made by the runtime's C <code>main</code> (once, a few bytes).</li></ul>
+<h2 id="0-requisito-primitivas-de-muy-alto-rendimiento">0. Requirement: very high performance primitives<a aria-label="Link to this section" class="ancla" href="#0-requisito-primitivas-de-muy-alto-rendimiento">#</a></h2>
+<p>I/O is not a convenience add-on. Each primitive has to be <strong>at least as fast as the system tool</strong> that does the same thing, measured up to the physical ceiling, and take advantage of what OSIR knows about memory:</p>
+<ol>
+<li><strong>No copies.</strong> A file is mapped as a frozen region (<code>io.map</code>), which is read by index and in parallel without synchronizing, like a <code>region.freeze</code> region.</li>
+<li><strong>Straight into your own regions.</strong> <code>io.read</code> and <code>io.write</code> read and write in the region that the program provides, with no intermediate buffers and no <code>stdio</code> layer.</li>
+<li><strong>System calls without expensive layers.</strong> On Linux, the <code>syscall</code> instruction emitted inline. On macOS the call interface is not stable, so the libSystem wrappers are used, which are a thin call. Never <code>FILE*</code>, nor locks, nor <code>errno</code> in TLS when it can be avoided.</li>
+<li><strong>In blocks and in parallel.</strong> <code>io.read_blocks</code> and <code>io.write_blocks</code> do many positional reads or writes (<code>pread</code>, <code>pwritev</code>) split across threads in a single node. That way the body of a <code>par_*</code> stays pure (the <a class="diagnostico" href="errors.html#E401"><code>E401</code></a> rule) and I/O is split the same way.</li>
+<li><strong>Overlapped with computation.</strong> Read block k+1 while block k is being processed, with double buffering (<code>region.split</code>). On Linux, io_uring with the regions registered as fixed buffers, in a later phase.</li>
+<li><strong>It does not affect current performance.</strong> Whoever does not use I/O pays nothing:
+<ul>
+<li>a module without <code>io.*</code> generates the same LLVM as today, byte for byte, and the same binary;</li>
+<li>the runtime (<code>runtime/osir_rt.c</code>) gains no checks or state in the paths that already exist: whatever I/O needs goes in separate functions that are only linked if the module uses them;</li>
+<li>the verifier and the planner do not change what they decide for a module without <code>io.*</code>.</li></ul>
+<p>Each phase checks this before going in: the LLVM of all examples and libraries (<code>examples/</code>, <code>lib/</code>, <code>benchmarks/deberta/deberta_layer.osir</code>) identical byte for byte before and after, and the LZ4 and mDeBERTa benchmarks paired, with A/A, within the noise.</p></li></ol>
+<p>Each primitive goes in with its benchmark against the system (§6), in random order, with an A/A test and a table in docs/07.</p>
+<h2 id="1-programa-ejecutable">1. Executable program<a aria-label="Link to this section" class="ancla" href="#1-programa-ejecutable">#</a></h2>
+<p><code>osirc build-exe prog.osir -o prog</code> generates an executable for the target machine (<code>-march=native</code>, like <code>build-lib</code>). The entry point is:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">fn</span> main&lt;A&gt;(argv: <span class="t">slice</span>&lt;A, <span class="r">shr</span>, <span class="t">u8&lt;wrap&gt;</span>&gt;, argi: <span class="t">slice</span>&lt;A, <span class="r">shr</span>, <span class="t">u64&lt;wrap&gt;</span>&gt;,
+           sa: <span class="t">st</span>&lt;A&gt;, w: <span class="t">st</span>&lt;<span class="r">world</span>&gt;) -&gt; (code: <span class="t">u32&lt;wrap&gt;</span>, sa': <span class="t">st</span>&lt;A&gt;, w': <span class="t">st</span>&lt;<span class="r">world</span>&gt;)</code></pre></figure>
+<ul>
+<li>The arguments are passed flat, with no nested lists: <code>argv</code> has all the arguments one after another and <code>argi[k]..argi[k+1]</code> delimits the k-th (<code>argi</code> has argc + 1 positions). The <code>main</code> of the process, the one in <code>runtime/osir_io.c</code> or the one the compiler writes in programs without C, copies them contiguously once at startup.</li>
+<li><code>code</code> is the process exit code (from 0 to 255; more than 255 exits as 255).</li>
+<li>In the object file, OSIR's <code>main</code> is called <code>osir_main</code>; <code>build-exe</code> checks the signature.</li>
+<li>With <code>--target=auto</code>, compatible loops also run on the GPU, as in <code>build-lib</code>. To queue them in a batch and register the buffers, the program declares the runtime functions (<code>osir_rt_lote_inicio</code>, <code>osir_rt_lote_fin</code> or, without waiting, <code>osir_rt_lote_suelta</code>, and <code>osir_rt_residente</code>) with <code>foreign "C"</code> and lends them the memory with <code>lend</code> (rule FOREIGN-LEND). By default, <code>cpu</code>.</li>
+<li>A trap ends the process with a nonzero code and a message on standard error.</li></ul>
+<h2 id="2-tipos">2. Types<a aria-label="Link to this section" class="ancla" href="#2-tipos">#</a></h2>
+<ul>
+<li><strong>The descriptor</strong> is <code>i32&lt;wrap&gt;</code>. Standard input, standard output and standard error are 0, 1 and 2.</li>
+<li><strong>Errors as values.</strong> Every primitive that can fail returns <code>err: u32&lt;wrap&gt;</code>, with 0 if it succeeded and the system code if not. The verifier requires it to be used: an <code>err</code> that reaches no comparison and does not leave the function is <a class="diagnostico" href="errors.html#E601"><code>E601</code></a>. No sum type is needed yet; if <code>variant</code> or a result type arrive later, the signature changes, not the semantics.</li>
+<li>Paths are byte slices, without a terminator. The backend copies them to the stack with the final zero; a path longer than 4,096 bytes gives <code>err</code> (ENAMETOOLONG), not a trap.</li></ul>
+<h2 id="3-primitivas">3. Primitives<a aria-label="Link to this section" class="ancla" href="#3-primitivas">#</a></h2>
+<p>All of them consume and return <code>st&lt;world&gt;</code>, like <code>foreign.call</code> (FOREIGN-EFFECT rule), and are not valid in pure bodies (<a class="diagnostico" href="errors.html#E401"><code>E401</code></a>). The phase 1 signatures:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code>(<span class="v">%fd</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.open</span>(path, flags, w)                     <span class="c">; flags: 0 read, 1 write/create/truncate, 2 read/write/create/truncate, 3 direct (F_NOCACHE/O_DIRECT), 4 exclusive (O_EXCL), 5 exclusive + direct, 6 read without the cache</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.size</span>(fd, w)
+(<span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.preallocate</span>(fd, <span class="r">len</span>, w)                         <span class="c">; F_PREALLOCATE on macOS, fallocate on Linux</span>
+(<span class="v">%x</span>, <span class="v">%sx</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.map</span>&lt;F&gt;(fd, off, <span class="r">len</span>, w)                <span class="c">; x: slice&lt;F, shr, u8&lt;wrap&gt;&gt;, sx: st&lt;F&gt;</span>
+(<span class="v">%x</span>, <span class="v">%sx</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.map_out</span>&lt;F&gt;(fd, off, <span class="r">len</span>, w)            <span class="c">; x: slice&lt;F, mut, u8&lt;wrap&gt;&gt;, sx: st&lt;F&gt; (ftruncate + MAP_SHARED)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.read</span>(fd, buf, off, s, w)               <span class="c">; pread into mutable buf (if the descriptor does not support it, sequential read: works for pipes and terminals)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.read_at</span>(fd, buf, at, <span class="r">len</span>, off, s, w)   <span class="c">; pread of len bytes into buf[at..at + len) (§3.4)</span>
+(... , <span class="v">%w1</span>) = <span class="f">io.stream</span>&lt;alimenta, trabaja, [ordena,] recoge&gt;(puestos, bytes, ..., w) <span class="c">; blocks in parallel and in order (§3.4)</span>
+(... , <span class="v">%w1</span>) = <span class="f">io.stream</span>&lt;alimenta, trae, trabaja, ordena, recoge&gt;(puestos, entrada, salida, ..., w) <span class="c">; with two buffers per slot</span>
+(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.read_start</span>&lt;P&gt;(fd, buf, off, <span class="r">len</span>, s, w)        <span class="c">; pread in the background (reader thread)</span>
+(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.read_ahead</span>&lt;P&gt;(fd, buf, off, <span class="r">len</span>, s, w)        <span class="c">; read ahead of up to len bytes</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w2</span>) = <span class="f">io.read_wait</span>&lt;P -&gt; R&gt;(h, buf, p, w1)       <span class="c">; returns st&lt;R&gt;</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.write</span>(fd, buf, w)                           <span class="c">; writes all of buf; n = bytes written</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.write</span>(fd, buf, s, w)                   <span class="c">; same, with the token of buf's region</span>
+(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.write_start</span>&lt;P&gt;(fd, buf, <span class="r">len</span>, s, w)            <span class="c">; in-order write in the background</span>
+(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.pwrite_start</span>&lt;P&gt;(fd, buf, off, <span class="r">len</span>, s, w)      <span class="c">; parallel positional pwrite (thread pool)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w2</span>) = <span class="f">io.write_wait</span>&lt;P -&gt; R&gt;(h, buf, p, w1)      <span class="c">; waits for write_start or pwrite_start and returns st&lt;R&gt;</span>
+(<span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.close</span>(fd, w)
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.post</span>(fd, buf, at, <span class="r">len</span>, s, w)           <span class="c">; queue and continue: n = len if it got in, 0 if not (§3.2)</span>
+(<span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.flush</span>(fd, w)                                    <span class="c">; waits for what was queued to fd and gives its error (§3.2)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.read_some</span>(fd, buf, at, <span class="r">len</span>, s, w)      <span class="c">; whatever is there now; 0 = end (§3.3)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.write_some</span>(fd, buf, at, <span class="r">len</span>, s, w)     <span class="c">; whatever fits now; may be 0 (§3.3)</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.poll</span>(tabla, n, plazo_ns, s, w)         <span class="c">; how many descriptors have something (§3.3)</span>
+(<span class="v">%fd</span>, <span class="v">%puerto</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.listen</span>(dir, puerto, w)            <span class="c">; listens on TCP over IPv4 (§3.3)</span>
+(<span class="v">%c</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.accept</span>(fd, w)                               <span class="c">; -1 without error if there is nobody (§3.3)</span>
+(<span class="v">%ns</span>, <span class="v">%w1</span>) = <span class="f">io.clock</span>(w)                                         <span class="c">; nanoseconds, always forward (§3.3)</span>
+(<span class="v">%fd</span>, <span class="v">%err</span>, <span class="v">%w1</span>) = <span class="f">io.connect</span>(dir, puerto, plazo_ns, w)          <span class="c">; connects to another machine over TCP (§3.5)</span>
+(<span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w1</span>) = <span class="f">io.allgather</span>(nodos, yo, buf, cortes, plazo_ns, s, w) <span class="c">; each machine contributes its piece and all end up with everything (§3.5)</span>
+(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.allgather_start</span>&lt;P&gt;(nodos, yo, buf, cortes, plazo_ns, s, w) <span class="c">; same, in the background (§3.6)</span>
+(<span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w2</span>) = <span class="f">io.allgather_wait</span>&lt;P -&gt; R&gt;(h, buf, p, w1)      <span class="c">; waits for it and returns st&lt;R&gt; (§3.6)</span></code></pre></figure>
+<p>If <code>io.map</code> fails, <code>x</code> is left empty. The <code>sx</code> token is consumed like that of a <code>region.alloc</code> (<code>region.escape(F -&gt; world, sx, w)</code>).</p>
+<div class="tabla"><table><thead><tr><th>Primitive</th><th>What it does</th><th>Lowering</th><th>Performance notes</th></tr></thead><tbody>
+<tr><td><code>io.open(path, flags)</code></td><td>Opens a file</td><td><code>open</code></td><td><code>flags</code>: 0 read; 1 write, create and truncate; 6 read without the system cache, for data that does not fit in memory: with the cache it would be there twice. The system is told that it will be read sequentially at the first read that benefits from it, not at open</td></tr>
+<tr><td><code>io.size(fd)</code></td><td>Size in bytes</td><td><code>lseek(fd, 0, SEEK_END)</code></td><td>To allocate without growing</td></tr>
+<tr><td><code>io.map&lt;R&gt;(fd, off, len)</code></td><td>Read-only region <code>R</code> with the contents</td><td>shared, read-only <code>mmap</code> (<code>MAP_POPULATE</code> on Linux, <code>MADV_WILLNEED</code> on macOS)</td><td>No copy, not even when handing it to the GPU; §4</td></tr>
+<tr><td><code>io.read&lt;R&gt;(fd, buf, off)</code></td><td>Reads into <code>buf</code> from <code>off</code></td><td><code>pread</code></td><td>Straight into <code>R</code>; chunks of up to 2 GiB</td></tr>
+<tr><td><code>io.read_blocks&lt;R&gt;(fd, buf, offs, lens)</code></td><td>Many positional reads</td><td><code>pread</code> in pool threads</td><td>One node; splits like <code>par_for</code></td></tr>
+<tr><td><code>io.write(fd, buf)</code></td><td>Writes all of <code>buf</code> wherever the file is</td><td><code>write</code> in a loop</td><td>No intermediate buffer; works for pipes</td></tr>
+<tr><td><code>io.write_blocks&lt;R&gt;(fd, buf, starts, lens, off)</code></td><td>Writes non-contiguous chunks one after another</td><td><code>pwritev</code> in batches of <code>IOV_MAX</code></td><td>Avoids concatenating before writing</td></tr>
+<tr><td><code>io.map_out&lt;R&gt;(fd, len)</code></td><td>Mutable region <code>R</code> that is the output file</td><td><code>ftruncate</code> + shared <code>mmap</code></td><td>§4; only if it measures better than <code>pwrite</code></td></tr>
+<tr><td><code>io.close(fd)</code></td><td>Closes</td><td><code>close</code></td><td></td></tr></tbody></table></div>
+<p><code>io.write_blocks</code> is what a compressor needs: compressed blocks have different sizes and today they have to be gathered into a buffer before writing (<code>lz4_parallel.h</code> does this). With <code>pwritev</code> they go to the file from where they are.</p>
+<h3 id="31-escritura-en-segundo-plano-iowrite_start-e-iowrite_wait">3.1 Background writing: <code>io.write_start</code> and <code>io.write_wait</code><a aria-label="Link to this section" class="ancla" href="#31-escritura-en-segundo-plano-iowrite_start-e-iowrite_wait">#</a></h3>
+<p>To overlap writing with computation (double buffering) without copying the buffer. <code>lz4 -d</code> does this with an I/O thread: while the system copies one chunk to the file, the next one is decompressed.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code>(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.write_start</span>&lt;P&gt;(fd, buf, <span class="r">len</span>, s, w)       <span class="c">; s: st&lt;R&gt; is consumed</span>
+(<span class="v">%n</span>, <span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w2</span>) = <span class="f">io.write_wait</span>&lt;P -&gt; R&gt;(h, buf, p, <span class="v">%w1</span>) <span class="c">; returns st&lt;R&gt;</span></code></pre></figure>
+<ul>
+<li><strong><code>io.write_start&lt;P&gt;</code></strong> queues the writing of <code>buf[0..len)</code> (<code>buf: slice&lt;R, _, u8&lt;wrap&gt;&gt;</code>, <code>len ≤ len(buf)</code>, otherwise it traps) and returns right away.
+<ul>
+<li>It consumes <code>s: st&lt;R&gt;</code>: while the write is in progress, nobody can write <code>R</code> (nor read it with a token), because there is no token.</li>
+<li>It gives a number <code>h: u64&lt;wrap&gt;</code> and a token <code>p: st&lt;P&gt;</code>. <code>P</code> is a “pending” region of <code>R</code>.</li>
+<li><code>P</code> is a new name (<a class="diagnostico" href="errors.html#E206"><code>E206</code></a>) or one that was already pending for the same <code>R</code> and whose token has already been consumed. That way <code>st&lt;P&gt;</code> can be an accumulator of a <code>theta_while</code>: each iteration waits for the write of the previous iteration and queues the next one.</li></ul></li>
+<li><strong><code>io.write_wait&lt;P -&gt; R&gt;</code></strong> waits for it to finish and returns <code>st&lt;R&gt;</code>, with the bytes written and the error like <code>io.write</code>.
+<ul>
+<li><code>P</code> has to be pending for <code>R</code> (<a class="diagnostico" href="errors.html#E603"><code>E603</code></a>, like <a class="diagnostico" href="errors.html#E208"><code>E208</code></a> in <code>region.join</code>).</li>
+<li>At run time, <code>h</code> has to be that of that write, on that <code>buf</code>, and not already waited for; otherwise it traps. That is why the verifier does not need to track the value of <code>h</code>.</li></ul></li>
+<li><strong>Why it is safe.</strong> Only one token of <code>R</code> exists at any moment. While the write is in progress, that token is <code>st&lt;P&gt;</code>, which cannot be used to touch <code>R</code>. The buffer is not freed: an <code>st&lt;P&gt;</code> still live when leaving the region is an unconsumed token (<a class="diagnostico" href="errors.html#E202"><code>E202</code></a>), so you have to wait first.</li>
+<li><strong>Order in the file.</strong> Background writes are done in the order in which they are queued, by a runtime thread. A later <code>io.write</code> or <code>io.close</code> first waits for all pending ones. The file ends up the same as with serial writes, and the interpreter does them serially when they are queued.</li>
+<li><strong>Grouping.</strong> In regular files, the writer can send with <code>writev</code> up to 16 consecutive requests for the same descriptor of up to 32 KiB each, without waiting for more to arrive. Each wait keeps its result. If the write is cut short inside a buffer, the writer tries to complete the rest of it before moving on to the next. Individual writes are kept for pipes and devices, and so is the positional path of <code>io.pwrite_start</code>.</li>
+<li><strong>Cost.</strong> A thread that is created with the first <code>io.write_start</code> and a queue of 64 entries: no copies or allocations per write. Whoever does not use <code>io.write_start</code> has no thread; <code>io.write</code> and <code>io.close</code> only read a counter that is 0.</li>
+<li><strong>Only when it is slow.</strong> The runtime measures each write. If the last one took less than 50 µs (less than waking the thread) and there is nothing queued, <code>io.write_start</code> writes on the spot and <code>io.write_wait</code> only collects the result. With <code>/dev/null</code> the thread is not even created (docs/07 §5.84).</li>
+<li><strong>Implemented</strong> (docs/07 §5.83): lz4d with two 4 MiB buffers, to a file with one decompression thread, from 0.8× to 1.3× <code>lz4 -d</code>.</li></ul>
+<h3 id="32-escribir-sin-esperar-nunca-iopost-e-ioflush">3.2 Writing without ever waiting: <code>io.post</code> and <code>io.flush</code><a aria-label="Link to this section" class="ancla" href="#32-escribir-sin-esperar-nunca-iopost-e-ioflush">#</a></h3>
+<p><code>io.write_start</code> overlaps the write <strong>if it pays off</strong>: it may write on the spot when the previous one was fast, and if the queue is full it waits. For a console that someone has stopped reading, that is not enough. <code>io.post</code> never waits.</p>
+<ul>
+<li><strong><code>io.post(fd, buf, at, len, s, w)</code></strong> copies <code>buf[at..at + len)</code> into a 1 MiB ring of the runtime and returns. Since it copies, it returns the region's token right away and the buffer can be reused.
+<ul>
+<li><code>n</code> is <code>len</code> if the message got in and 0 if it does not fit. <strong>It gets in whole or not at all:</strong> a stopped console loses messages, never pieces of a message. Whether to lose, retry or warn is decided by the program.</li>
+<li>A message larger than 1 MiB never fits and gives <code>err</code> (EMSGSIZE).</li>
+<li><code>err</code> is that of an <strong>earlier</strong> write, because the write of this message has not been done yet. When it gives an error, this message does not get in.</li></ul></li>
+<li><strong><code>io.flush(fd, w)</code></strong> waits for what was queued to that destination to go out and gives the error there has been. Each descriptor keeps its own, the last one, until an <code>io.flush</code> or an <code>io.post</code> to that descriptor collects it, or it is closed.</li>
+<li><strong>Order.</strong> Messages go out in the order in which they are queued. A later <code>io.write</code> or <code>io.close</code> waits for those pending for the same destination, even if it is named by another descriptor (<code>1</code> and <code>2</code> on the same terminal). Those pending for another destination do not stop it.</li>
+<li><strong>On leaving</strong> <code>main</code>, pending data is waited for, so a program that finishes successfully loses nothing that <code>io.post</code> accepted. A trap does lose it. If nobody reads the console, the program does not finish until it is read or closed, as with <code>printf</code>.</li>
+<li><strong>A single thread.</strong> <code>io.post</code> and <code>io.write_start</code> share the writer thread. With the console stopped, a later <code>io.write_start</code> to another file waits behind it. If both are needed at once, the file goes with <code>io.pwrite_start</code>, which uses other threads.</li>
+<li><strong>The interpreter</strong> writes on the spot, and <code>n</code> is always <code>len</code>.</li>
+<li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/consola/avance.osir"><code>examples/consola/avance.osir</code></a> reports on a long computation this way.</li></ul>
+<h3 id="33-atender-a-muchos-iopoll-sockets-y-reloj">3.3 Serving many: <code>io.poll</code>, sockets and clock<a aria-label="Link to this section" class="ancla" href="#33-atender-a-muchos-iopoll-sockets-y-reloj">#</a></h3>
+<p>With this a single thread serves many clients. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/red/eco.osir"><code>examples/red/eco.osir</code></a> is a complete server.</p>
+<ul>
+<li><strong><code>io.poll(tabla, n, plazo_ns, s, w)</code></strong> waits for any of the first <code>n</code> descriptors of <code>tabla</code> to have something, and says how many. <code>plazo_ns</code> 0 only checks and 2^64 − 1 has no limit. Each element, <code>u64&lt;wrap&gt;</code>, holds:
+<div class="tabla"><table><thead><tr><th>Bits</th><th>Contents</th></tr></thead><tbody>
+<tr><td>0–31</td><td>The descriptor. A negative one is skipped.</td></tr>
+<tr><td>32–47</td><td>What is asked: 1, whether there is data; 4, whether it can be written.</td></tr>
+<tr><td>48–63</td><td>The answer, written by <code>io.poll</code>: 1 and 4 as above, 8 error, 16 hung up, 32 descriptor closed.</td></tr></tbody></table></div>
+<p>It is C's <code>struct pollfd</code> on a little-endian machine, so nothing is copied.</p></li>
+<li><strong><code>io.read_some</code></strong> returns whatever there is, without filling the buffer; 0 is the end. If there is nothing it waits, so you ask first with <code>io.poll</code>. <strong><code>io.write_some</code></strong> writes what fits and never waits: it can return 0 without error.</li>
+<li><strong><code>io.listen(dir, puerto, w)</code></strong> listens on the IPv4 address <code>dir</code> (2130706433 is 127.0.0.1 and 0 is all of them). With port 0 the system picks one, and it always returns the one that was set.</li>
+<li><strong><code>io.accept(fd, w)</code></strong> does not wait: with nobody in the queue it gives −1 and <code>err</code> 0. Sockets come out non-blocking and with <code>TCP_NODELAY</code>.</li>
+<li><strong>A client that leaves does not close the program.</strong> Reading or writing its socket gives <code>err</code> or 0 bytes, and that descriptor is closed. <code>io.listen</code> makes the process not receive SIGPIPE.</li>
+<li><strong><code>io.clock</code></strong> is monotonic and has nothing to do with the time of day. Only differences are useful, and the interpreter does not reproduce the binary's value.</li>
+<li><code>io.read</code> and <code>io.write</code> also work with these sockets: they wait to complete what was requested.</li></ul>
+<h3 id="34-bloques-en-paralelo-y-en-orden-iostream-e-ioread_at">3.4 Blocks in parallel and in order: <code>io.stream</code> and <code>io.read_at</code><a aria-label="Link to this section" class="ancla" href="#34-bloques-en-paralelo-y-en-orden-iostream-e-ioread_at">#</a></h3>
+<p>Reading, computing and writing at the same time, with the block size and the number of blocks in flight that the program chooses. With two slots it is a double buffer.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code>(<span class="v">%f1</span>, <span class="v">%r1</span>, <span class="v">%w1</span>) = <span class="f">io.stream</span>&lt;alimenta, trabaja, recoge&gt;(puestos, bytes,
+                    args_alimenta..., args_trabaja..., args_recoge..., w)
+(<span class="v">%f1</span>, <span class="v">%o1</span>, <span class="v">%r1</span>, <span class="v">%w1</span>) = <span class="f">io.stream</span>&lt;alimenta, trabaja, ordena, recoge&gt;(puestos, bytes,
+                    args_alimenta..., args_trabaja..., args_ordena..., args_recoge..., w)
+(<span class="v">%f1</span>, <span class="v">%o1</span>, <span class="v">%r1</span>, <span class="v">%w1</span>) = <span class="f">io.stream</span>&lt;alimenta, trae, trabaja, ordena, recoge&gt;(puestos, entrada, salida,
+                    args_alimenta..., args_trae..., args_trabaja..., args_ordena..., args_recoge..., w)</code></pre></figure>
+<p>There is a ring of <code>puestos</code> buffers of <code>bytes</code> bytes. Each block goes through three functions, or four, all on the same slot:</p>
+<div class="tabla"><table><thead><tr><th>Function</th><th>Signature</th><th>When</th></tr></thead><tbody>
+<tr><td><code>alimenta</code></td><td><code>&lt;S, ..&gt;(slot, args y tokens, ss: st&lt;S&gt;, w) -&gt; (go: bool, tokens..., ss', w')</code></td><td>Serially and in order. <code>false</code>: there are no more blocks</td></tr>
+<tr><td><code>trabaja</code></td><td><code>&lt;S&gt;(slot, solo escalares, ss: st&lt;S&gt;, w) -&gt; (ss', w')</code></td><td>In parallel with the other slots</td></tr>
+<tr><td><code>ordena</code> (optional)</td><td><code>&lt;S, ..&gt;(slot, args y tokens, ss: st&lt;S&gt;, w) -&gt; (tokens..., ss', w')</code></td><td>Serially and in order, after <code>trabaja</code> and while the previous blocks are being collected</td></tr>
+<tr><td><code>recoge</code></td><td><code>&lt;S, ..&gt;(slot, args y tokens, ss: st&lt;S&gt;, w) -&gt; (go: bool, tokens..., ss', w')</code></td><td>Serially and in the order of <code>alimenta</code>. <code>false</code>: stop</td></tr></tbody></table></div>
+<ul>
+<li><code>slot: slice&lt;S, mut, u8&lt;wrap&gt;&gt;</code> has <code>bytes</code> bytes. The slots start at zero and keep their contents when they are reused. What one function wants to tell the next one, it leaves written in the slot.</li>
+<li><code>puestos</code> goes from 1 to 64 (otherwise it traps). The arguments are evaluated once. The tokens of <code>alimenta</code>, those of <code>ordena</code>, those of <code>recoge</code> and <code>w'</code> are returned. With two buffers, <code>entrada</code> and <code>salida</code> are the sizes of each one and everything else is the same.</li>
+<li>If <code>recoge</code> gives <code>false</code>, the ring finishes filling, the blocks in flight are waited for and they are discarded. So how many blocks <code>alimenta</code> and <code>ordena</code> see depends on <code>puestos</code>, not on the threads.</li>
+<li><strong><code>ordena</code></strong> is for what needs the previous block and does no I/O: a checksum, a dictionary that is carried along. In <code>recoge</code> it would make the write wait. What it finds out for <code>recoge</code> it leaves in the slot.</li>
+<li><strong>With five functions each slot is two buffers</strong>, one of <code>entrada</code> bytes and another of <code>salida</code>, and <code>ordena</code> runs at the same time as <code>trabaja</code>, because both only read the input:
+<div class="tabla"><table><thead><tr><th>Function</th><th>Signature</th><th>When</th></tr></thead><tbody>
+<tr><td><code>alimenta</code></td><td><code>&lt;I, ..&gt;(in, args y tokens, si: st&lt;I&gt;, w) -&gt; (go: bool, tokens..., si', w')</code></td><td>Serially and in order</td></tr>
+<tr><td><code>trae</code></td><td><code>&lt;I&gt;(in, solo escalares, si: st&lt;I&gt;, w) -&gt; (si', w')</code></td><td>In parallel. It finishes filling the input: for example, it reads it with <code>io.read_at</code></td></tr>
+<tr><td><code>trabaja</code></td><td><code>&lt;I, O&gt;(in, out, solo escalares, so: st&lt;O&gt;, w) -&gt; (so', w')</code></td><td>In parallel, after <code>trae</code> on the same thread</td></tr>
+<tr><td><code>ordena</code></td><td><code>&lt;I, ..&gt;(in, args y tokens, w) -&gt; (tokens..., w')</code></td><td>Serially and in order, as soon as <code>trae</code> finishes</td></tr>
+<tr><td><code>recoge</code></td><td><code>&lt;O, ..&gt;(out, args y tokens, so: st&lt;O&gt;, w) -&gt; (go: bool, tokens..., so', w')</code></td><td>Serially and in order, when <code>trabaja</code> and <code>ordena</code> have finished</td></tr></tbody></table></div>
+<p><code>in: slice&lt;I, mut, u8&lt;wrap&gt;&gt;</code> in the first two and <code>slice&lt;I, shr, u8&lt;wrap&gt;&gt;</code> in the other two; <code>out: slice&lt;O, mut, u8&lt;wrap&gt;&gt;</code>. It is the form for a checksum of what comes in: with four functions it waits for the block to be done and holds its slot. When compressing LZ4 on the M4 it gives 1.08–1.18× with a quarter less memory. If <code>ordena</code> needs what <code>trabaja</code> does, there are four.</p></li>
+<li><strong>Why it is safe.</strong> <code>trabaja</code> only receives scalars and its slot, so two jobs do not share memory. Of I/O it only has <code>io.read_at</code>, which does not move the file position, and <code>io.clock</code>, which touches nothing (it serves to choose between two ways of doing the same thing according to how long they take on that core); any other, <code>foreign.call</code> and atomics are <a class="diagnostico" href="errors.html#E401"><code>E401</code></a>, also in the functions it calls. <code>trae</code> and <code>ordena</code> have the same effect limit. With two buffers, whoever runs at the same time as another receives the input without a token and <code>shr</code>, so it cannot write it. Since <code>alimenta</code>, <code>ordena</code> and <code>recoge</code> run at the same time on different slots, what one writes has to be disjoint from what the others touch (<a class="diagnostico" href="errors.html#E203"><code>E203</code></a>). A <code>mut</code> buffer of <code>world</code> counts as written, because the <code>world</code> token is supplied by the operation.</li>
+<li><strong>The result does not depend</strong> on the number of slots or threads, unless the program uses those numbers. The interpreter does the job when filling the slot. With <code>--threads=1</code> no thread is created.</li>
+<li><strong><code>io.read_at</code></strong> reads <code>len</code> bytes from <code>off</code> into <code>buf[at..at + len)</code>. It is strict: on a pipe it gives an error. An <code>n</code> smaller than <code>len</code> without error is the end of the file.</li>
+<li><strong>Reading and writing at the same time.</strong> If <code>alimenta</code> only uses <code>io.read</code> and <code>io.read_at</code>, and <code>recoge</code> only <code>io.write</code>, each one goes in its own thread. With any other effect they take turns on the calling thread. The verifier does not follow files: <code>alimenta</code>, <code>trae</code> and <code>trabaja</code> must not read the one that <code>recoge</code> writes, because what they see depends on <code>puestos</code> and on the threads.</li>
+<li><strong>Lowering.</strong> With a single block no thread is created. From the second one in flight there are workers, one per slot at most, which last as long as the ring and take the blocks in order. <code>alimenta</code>, if it can, and <code>ordena</code> also go separately. Each slot has its own allocation: macOS hands out the new pages of one allocation one at a time, and at the start all the threads ask for them. Whoever needs a block that nobody has taken does it itself, so if a thread cannot be created the result is the same.</li>
+<li><strong>How much the ring takes up matters</strong> when writing dominates: <code>recoge</code> reads from the processor's cache if all the slots fit. On the M4, decompressing LZ4 to memory with 8 slots of 4 MiB gives 0.75× against a version with two 4 MiB buffers; with 8 of 1 MiB, 0.91×, and also reusing the threads, 1.03×.</li>
+<li><strong>When writing large files without cache</strong> (<code>io.open</code> with 3 or 5), the data must start at a multiple of 4 KiB of the slot, which starts on a page. Otherwise macOS copies it first: 30% more CPU in <code>write</code> on the M4.</li></ul>
+<p><strong>Programs without C.</strong> On macOS and Linux (x86-64 and ARM64), if the program only uses <code>io.open</code>, <code>io.size</code>, <code>io.read</code>, <code>io.read_at</code>, <code>io.write</code>, <code>io.close</code> and <code>io.stream</code>, <code>build-exe</code> does not link <code>runtime/osir_io.c</code> or <code>osir_rt.c</code>: only the system library is left. On Linux it measures the same as with the C (docs/07 §5.175); on ARM64 with Linux it is untested. The other primitives still carry the C runtime.</p>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/bloques.osir"><code>examples/bloques.osir</code></a> is a complete and short program. <a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/lz4_cli.osir">LZ4</a> uses <code>io.stream</code> when compressing and when decompressing. When compressing it uses two buffers per slot: with a file, <code>alimenta</code> only hands out positions and each <code>trae</code> reads its part with <code>io.read_at</code>; through a pipe <code>alimenta</code> reads. The content checksum goes in <code>ordena</code>, at the same time as compression. When decompressing it goes behind, also in <code>ordena</code>, and with linked blocks decompression goes with it. Writing goes in <code>recoge</code>. <code>-T#</code> chooses the blocks in flight: 12 when compressing and 8 when decompressing if nothing is said. Without the C runtime, <code>OSIR_ENV_CPU_THREADS</code> has no effect in these programs.</p>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/main/lib/compress/zstd_cli.osir">Zstandard</a> compresses and decompresses with the same scheme. Its frames hold 2 MiB of data and are independent. When compressing, each slot holds two (four with <code>-T1</code>), which a single thread compresses at the same time; when decompressing, one. The result does not change with <code>-T#</code>. A file from another compressor is usually a single frame with no size limit. That one is divided by stages: <code>alimenta</code> notes which tables each slot needs, <code>trabaja</code> decodes its blocks, <code>ordena</code> makes the copies in a separate window and <code>recoge</code> computes the checksum and writes.</p>
+<h3 id="35-repartir-un-cálculo-entre-equipos-ioconnect-e-ioallgather">3.5 Splitting a computation across machines: <code>io.connect</code> and <code>io.allgather</code><a aria-label="Link to this section" class="ancla" href="#35-repartir-un-cálculo-entre-equipos-ioconnect-e-ioallgather">#</a></h3>
+<p>Several machines run the same program and each one computes a part. <code>io.allgather</code> joins the parts: when it returns, all of them have the whole buffer. <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/lib/red/nodos.osir"><code>lib/red/nodos.osir</code></a> connects everyone with everyone, and <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/red/reparte.osir"><code>examples/red/reparte.osir</code></a> is a complete program, which gives the same bits with one, two or three machines.</p>
+<ul>
+<li><strong><code>io.connect(dir, puerto, plazo_ns, w)</code></strong> connects to an IPv4 address. It does not retry: if nobody is listening it gives its error right away, and <code>fd</code> is −1. The socket comes out non-blocking and with <code>TCP_NODELAY</code>, like those of <code>io.accept</code>, and the process stops receiving SIGPIPE. A port outside 1 to 65535 gives EINVAL.</li>
+<li><strong><code>io.allgather(nodos, yo, buf, cortes, plazo_ns, s, w)</code></strong>, with <code>n = len(nodos)</code>:
+<ul>
+<li><code>nodos: slice&lt;_, shr, i32&lt;wrap&gt;&gt;</code> has a connected socket for each machine, in the same order in all of them. The one at position <code>yo</code> is not looked at.</li>
+<li><code>cortes: slice&lt;_, _, u64&lt;wrap&gt;&gt;</code> has at least <code>n + 1</code> positions of <code>buf</code>, in elements and never decreasing. Machine <code>k</code> contributes <code>buf[cortes[k]..cortes[k+1])</code>, which can be empty. Whatever is outside the cuts is not touched.</li>
+<li><code>buf</code> holds integers or floats, and the bits arrive unchanged. No arithmetic is done with them: that is why the result does not depend on how many machines there are, unlike a distributed sum.</li>
+<li>It consumes <code>s : st&lt;R&gt;</code> and returns it at the end, so nobody can touch the buffer while it travels. It counts as a <code>store&lt;R&gt;</code> (<a class="diagnostico" href="errors.html#E207"><code>E207</code></a>).</li>
+<li>With <code>yo</code> out of range or invalid cuts, it traps. More than 64 machines is EINVAL.</li></ul></li>
+<li><strong><code>err</code> 0 means "I have everything"</strong>, not that the others do. If another one has failed, you find out at the next gather. With any other value, the content of <code>buf</code> outside your own piece is unspecified.</li>
+<li><strong>A failure leaves nobody waiting.</strong> If the deadline runs out (ETIMEDOUT), if one leaves (ECONNRESET) or if the machines do not ask for the same thing (EPROTO), all the connections are cut and the others get an error. If only one of them believes a piece is empty, the other finds out at the next gather or when the deadline runs out. The descriptors are then closed with <code>io.close</code>, and to continue you have to connect again.</li>
+<li><strong>The buffer can be a file.</strong> With <code>io.map_out</code> what is received goes to its place on the SSD without passing through other memory of the program, and with <code>io.map</code> it is sent from there.</li>
+<li><strong>What goes over the network</strong>, for each piece, is a 24-byte header (mark, number of machines, position and bytes) and the data in little-endian. <strong>An empty piece is neither sent nor waited for</strong>: with everything in one machine's piece, the gather is a send, and that machine finishes on handing it over, without waiting for a round trip. There is no encryption and no password: it is for a network of your own, listening only on its address.</li>
+<li><strong>Whoever does not use them pays nothing:</strong> their part of the runtime is only compiled into programs that call one of the two. The rest give the same binary, byte for byte.</li>
+<li>It is not valid inside a <code>par_*</code> (<a class="diagnostico" href="errors.html#E401"><code>E401</code></a>), and <code>osirc run</code> compiles the program that uses it, as with <code>io.read_at</code>.</li></ul>
+<h3 id="36-traer-datos-mientras-se-calcula">3.6 Bringing data in while computing<a aria-label="Link to this section" class="ancla" href="#36-traer-datos-mientras-se-calcula">#</a></h3>
+<p>With <code>io.allgather</code> the program stops until everything has arrived. If there is something else to compute, the trip can happen in the background:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code>(<span class="v">%h</span>, <span class="v">%p</span>, <span class="v">%w1</span>) = <span class="f">io.allgather_start</span>&lt;P&gt;(nodos, yo, buf, cortes, plazo_ns, s, w)
+<span class="c">; ... computation that does not touch buf ...</span>
+(<span class="v">%err</span>, <span class="v">%s1</span>, <span class="v">%w2</span>) = <span class="f">io.allgather_wait</span>&lt;P -&gt; R&gt;(<span class="v">%h</span>, buf, <span class="v">%p</span>, <span class="v">%w1</span>)</code></pre></figure>
+<ul>
+<li><strong>The rules are those of <code>io.write_start</code> (§3.1).</strong> <code>io.allgather_start</code> consumes <code>st&lt;R&gt;</code> and gives a number and a token of a pending region <code>P</code> (<a class="diagnostico" href="errors.html#E206"><code>E206</code></a>); <code>io.allgather_wait</code> returns <code>st&lt;R&gt;</code> (<a class="diagnostico" href="errors.html#E603"><code>E603</code></a> if <code>P</code> does not belong to <code>R</code>) and traps if the number is not the one for that buffer or has already been waited for. Between the two there is no token of <code>R</code>, so nobody reads or writes the buffer while it travels.</li>
+<li><strong>The meaning is that of <code>io.allgather</code></strong>, with the same messages: one machine can use one form and another the other. Gathers are done in the order in which they are queued, and with more than 256 not waited for it traps.</li>
+<li><strong>From disk it was already possible:</strong> <code>io.read_start</code> and <code>io.read_wait</code> do the same with a file.</li>
+<li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/red/solapa.osir"><code>examples/red/solapa.osir</code></a> alternates two split computations, and <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/disco/capas.osir"><code>examples/disco/capas.osir</code></a> computes a network whose weights are not in memory: there are only two slots, and while one is in use the next layer goes into the other.</li></ul>
+<p><strong>Inside a GPU batch.</strong> Between <code>osir_rt_lote_inicio</code> and <code>osir_rt_lote_fin</code> loops are queued to the GPU without waiting for them. There the buffer has not been computed yet when the program reaches the gather. The runtime puts it in order:</p>
+<ul>
+<li><strong>A gather</strong> leaves when the GPU finishes this machine's piece, and the GPU waits for the rest to arrive. The program does not stop at either of the two. On a Mac the data comes and goes in the buffer itself, without copies.</li>
+<li><strong>A read</strong> does not write into its buffer until the GPU finishes what had been queued to it before, which may be reading it.</li>
+<li><strong>The rest of I/O does not look at the batch</strong>, as until now: to write to a file what the GPU has computed, the batch has to be closed first.</li>
+<li><strong><code>err</code> is 0 in the gathers of a batch</strong>, because on return it is not known yet. If any of them fails, <code>osir_rt_lote_fin</code> gives −1 and the results of the batch are not valid, as when a kernel fails. In reads, the bytes and the error are the real ones.</li>
+<li><strong>All machines accept the batch or none does.</strong> On closing it they tell each other whether it went well, and if one fails it gives −1 on all of them: that way they repeat at the same time. They must always be the same machines within a batch (otherwise, EINVAL), and all must open it and close it at the same place (otherwise, EPROTO).</li>
+<li><strong>A machine without a GPU</strong> joins the batch of the others with <code>osir_rt_lote_sin_gpu</code> instead of <code>osir_rt_lote_inicio</code>: its loops and gathers run as usual, and <code>osir_rt_lote_fin</code> agrees with the rest. It only exists in programs that gather. The errors of its gathers are the real ones, not 0.</li>
+<li><strong>The GPU's wait is short.</strong> A kernel watches memory for up to half a second; if nothing arrives, the batch is considered bad and is repeated. The first gather of each batch, those of 4 MiB or more and those on a system without Metal 3.2 go with an event: it costs more, but it does not have that limit and leaves the GPU free. With <code>OSIR_GPU_ESPERA=evento</code> all of them go that way, which is what suits several processes sharing one GPU.</li>
+<li><strong>With CUDA</strong> the gather is done from the CPU: it waits for the GPU, brings the data and gives it back. The result is the same, without the gain.</li>
+<li><strong>Whoever does not use it pays nothing.</strong> This part of the runtime is only compiled if the program opens batches and also gathers or reads in the background.</li></ul>
+<p><strong>RDMA over Thunderbolt [Proposal].</strong> The same <code>io.allgather</code> can go over Apple's RDMA (macOS 26.2 and Thunderbolt 5), with the TCP connections only for reaching agreement. The signature does not change, because the buffer is already lent while it lasts. Without that cable it stays on TCP. It is neither done nor measured: see <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/48-cluster.md"><code>docs/48-cluster.md</code></a>.</p>
+<h3 id="pipelines-de-cpu-por-bloques">Block-based CPU pipelines<a aria-label="Link to this section" class="ancla" href="#pipelines-de-cpu-por-bloques">#</a></h3>
+<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/stream.osir">complete example</a> shows the two
+signatures and their sequential paths. The I/O options form an independent
+policy. The producer can have its own <code>schedule</code>.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> simple { stream(input, <span class="n">65536</span>) }
+<span class="k">schedule</span> overlap {
+  stream(input, <span class="n">65536</span>)
+  double_buffer(<span class="k">output</span>)
+  <span class="k">pipeline</span>(compute, write)
+}
+<span class="k">schedule</span> file_stream {
+  stream(input, <span class="n">65536</span>)
+  double_buffer(input)
+  double_buffer(<span class="k">output</span>)
+  <span class="k">pipeline</span>(read, compute, write)
+}
+<span class="k">pipeline</span> serial <span class="k">using</span> simple = write_blocks(invert, <span class="n">0</span>)
+<span class="k">pipeline</span> concurrent <span class="k">using</span> overlap = write_blocks(invert, <span class="n">0</span>)
+<span class="k">pipeline</span> copy_async <span class="k">using</span> file_stream = read_blocks(copy_bytes, <span class="n">0</span>)
+<span class="k">pipeline</span> pipe_serial <span class="k">using</span> simple = read_stream(copy_bytes, <span class="n">0</span>)
+<span class="k">pipeline</span> pipe_async <span class="k">using</span> file_stream = read_stream(copy_bytes, <span class="n">0</span>)</code></pre></figure>
+<p><code>stream(input,N)</code> defines the producer's logical block in bytes. The
+options can be written in any order, once each. To overlap stages, a double
+buffer is requested for each asynchronous end. An incomplete or
+incompatible combination is rejected when the recipe is analyzed. It is
+not inferred that two block sizes are equivalent for an arbitrary
+producer. The declaration accepts <code>template</code> and <code>specialize</code>.</p>
+<p>The second argument of the three operations is a margin E in bytes. N must
+be positive and N + E at most 128 MiB. The producer function is declared
+earlier, with two disjoint regions, the input and output byte slices, from
+zero to sixteen optional <code>u64&lt;wrap&gt;</code> parameters and the input, output and
+world tokens in that order. It returns a <code>u64&lt;wrap&gt;</code> length and the three
+tokens. The world allows private temporaries to be closed. I/O, atomic
+operations, external calls and <code>variant</code> are rejected in the producer or
+its dependencies. The verifier checks the signature and the tokens of the
+generated Core.</p>
+<ul>
+<li><code>write_blocks</code> takes a <code>shr</code> slice, an output descriptor, the optional
+parameters, the slice's token and the world token. It returns the
+<code>u32&lt;wrap&gt;</code> status and both tokens. The producer receives <code>shr</code> views
+without copying. The input must remain stable and separate from the
+output.</li>
+<li><code>read_blocks</code> takes the input and output descriptors, the optional
+parameters and the world. It returns the <code>u32&lt;wrap&gt;</code> status and the
+world. The input must be a stable regular file distinct from the output.
+The same descriptor is rejected. The caller avoids file aliasing between
+different descriptors. The size is taken at the start and it is read from
+zero with explicit offsets. The producer receives a private <code>mut</code> slice
+that can be reused. The asynchronous path reads one block ahead. The
+caller remains the owner of the descriptors.</li>
+<li><code>read_stream</code> uses the signature of <code>read_blocks</code> and accepts unknown
+length. It accepts a blocking pipe with an exclusive reader or a stable
+regular file from byte zero. The descriptors must be distinct and not
+designate the same object. In a stream without positional access the
+caller hands over the input until EOF or error. If writing fails, the
+reader may have consumed up to one additional block, which is discarded.
+A short read without error delivers the last block. The producer receives
+only the valid bytes and is not called on reaching an empty EOF.</li></ul>
+<p>An empty input does not call the producer. Each call sees L valid bytes and
+exactly L + E zeroed output bytes, even when a buffer is reused. Only the
+returned prefix is written. Returning more than L + E cancels the operation
+with code 1. In <code>read_blocks</code>, 1 is also returned on a short read without a
+system error. I/O errors keep their code. A zero-byte write does not access
+the descriptor. The first error in logical block order is respected,
+including the last pending write. A partial failure may leave a prefix
+written. Before publishing the next block, the result of the previous one
+is awaited. On cancellation all pending requests are collected, without
+publishing later results. A speculative producer must be defined for all
+blocks. Core traps, including out-of-range accesses, remain traps and are
+not recoverable cancellations.</p>
+<p>With mapped input the output takes at most N + E bytes in serial or
+2(N + E) when overlapped. Input by descriptor adds N or 2N respectively.
+These limits exclude the mapped input, the runtime state and the producer's
+temporaries. There are no queues proportional to the file size. The
+interpreter completes each request serially. The native path keeps the
+runtime's decision to write immediately for fast destinations.</p>
+<h4 id="lectura-adelantada-de-longitud-desconocida">Read ahead of unknown length<a aria-label="Link to this section" class="ancla" href="#lectura-adelantada-de-longitud-desconocida">#</a></h4>
+<p><code>io.read_ahead</code> shares its signature, capacity checks and pending token
+with <code>io.read_start</code>. It is always collected with <code>io.read_wait</code>. It may
+deliver any prefix from 0 to <code>len</code> bytes. Zero does not indicate EOF. On a
+regular file the full positional read is allowed. On a pipe the runtime
+limits the read ahead to the number of bytes available according to
+<code>FIONREAD</code>. When it is not known or the interpreter runs serially, it is
+allowed to return an empty prefix. The reader must be the only one
+consuming that descriptor, including its duplicates and pending requests.</p>
+<p>With a full block, computation happens while the previous one is written.
+If any byte is missing, the write is awaited first and its result checked.
+Only then is the block completed with <code>io.read</code>. That way, a failed write
+is not left waiting for the closing of a sender that keeps the pipe open.
+Offsets are respected when completing reads of regular files.</p>
+<p>Until 23-12-2026, <code>lz4-osir -P</code> used these policies. It now always
+compresses with <code>io.stream</code> (§3.4) and <code>-P</code> is accepted without effect. The
+file and
+pipe measurements are from that version.</p>
+<h2 id="4-regiones-del-sistema">4. System regions<a aria-label="Link to this section" class="ancla" href="#4-regiones-del-sistema">#</a></h2>
+<ul>
+<li><strong><code>io.map</code></strong> creates a new region <code>R</code>, disjoint from all others, read-only (<code>slice&lt;R, shr, u8&lt;wrap&gt;&gt;</code>), just like a <code>region.freeze</code> region (rule 6 of §2.2). That is why <code>x[k]</code> is valid in any later loop (IDX-READ) and <code>par_*</code> read it without synchronizing.
+<ul>
+<li>It lives until the end of the region that creates it, like <code>region.alloc</code>, and then <code>munmap</code> is done.</li>
+<li>The existing hints are reused: <code>hint.prefetch</code> and the traversal of the loops decide <code>MADV_SEQUENTIAL</code> or <code>MADV_WILLNEED</code>; with a large <code>hint.volume</code>, huge pages are requested where the system provides them.</li>
+<li><strong>Precondition:</strong> the file does not change while it is mapped. If another process truncates it, access to a page that no longer exists traps (the signal is turned into a trap); if the contents change, the result is unspecified but does not leave the region.</li></ul></li>
+<li><strong><code>io.map_out</code></strong> creates a mutable region <code>R</code> that is the file: the compressor writes the output in place, without copying. On leaving the region <code>munmap</code> is done; the final size is set with <code>ftruncate</code>. On Linux, if the file is in memory (<code>tmpfs</code>) and already has all its blocks (it existed, or they were reserved with <code>io.preallocate</code>), its pages are mapped all at once (<code>MAP_POPULATE</code>). In the other cases they are mapped as they are written, so as not to allocate what is not written.</li>
+<li><strong>Another element type.</strong> <code>io.map</code> and <code>io.read</code> work with bytes. <code>region.view</code> looks at that memory as <code>f32</code>, <code>f16</code>, <code>u32</code> or any integer or float, without copying (spec/type-and-effect-rules.md §2.2, rule 8): <code>(%f, %t) = region.view&lt;M -&gt; F, f32&lt;ieee754&gt;&gt;(%x, %sx)</code>. <code>io.map</code> gives a page-aligned region if <code>off</code> is a multiple of the page size, and a <code>region.alloc</code> can be viewed as <code>u8</code> to read into it. Alignment and length are checked once, when the view is created.</li>
+<li><strong>Buffers for I/O.</strong> A <code>region.alloc</code> that is passed to <code>io.read</code> or <code>io.write</code> is page-aligned, so that <code>O_DIRECT</code> or io_uring with registered buffers can later be used without copying. On macOS, from 256 KiB up, pages that are not used take no memory.</li></ul>
+<h2 id="5-verificador-e-intérprete">5. Verifier and interpreter<a aria-label="Link to this section" class="ancla" href="#5-verificador-e-intérprete">#</a></h2>
+<ul>
+<li><code>io.*</code> inside the body of a <code>par_map</code>, <code>par_for</code> or <code>fold</code> is <a class="diagnostico" href="errors.html#E401"><code>E401</code></a>, like <code>foreign.call</code>. For parallel I/O there are <code>io.read_blocks</code> and <code>io.write_blocks</code>.</li>
+<li><a class="diagnostico" href="errors.html#E601"><code>E601</code></a>: an <code>err</code> that is not used.</li>
+<li><code>E602</code>: <code>io.map</code> or <code>io.map_out</code> on a region that is not new (the name already exists in the scope), along the lines of <a class="diagnostico" href="errors.html#E206"><code>E206</code></a>.</li>
+<li><a class="diagnostico" href="errors.html#E603"><code>E603</code></a>: <code>io.write_wait&lt;P -&gt; R&gt;</code> with a <code>P</code> that is not pending for <code>R</code>.</li>
+<li>The interpreter does real I/O with <code>std::fs</code>, and the result has to match that of the binary byte for byte, like the rest of the language.</li></ul>
+<h2 id="6-bancos-y-objetivos">6. Benchmarks and goals<a aria-label="Link to this section" class="ancla" href="#6-bancos-y-objetivos">#</a></h2>
+<p>Each phase is accepted with its benchmark on the Lenovo (with the machine to ourselves) and on the M4 at the end, with the file in the system cache and, where possible, cold.</p>
+<div class="tabla"><table><thead><tr><th>Benchmark</th><th>Competitor</th><th>Goal</th></tr></thead><tbody>
+<tr><td><code>io.map</code> + traverse the file</td><td><code>cat f &gt; /dev/null</code>, <code>wc -c</code></td><td>≥ 1.0× and close to memory bandwidth</td></tr>
+<tr><td><code>io.read_blocks</code></td><td><code>dd bs=1M</code>, <code>cat</code></td><td>≥ 1.0×; with several threads, see whether it goes past the single-thread ceiling</td></tr>
+<tr><td><code>io.write_blocks</code></td><td><code>dd</code>, <code>cp</code></td><td>≥ 1.0×</td></tr>
+<tr><td>Command-line <code>lz4</code> in OSIR, decompress</td><td>the system's <code>lz4 -d</code></td><td>2× (publication goal) with the same threads that the competitor allows, and the 1-thread figure</td></tr>
+<tr><td><code>lz4</code> in OSIR, compress</td><td>the system's <code>lz4</code> and <code>zstd -T</code></td><td>2× against the fastest with the same threads</td></tr></tbody></table></div>
+<p><strong>Ceiling before promising:</strong> the bandwidth of reading from the page cache (<code>memcpy</code> from a mapped file) and that of the disk in sequential access are measured. If the system tool is already at the ceiling, the goal is to match it, and this is stated.</p>
+<h2 id="7-fases-del-diseño-inicial">7. Phases of the initial design<a aria-label="Link to this section" class="ancla" href="#7-fases-del-diseño-inicial">#</a></h2>
+<p>In <a href="v1.html">OSIR v1</a> block operations are written as <code>read_blocks</code>,
+<code>read_stream</code> and <code>write_blocks</code> in a <code>pipeline</code>. The names
+<code>io.read_blocks</code> and <code>io.write_blocks</code> in this list were proposals. The
+operating system mechanism is decided by the runtime. Section 9 collects
+possible extensions after v1.</p>
+<ol>
+<li><strong>Executable and the minimum for reading and writing:</strong> <code>build-exe</code>, <code>main</code>, <code>io.open</code>, <code>io.size</code>, <code>io.map</code>, <code>io.write</code>, <code>io.close</code>. Test: <code>lz4 -d</code> in OSIR. Benchmark against <code>lz4 -d</code>.</li>
+<li><strong>Parallel blocks:</strong> <code>io.read_blocks</code> and <code>io.write_blocks</code>. Test: compress with <code>lz4</code> in OSIR. Benchmark against <code>lz4</code> and <code>zstd -T</code>.</li>
+<li><strong>Overlap of I/O and computation</strong> with double buffering, for files that do not fit in memory or cannot be mapped (pipes).</li>
+<li><strong>io_uring on Linux</strong> with the regions registered as fixed buffers. macOS keeps the phase 3 path.</li>
+<li><strong><code>io.map_out</code></strong>, only if it measures better than <code>io.write_blocks</code>.</li></ol>
+<h2 id="8-fuera-de-esta-propuesta">8. Outside this proposal<a aria-label="Link to this section" class="ancla" href="#8-fuera-de-esta-propuesta">#</a></h2>
+<p>IPv6, TLS, directories, general asynchronous I/O and text formatting. Writing numbers or text is done with library functions written in OSIR on top of <code>io.write</code>, not with new primitives.</p>
+<h3 id="consola-y-texto">Console and text<a aria-label="Link to this section" class="ancla" href="#consola-y-texto">#</a></h3>
+<p>That library is <code>lib/texto/</code>. The programs in <a href="https://github.com/ploybot-ai/osir-lang/tree/v1.0.0/examples/consola"><code>examples/consola/</code></a> use it and are joined with it with <code>compila.sh</code>.</p>
+<div class="tabla"><table><thead><tr><th>Function</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>texto_lee_u64s</code>, <code>texto_cierra_u64</code></td><td>Reads the unsigned integers of a block. A number split between two blocks continues in the next one.</td></tr>
+<tr><td><code>texto_pon_u64</code>, <code>texto_pon_u64s</code></td><td>Writes one or many integers in decimal.</td></tr>
+<tr><td><code>texto_pega</code></td><td>Copies a text into the buffer. With a <code>region.bytes</code>, which is known at compile time, it is a few writes of constants.</td></tr>
+<tr><td><code>texto_cuenta</code>, <code>texto_busca</code>, <code>texto_posiciones</code></td><td>Counts, searches for or locates a byte, for example the newline.</td></tr>
+<tr><td><code>consola_escribe</code></td><td>Writes the beginning of a buffer to a descriptor.</td></tr>
+<tr><td><code>consola_lee_linea</code></td><td>Reads a line from a terminal without waiting for the next one.</td></tr></tbody></table></div>
+<ul>
+<li>Text blocks have 8 bytes of margin after them: <code>len(x) &gt;= largo + 8</code>.</li>
+<li><code>texto_lee_u64s</code> and <code>texto_pon_u64s</code> use 9 and 2.6 KiB of temporary memory, so in Core they require <code>st&lt;world&gt;</code>. From C they do not change.</li>
+<li><code>texto_pon_u64s</code> works in batches from 48 numbers up. Before <code>p</code> it changes nothing; after what was written it may leave leftovers within <code>p + 21·n + 8</code>.</li>
+<li><code>texto_posiciones</code> may leave leftovers in <code>out</code> after the <code>n</code> it returns. Its constants were chosen on an M4: <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/lib/texto/calibra.osir"><code>calibra.osir</code></a> <a href="recipes.html#constantes-de-una-plantilla-elegidas-midiendo">chooses them for another CPU</a>.</li>
+<li>Two Core forms that the CPU backend does in one go, and that work in any program: <code>fold&lt;bitor, uN&gt;(0..n)</code> with <code>n</code> of 16, 32 or 64 that sets bit <code>i</code> if element <code>i</code> meets a condition (<code>shl(select(c, 1, 0), i)</code> or <code>select(c, shl(1, i), 0)</code>), and the low 2, 4 or 8 bytes of an unsigned integer stored with consecutive <code>store</code>s in <code>0..n</code>, the last byte first. The result is the same as one by one, and so is when it traps.</li>
+<li><code>io.read</code> and <code>io.read_start</code> wait to fill the buffer or for the end of the input. To hold a dialogue you have to read byte by byte, which is what <code>consola_lee_linea</code> does. <code>io.read_some</code> returns whatever there is at once, but it may bring the beginning of the next line, which has to be kept.</li></ul>
+<h2 id="9-acceso-al-sistema-desde-el-lenguaje-propuesta-en-espera">9. System access from the language [Proposal, on hold]<a aria-label="Link to this section" class="ancla" href="#9-acceso-al-sistema-desde-el-lenguaje-propuesta-en-espera">#</a></h2>
+<p><strong>2026-12-20.</strong> The C layer (<code>runtime/osir_io.c</code>) uses threads, locks and condition variables, the clock and <code>madvise</code>/<code>mmap</code> with their flags, which OSIR does not express. Moving the layer to OSIR would not give more access to the system: OSIR only reaches it with <code>foreign.call</code> to libc, and <code>build-exe</code> already links the layer with <code>-flto=thin</code> (PLAN.md, “E/S de OSIR: ideas probadas y descartadas”). What could go into the language is what the program wants to do, leaving the concrete call to the backend. The clock was added on 2026-12-23 as <code>io.clock</code> (§3.3), because a server needs it. The other two are still on hold: no program needs them and there is no measured improvement that justifies them. Each one says what would be needed to add it.</p>
+<div class="tabla"><table><thead><tr><th>Operation</th><th>Form</th><th>It is added when</th></tr></thead><tbody>
+<tr><td>Access advice</td><td><code>io.advise(x, pattern)</code>, with pattern <code>sequential</code>, <code>random</code> or <code>willneed</code>, or the hints of §4 (<code>hint.prefetch</code>, <code>hint.volume</code>)</td><td>A benchmark shows that the current fixed advice (<code>MADV_SEQUENTIAL</code>, huge pages from 2 MiB) loses on some pattern, for example random reads over <code>io.map</code>. The program gives the intent; the backend chooses the flag on the target machine, whichever measures fastest (on macOS, <code>MADV_WILLNEED</code> blocks for ~36–40 ms with 600 MB).</td></tr>
+<tr><td>Background task</td><td><code>(%h, %p, %w1) = task.start&lt;P&gt;(f, args, s, w)</code> and <code>task.wait&lt;P -&gt; R&gt;(h, p, w1)</code>: generalizes <code>io.write_start</code>/<code>io.write_wait</code> (§3.1); the region's token is consumed while the task works</td><td>A second program, apart from I/O, needs to overlap work that has effects.</td></tr></tbody></table></div>
+<p><strong>Not going into the language</strong> are threads with an arbitrary entry point (<code>pthread_create</code>), nor locks or condition variables. They would break ordering by tokens, <a class="diagnostico" href="errors.html#E401"><code>E401</code></a> and the interpreter matching the binary byte for byte. They are details of the planner and the C layer. If it were necessary to wait without spending CPU, the minimum would be <code>atomic.wait</code>/<code>atomic.notify</code> over <code>atomic(...)</code> slices, as in C++20.</p>
+<p class="origen">This page is translated from <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md"><code>spec/io.md</code></a>, in Spanish.</p><nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="instructions.html"><span>Previous<b>Instruction catalogue</b></span></a><a class="siguiente" href="packages.html"><span>Next<b>Packages</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#0-requisito-primitivas-de-muy-alto-rendimiento">0. Requirement: very high performance primitives</a></li><li class="n2"><a href="#1-programa-ejecutable">1. Executable program</a></li><li class="n2"><a href="#2-tipos">2. Types</a></li><li class="n2"><a href="#3-primitivas">3. Primitives</a></li><li class="n3"><a href="#31-escritura-en-segundo-plano-iowrite_start-e-iowrite_wait">3.1 Background writing: io.write_start and io.write_wait</a></li><li class="n3"><a href="#32-escribir-sin-esperar-nunca-iopost-e-ioflush">3.2 Writing without ever waiting: io.post and io.flush</a></li><li class="n3"><a href="#33-atender-a-muchos-iopoll-sockets-y-reloj">3.3 Serving many: io.poll, sockets and clock</a></li><li class="n3"><a href="#34-bloques-en-paralelo-y-en-orden-iostream-e-ioread_at">3.4 Blocks in parallel and in order: io.stream and io.read_at</a></li><li class="n3"><a href="#35-repartir-un-cálculo-entre-equipos-ioconnect-e-ioallgather">3.5 Splitting a computation across machines: io.connect and io.allgather</a></li><li class="n3"><a href="#36-traer-datos-mientras-se-calcula">3.6 Bringing data in while computing</a></li><li class="n3"><a href="#pipelines-de-cpu-por-bloques">Block-based CPU pipelines</a></li><li class="n2"><a href="#4-regiones-del-sistema">4. System regions</a></li><li class="n2"><a href="#5-verificador-e-intérprete">5. Verifier and interpreter</a></li><li class="n2"><a href="#6-bancos-y-objetivos">6. Benchmarks and goals</a></li><li class="n2"><a href="#7-fases-del-diseño-inicial">7. Phases of the initial design</a></li><li class="n2"><a href="#8-fuera-de-esta-propuesta">8. Outside this proposal</a></li><li class="n3"><a href="#consola-y-texto">Console and text</a></li><li class="n2"><a href="#9-acceso-al-sistema-desde-el-lenguaje-propuesta-en-espera">9. System access from the language [Proposal, on hold]</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> Open-source language and compiler.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../studio.html">Studio</a> <a href="../under-the-hood.html">Under the hood</a> <a href="guide.html">osirc guide</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>
