@@ -3,13 +3,13 @@
 LZ4 y Zstandard, escritos en OSIR. [English](README.md)
 
 ```sh
-osirc install ploybot-ai/osir-lang/lib/compress
+osirc install osir-lz4
 . ~/.osir/env
 lz4-osir FICHERO FICHERO.lz4
 zstd-osir FICHERO -o FICHERO.zst
 ```
 
-Con `osirc` 1.0.0 o posterior se compila todo en tu equipo. Hace falta Clang. Las clases de Java y Rust son opcionales.
+`osir-zstd` es otro nombre del mismo paquete, que trae los dos programas. Los nombres cortos piden `osirc` 1.0.1; con la 1.0.0, usa `osirc install ploybot-ai/osir-lang/lib/compress`. Se compila todo en tu equipo. Hace falta Clang. Las clases de Java y Rust son opcionales.
 
 | Fichero | Qué es |
 | --- | --- |

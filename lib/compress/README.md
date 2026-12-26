@@ -3,13 +3,13 @@
 LZ4 and Zstandard, written in OSIR. [Español](README.es.md)
 
 ```sh
-osirc install ploybot-ai/osir-lang/lib/compress
+osirc install osir-lz4
 . ~/.osir/env
 lz4-osir FILE FILE.lz4
 zstd-osir FILE -o FILE.zst
 ```
 
-`osirc` 1.0.0 or later builds everything on your machine. You need Clang. The Java and Rust wrappers are optional.
+`osir-zstd` is another name for the same package, which contains both programs. The short names need `osirc` 1.0.1; with 1.0.0, use `osirc install ploybot-ai/osir-lang/lib/compress`. Everything is built on your machine. You need Clang. The Java and Rust wrappers are optional.
 
 | File | What it is |
 | --- | --- |

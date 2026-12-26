@@ -8,7 +8,7 @@ OSIR es un lenguaje intermedio para cálculo numérico e inferencia. Permite dec
 
 La [guía de entrenamiento P2P](examples/entrena/P2P.md) explica cómo ajustar un modelo con LoRA entre personas de confianza. Una coordina la sesión y las demás pueden entrar, aportar cálculo y salir. Cada equipo necesita los mismos datos de ajuste y capacidad para ejecutar el modelo base congelado. La [prueba local](examples/entrena/P2P.md#prueba-local-sin-descargar-pesos) permite simular desconexiones sin descargar pesos.
 
-[Descarga OSIR 1.0.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0) y añade el directorio `bin` del paquete descomprimido al PATH, o compila desde el código fuente.
+[Descarga OSIR 1.0.1](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.1) y añade el directorio `bin` del paquete descomprimido al PATH, o compila desde el código fuente.
 
 ## Primer programa
 
@@ -34,7 +34,7 @@ El último comando muestra qué filas necesita un grafo de atención. Para compr
 
 ## Comprimir ficheros
 
-`lz4-osir` y `zstd-osir` están escritos en OSIR y se entienden con `lz4` y `zstd`. Se instalan con `osirc install ploybot-ai/osir-lang/lib/compress`. La [guía del paquete](lib/compress/README.es.md) explica cómo usarlos y cómo llamar a la biblioteca LZ4 desde C, Java y Rust.
+`lz4-osir` y `zstd-osir` están escritos en OSIR y se entienden con `lz4` y `zstd`. Se instalan juntos con `osirc install osir-lz4` u `osirc install osir-zstd`. La [guía del paquete](lib/compress/README.es.md) explica cómo usarlos y cómo llamar a la biblioteca LZ4 desde C, Java y Rust.
 
 ## Inferencia y depuración
 

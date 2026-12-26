@@ -8,7 +8,7 @@
 
 Try [distributed LoRA fine-tuning](examples/entrena/P2P.md) on a private network. One participant coordinates the run. Others can join, contribute compute and leave. Each needs the same training data and a machine capable of running the frozen base model. The [local recovery demo](examples/entrena/P2P.md#prueba-local-sin-descargar-pesos) generates a tiny model and checks the recovered state against a single-process run.
 
-[Download OSIR 1.0.0](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0) or build from source. For a prebuilt package, unpack it and add its `bin` directory to your PATH.
+[Download OSIR 1.0.1](https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.1) or build from source. For a prebuilt package, unpack it and add its `bin` directory to your PATH.
 
 ## Run your first program
 
