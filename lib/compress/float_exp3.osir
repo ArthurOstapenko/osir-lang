@@ -1,0 +1,283 @@
+; float_exp3(bf16): codec de ejecución para pesos bf16 sin pérdida (PLAN.md, «Compresión
+; escrita en OSIR»; hoja de ruta, punto 29). Cada peso (sus 16 bits en un u16) se guarda como:
+;   - un byte con signo y mantisa (sm[k] = signo << 7 | mantisa de 7 bits), y
+;   - un código de 3 bits para su exponente: 0..6 son los 7 exponentes más frecuentes
+;     (tab[c]) y 7 es un escape, cuyo exponente va en la lista esc.
+; Contenedor para n pesos, G = max(1, ceil(n / 64)) grupos y S = max(1, ceil(G / 64)) superbloques:
+;   tab: u8[8]   exponente de cada código (tab[7] = 0, no se usa)
+;   sm:  u8[n]   signo y mantisa
+;   p0, p1, p2: u64[G]   planos de bits del código: el bit j de pb[g] es el bit b del
+;                código del peso 64 g + j (los pesos que pasan de n tienen código 0).
+;                G >= 1 y S >= 1 aunque n = 0 (fe3_decode lee el grupo 0 antes de empezar).
+;   gb:  u16[G]  escapes antes del grupo g dentro de su superbloque (64 grupos)
+;   sb:  u32[S]  escapes antes del superbloque s
+;   esc: u8[E]   exponentes escapados, en orden (E = escapes; al menos 1 elemento)
+; Bits por peso: 8 + 3 + 0,25 + 8 · (fracción de escapes). Cada peso se descomprime sin
+; mirar los demás: el puesto de su escape es sb[k / 4096] + gb[k / 64] + los escapes del
+; grupo antes que él (popcount).
+module lib.float_exp3 v1
+
+; Comprime w. Las salidas tienen las longitudes de arriba; esc, al menos n (los escapes
+; caben siempre). Devuelve E, el número de escapes. Va por fases (las funciones fe3_*), porque
+; una función no puede leer con índice una región que también escribe (E207): cada fase lee
+; lo que escribió la anterior, con su token.
+fn fe3_encode<RW, RT, RS, R0, R1, R2, RG, RB, RE>(
+  w: slice<RW, shr, u16<wrap>>,
+  tab: slice<RT, mut, u8<wrap>>,
+  sm: slice<RS, mut, u8<wrap>>,
+  p0: slice<R0, mut, u64<wrap>>,
+  p1: slice<R1, mut, u64<wrap>>,
+  p2: slice<R2, mut, u64<wrap>>,
+  gb: slice<RG, mut, u16<wrap>>,
+  sb: slice<RB, mut, u32<wrap>>,
+  esc: slice<RE, mut, u8<wrap>>,
+  sw: st<RW>, stab: st<RT>, ssm: st<RS>, s0: st<R0>, s1: st<R1>, s2: st<R2>, sg: st<RG>, ssb: st<RB>, se: st<RE>, world: st<world>
+) -> (n_esc: u64<wrap>, sw': st<RW>, stab': st<RT>, ssm': st<RS>, s0': st<R0>, s1': st<R1>, s2': st<R2>, sg': st<RG>, ssb': st<RB>, se': st<RE>, world': st<world>)
+where disjoint(RW, RT), disjoint(RW, RS), disjoint(RW, R0), disjoint(RW, R1), disjoint(RW, R2), disjoint(RW, RG),
+      disjoint(RW, RB), disjoint(RW, RE), disjoint(RT, RS), disjoint(RT, R0), disjoint(RT, R1), disjoint(RT, R2),
+      disjoint(RT, RG), disjoint(RT, RB), disjoint(RT, RE), disjoint(RS, R0), disjoint(RS, R1), disjoint(RS, R2),
+      disjoint(RS, RG), disjoint(RS, RB), disjoint(RS, RE), disjoint(R0, R1), disjoint(R0, R2), disjoint(R0, RG),
+      disjoint(R0, RB), disjoint(R0, RE), disjoint(R1, R2), disjoint(R1, RG), disjoint(R1, RB), disjoint(R1, RE),
+      disjoint(R2, RG), disjoint(R2, RB), disjoint(R2, RE), disjoint(RG, RB), disjoint(RG, RE), disjoint(RB, RE),
+      len(w) == len(sm), len(tab) == 8, len(p0) == len(gb), len(p1) == len(gb), len(p2) == len(gb)
+{
+  %n = slice.len(w)
+  %nsb = slice.len(sb)
+  (%ex, %sx) = region.alloc<X>(%n, u8<wrap>)
+  (%hist, %sh) = region.alloc<H>(256:u64<wrap>, u64<wrap>)
+  (%rk, %sk) = region.alloc<K>(256:u64<wrap>, u8<wrap>)
+  (%tot, %st) = region.alloc<T>(%nsb, u32<wrap>)
+  (%sw1, %sx1, %sh1) = call fe3_scan<RW, X, H>(w, %ex, %hist, sw, %sx, %sh)
+  (%sh2, %sk1) = call fe3_rank<H, K>(%hist, %rk, %sh1, %sk)
+  (%sk2, %stab1) = call fe3_table<K, RT>(%rk, tab, %sk1, stab)
+  (%sw2, %ssm1) = call fe3_signs<RW, RS>(w, sm, %sw1, ssm)
+  (%sx2, %sk3, %s01) = call fe3_plane<X, K, R0>(%ex, %rk, p0, 0:u64<wrap>, %sx1, %sk2, s0)
+  (%sx3, %sk4, %s11) = call fe3_plane<X, K, R1>(%ex, %rk, p1, 1:u64<wrap>, %sx2, %sk3, s1)
+  (%sx4, %sk5, %s21) = call fe3_plane<X, K, R2>(%ex, %rk, p2, 2:u64<wrap>, %sx3, %sk4, s2)
+  (%s02, %s12, %s22, %sg1) = call fe3_groups<R0, R1, R2, RG>(p0, p1, p2, gb, %s01, %s11, %s21, sg)
+  (%s03, %s13, %s23, %st1) = call fe3_totals<R0, R1, R2, T>(p0, p1, p2, %tot, %s02, %s12, %s22, %st)
+  (%st2, %ssb1) = call fe3_prefix<T, RB>(%tot, sb, %st1, ssb)
+  (%ne, %sx5, %sk6, %se1) = call fe3_escapes<X, K, RE>(%ex, %rk, esc, %sx4, %sk5, se)
+  %w1 = region.escape(X -> world, %sx5, world)
+  %w2 = region.escape(H -> world, %sh2, %w1)
+  %w3 = region.escape(K -> world, %sk6, %w2)
+  %w4 = region.escape(T -> world, %st2, %w3)
+  return (%ne, %sw2, %stab1, %ssm1, %s03, %s13, %s23, %sg1, %ssb1, %se1, %w4)
+}
+
+; 1. Exponente de cada peso (ex) e histograma de exponentes (hist, a cero al entrar).
+fn fe3_scan<RW, X, H>(w: slice<RW, shr, u16<wrap>>, ex: slice<X, mut, u8<wrap>>, hist: slice<H, mut, u64<wrap>>, sw: st<RW>, sx: st<X>, sh: st<H>) -> (sw': st<RW>, sx': st<X>, sh': st<H>)
+where disjoint(RW, X), disjoint(RW, H), disjoint(X, H), len(w) == len(ex), len(hist) == 256
+{
+  (%sh1, %sw1, %sx1) = theta_seq<RW, X>(in = (w, sw), out = (ex, sx), init = sh) |%i, %st, %x| {
+    %e0 = u16.shr<wrap>(%x, 7:u16<wrap>)
+    %e1 = u16.and(%e0, 255:u16<wrap>)
+    %e = cast<u8<wrap>>(%e1)
+    %k = cast<u64<wrap>>(%e1)
+    (%c, %st1) = load<H>(hist, %k, %st)
+    %c1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %st2 = store<H>(hist, %k, %c1, %st1)
+    yield (write_out = %e, next_acc = %st2)
+  }
+  return (%sw1, %sx1, %sh1)
+}
+
+; 2. Código de cada exponente: su puesto por frecuencia (0..6; empates por valor) o 7.
+fn fe3_rank<H, K>(hist: slice<H, shr, u64<wrap>>, rk: slice<K, mut, u8<wrap>>, sh: st<H>, sk: st<K>) -> (sh': st<H>, sk': st<K>)
+where disjoint(H, K), len(hist) == 256, len(rk) == 256
+{
+  %sk1 = par_for<K>(out = (rk, sk)) |%v| {
+    %cv = cast<u64<wrap>>(hist[%v])
+    %r = fold<+, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%u| {
+      %cu = cast<u64<wrap>>(hist[%u])
+      %gt = u64.gt(%cu, %cv)
+      %eq = u64.eq(%cu, %cv)
+      %lt = u64.lt(%u, %v)
+      %tie = bool.and(%eq, %lt)
+      %before = bool.or(%gt, %tie)
+      %one = select(%before, 1:u64<wrap>, 0:u64<wrap>)
+      yield %one
+    }
+    %top = u64.lt(%r, 7:u64<wrap>)
+    %r8 = cast<u8<wrap>>(%r)
+    %code = select(%top, %r8, 7:u8<wrap>)
+    yield %code
+  }
+  return (sh, %sk1)
+}
+
+; 3. Exponente de cada código (tab[7] = 0).
+fn fe3_table<K, RT>(rk: slice<K, shr, u8<wrap>>, tab: slice<RT, mut, u8<wrap>>, sk: st<K>, stab: st<RT>) -> (sk': st<K>, stab': st<RT>)
+where disjoint(K, RT), len(rk) == 256, len(tab) == 8
+{
+  %stab1 = par_for<RT>(out = (tab, stab)) |%c| {
+    %c8 = cast<u8<wrap>>(%c)
+    %live = u64.lt(%c, 7:u64<wrap>)
+    %v = fold<bitor, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%u| {
+      %ru = u8.eq(rk[%u], %c8)
+      %hit = bool.and(%ru, %live)
+      %x = select(%hit, %u, 0:u64<wrap>)
+      yield %x
+    }
+    %v8 = cast<u8<wrap>>(%v)
+    yield %v8
+  }
+  return (sk, %stab1)
+}
+
+; 4. Signo y mantisa: un byte por peso.
+fn fe3_signs<RW, RS>(w: slice<RW, shr, u16<wrap>>, sm: slice<RS, mut, u8<wrap>>, sw: st<RW>, ssm: st<RS>) -> (sw': st<RW>, ssm': st<RS>)
+where disjoint(RW, RS), len(w) == len(sm)
+{
+  (%sw1, %ssm1) = par_map<RW, RS>(in = (w, sw), out = (sm, ssm)) |%i, %x| {
+    %hi = u16.shr<wrap>(%x, 8:u16<wrap>)
+    %sg0 = u16.and(%hi, 128:u16<wrap>)
+    %mt = u16.and(%x, 127:u16<wrap>)
+    %b = u16.or(%sg0, %mt)
+    %b8 = cast<u8<wrap>>(%b)
+    yield %b8
+  }
+  return (%sw1, %ssm1)
+}
+
+; 5. Plano `bit` del código: el bit j de p[g] es el bit `bit` del código del peso 64 g + j.
+fn fe3_plane<X, K, P>(ex: slice<X, shr, u8<wrap>>, rk: slice<K, shr, u8<wrap>>, p: slice<P, mut, u64<wrap>>, bit: u64<wrap>, sx: st<X>, sk: st<K>, sp: st<P>) -> (sx': st<X>, sk': st<K>, sp': st<P>)
+where disjoint(X, P), disjoint(K, P), len(rk) == 256
+{
+  %n = slice.len(ex)
+  %sp1 = par_for<P>(out = (p, sp)) |%g| {
+    %base = u64.mul<wrap>(%g, 64:u64<wrap>)
+    %m = fold<bitor, u64<wrap>>(0:u64<wrap>..64:u64<wrap>, init = 0:u64<wrap>) |%j| {
+      %k = u64.add<wrap>(%base, %j)
+      %in = u64.lt(%k, %n)
+      ; los pesos que pasan de n (relleno del último grupo) tienen código 0
+      %cd = gamma(%in, then = {
+        %c = cast<u64<wrap>>(rk[ex[%k]])
+        yield %c
+      }, else = {
+        yield 0:u64<wrap>
+      })
+      %c1 = u64.shr<wrap>(%cd, bit)
+      %b = u64.and(%c1, 1:u64<wrap>)
+      %sh = u64.shl<wrap>(%b, %j)
+      yield %sh
+    }
+    yield %m
+  }
+  return (sx, sk, %sp1)
+}
+
+; 6. Escapes antes de cada grupo dentro de su superbloque (64 grupos).
+fn fe3_groups<R0, R1, R2, RG>(p0: slice<R0, shr, u64<wrap>>, p1: slice<R1, shr, u64<wrap>>, p2: slice<R2, shr, u64<wrap>>, gb: slice<RG, mut, u16<wrap>>, s0: st<R0>, s1: st<R1>, s2: st<R2>, sg: st<RG>) -> (s0': st<R0>, s1': st<R1>, s2': st<R2>, sg': st<RG>)
+where disjoint(R0, RG), disjoint(R1, RG), disjoint(R2, RG), len(p0) == len(gb), len(p1) == len(gb), len(p2) == len(gb)
+{
+  (%c, %s01, %sg1) = theta_seq<R0, RG>(in = (p0, s0), out = (gb, sg), segment = (64:u64<wrap>, %js), init = 0:u64<wrap>) |%g, %acc, %w0| {
+    %w01 = u64.and(%w0, p1[%g])
+    %e3 = u64.and(%w01, p2[%g])
+    %ce = u64.popcount(%e3)
+    %acc16 = cast<u16<wrap>>(%acc)
+    %acc1 = u64.add<wrap>(%acc, %ce)
+    yield (write_out = %acc16, next_acc = %acc1)
+  }
+  return (%s01, s1, s2, %sg1)
+}
+
+; 7. Escapes de cada superbloque.
+fn fe3_totals<R0, R1, R2, T>(p0: slice<R0, shr, u64<wrap>>, p1: slice<R1, shr, u64<wrap>>, p2: slice<R2, shr, u64<wrap>>, tot: slice<T, mut, u32<wrap>>, s0: st<R0>, s1: st<R1>, s2: st<R2>, st: st<T>) -> (s0': st<R0>, s1': st<R1>, s2': st<R2>, st': st<T>)
+where disjoint(R0, T), disjoint(R1, T), disjoint(R2, T)
+{
+  %ng = slice.len(p0)
+  %st1 = par_for<T>(out = (tot, st)) |%s| {
+    %g0 = u64.mul<wrap>(%s, 64:u64<wrap>)
+    %t = fold<+, u64<wrap>>(0:u64<wrap>..64:u64<wrap>, init = 0:u64<wrap>) |%q| {
+      %g = u64.add<wrap>(%g0, %q)
+      %in = u64.lt(%g, %ng)
+      %gg = select(%in, %g, 0:u64<wrap>)
+      %a01 = u64.and(p0[%gg], p1[%gg])
+      %a = u64.and(%a01, p2[%gg])
+      %pc = u64.popcount(%a)
+      %pc2 = select(%in, %pc, 0:u64<wrap>)
+      yield %pc2
+    }
+    %t32 = cast<u32<wrap>>(%t)
+    yield %t32
+  }
+  return (s0, s1, s2, %st1)
+}
+
+; 8. Suma acumulada exclusiva: escapes antes de cada superbloque.
+fn fe3_prefix<T, RB>(tot: slice<T, shr, u32<wrap>>, sb: slice<RB, mut, u32<wrap>>, st: st<T>, ssb: st<RB>) -> (st': st<T>, ssb': st<RB>)
+where disjoint(T, RB), len(tot) == len(sb)
+{
+  (%c, %st1, %ssb1) = theta_seq<T, RB>(in = (tot, st), out = (sb, ssb), init = 0:u32<wrap>) |%s, %acc, %t| {
+    %acc1 = u32.add<wrap>(%acc, %t)
+    yield (write_out = %acc, next_acc = %acc1)
+  }
+  return (%st1, %ssb1)
+}
+
+; 9. Lista de escapes, en orden. Devuelve cuántos hay.
+fn fe3_escapes<X, K, RE>(ex: slice<X, shr, u8<wrap>>, rk: slice<K, shr, u8<wrap>>, esc: slice<RE, mut, u8<wrap>>, sx: st<X>, sk: st<K>, se: st<RE>) -> (n: u64<wrap>, sx': st<X>, sk': st<K>, se': st<RE>)
+where disjoint(X, RE), disjoint(K, RE), len(rk) == 256
+{
+  (%ne, %sx1, %se1) = par_compact<X, RE>(in = (ex, sx), out = (esc, se)) |%i, %e| {
+    %isesc = u8.eq(rk[%e], 7:u8<wrap>)
+    yield (keep = %isesc, value = %e)
+  }
+  return (%ne, %sx1, sk, %se1)
+}
+
+; Descomprime todo el contenedor en out (len(out) == len(sm)). Va por grupos de 64 pesos
+; (un segmento del theta_seq, que se reparten entre hilos): el grupo carga una vez sus tres
+; planos y su contador de escapes, y cada peso saca su código del bit bajo de los planos, que
+; se desplazan, y cuenta sus escapes sin popcount.
+fn fe3_decode<RT, RS, R0, R1, R2, RG, RB, RE, RO>(
+  tab: slice<RT, shr, u8<wrap>>,
+  sm: slice<RS, shr, u8<wrap>>,
+  p0: slice<R0, shr, u64<wrap>>,
+  p1: slice<R1, shr, u64<wrap>>,
+  p2: slice<R2, shr, u64<wrap>>,
+  gb: slice<RG, shr, u16<wrap>>,
+  sb: slice<RB, shr, u32<wrap>>,
+  esc: slice<RE, shr, u8<wrap>>,
+  out: slice<RO, mut, u16<wrap>>,
+  ssm: st<RS>, so: st<RO>
+) -> (ssm': st<RS>, so': st<RO>)
+where disjoint(RT, RO), disjoint(RS, RO), disjoint(R0, RO), disjoint(R1, RO), disjoint(R2, RO), disjoint(RG, RO), disjoint(RB, RO), disjoint(RE, RO),
+      len(sm) == len(out), len(tab) == 8
+{
+  %ne = slice.len(esc)
+  %last = u64.sub<wrap>(%ne, 1:u64<wrap>)
+  (%a0, %a1, %a2, %ar, %s1, %s2) = theta_seq<RS, RO>(in = (sm, ssm), out = (out, so), segment = (64:u64<wrap>, %g), init = (p0[%g], p1[%g], p2[%g], gb[%g])) |%k, (%w0, %w1, %w2, %r), %s| {
+    %c0 = u64.and(%w0, 1:u64<wrap>)
+    %b1 = u64.and(%w1, 1:u64<wrap>)
+    %c1 = u64.shl<wrap>(%b1, 1:u64<wrap>)
+    %b2 = u64.and(%w2, 1:u64<wrap>)
+    %c2 = u64.shl<wrap>(%b2, 2:u64<wrap>)
+    %c01 = u64.or(%c0, %c1)
+    %c = u64.or(%c01, %c2)
+    %isesc = u64.eq(%c, 7:u64<wrap>)
+    %s12 = u64.shr<wrap>(%k, 12:u64<wrap>)
+    %rb = cast<u64<wrap>>(sb[%s12])
+    %rg = cast<u64<wrap>>(%r)
+    %ra = u64.add<wrap>(%rb, %rg)
+    %rr = u64.min(%ra, %last)
+    %ee = cast<u16<wrap>>(esc[%rr])
+    %te = cast<u16<wrap>>(tab[%c])
+    %e = select(%isesc, %ee, %te)
+    %s16 = cast<u16<wrap>>(%s)
+    %sg0 = u16.and(%s16, 128:u16<wrap>)
+    %sg = u16.shl<wrap>(%sg0, 8:u16<wrap>)
+    %mt = u16.and(%s16, 127:u16<wrap>)
+    %ex = u16.shl<wrap>(%e, 7:u16<wrap>)
+    %h0 = u16.or(%sg, %ex)
+    %h = u16.or(%h0, %mt)
+    %n0 = u64.shr<wrap>(%w0, 1:u64<wrap>)
+    %n1 = u64.shr<wrap>(%w1, 1:u64<wrap>)
+    %n2 = u64.shr<wrap>(%w2, 1:u64<wrap>)
+    %inc = select(%isesc, 1:u16<wrap>, 0:u16<wrap>)
+    %r1 = u16.add<wrap>(%r, %inc)
+    yield (write_out = %h, next_w0 = %n0, next_w1 = %n1, next_w2 = %n2, next_r = %r1)
+  }
+  return (%s1, %s2)
+}

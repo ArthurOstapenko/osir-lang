@@ -244,7 +244,13 @@ pub fn uninstall(name: &str, prefix: Option<&str>) -> Result<(), String> {
 type Resolved = (Origin, String, Option<String>, Option<String>);
 
 /// Los paquetes de este repositorio que se pueden pedir por su nombre, el de su `osir.json`.
-const PROPIOS: &[(&str, &str)] = &[("osir-llm", "ploybot-ai/osir-lang/engine"), ("osir-llm-cluster", "ploybot-ai/osir-lang/engine/cluster")];
+/// `osir-zstd` es otro nombre de `osir-lz4`, que trae los dos programas.
+const PROPIOS: &[(&str, &str)] = &[
+    ("osir-llm", "ploybot-ai/osir-lang/engine"),
+    ("osir-llm-cluster", "ploybot-ai/osir-lang/engine/cluster"),
+    ("osir-lz4", "ploybot-ai/osir-lang/lib/compress"),
+    ("osir-zstd", "ploybot-ai/osir-lang/lib/compress"),
+];
 
 fn resolve(repo: &str) -> Result<Resolved, String> {
     let base = |s: &str| {
@@ -1211,7 +1217,8 @@ mod tests {
             assert_eq!(resolve(nombre), resolve(donde), "{nombre}");
             assert_eq!(resolve(&format!("{nombre}@1.2.0")), resolve(&format!("{donde}@1.2.0")), "{nombre}");
             let dir = donde.strip_prefix("ploybot-ai/osir-lang/").unwrap();
-            assert_eq!(paquete::load_in(&raiz.join(dir).canonicalize().unwrap(), &raiz, "").unwrap().name, *nombre);
+            let suyo = if *nombre == "osir-zstd" { "osir-lz4" } else { nombre };
+            assert_eq!(paquete::load_in(&raiz.join(dir).canonicalize().unwrap(), &raiz, "").unwrap().name, suyo);
         }
         assert!(resolve("osir-llm-otro").is_err() && resolve("osir-llm/x").is_ok());
         assert_eq!(resolve("https://yo@gitlab.com/equipo/lz4.git").unwrap().2, None);

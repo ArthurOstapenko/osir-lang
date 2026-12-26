@@ -38,6 +38,7 @@ Both return 430. To inspect how OSIR handles a tensor graph, try `osirc plan exa
 | Compiler and verifier | `osirc verify`, `build-exe`, `build-lib` | [Language v1](spec/osir-v1.md) and [optimization recipes](spec/recipes.md) |
 | Interpreter | `osirc run` | [Interpreter and native fallback](spec/run.md) |
 | Native LLM runner and HTTP server | `osir-llm` | [Build and serve a model](engine/README.md) |
+| LZ4 and Zstandard | `lz4-osir`, `zstd-osir` | [Install the compression package](lib/compress/README.md) |
 | Compiler MCP server | `osirc mcp` | [Connect a client](docs/46-depurar-con-mcp.md) |
 | Distributed training | `solo`, `reparte`, `p2p.py` | [Native training](docs/51-entrenamiento-repartido.md) and [LoRA](examples/entrena/P2P.md) |
 | Distributed inference | `osir-llm-cluster` | [Run Glimmer across processes](docs/48-cluster.md) |

@@ -1,0 +1,13 @@
+{
+  "osir_package": 1,
+  "name": "osir-lz4",
+  "version": "0.1.0",
+  "description": "LZ4 y Zstandard escritos en OSIR, compatibles con liblz4 y zstd (osirc install ploybot-ai/osir-lang/lib/compress)",
+  "libraries": [
+    {"name": "lz4osir", "source": "lz4.osir", "threads": 8, "java_class": "Lz4Osir", "java_package": "org.osir.compress"}
+  ],
+  "programs": [
+    {"name": "lz4-osir", "osir": ["lz4.osir", "lz4_cli.osir"], "threads": 8},
+    {"name": "zstd-osir", "osir": ["zstd.osir", "zstd_cli.osir"], "threads": 8}
+  ]
+}

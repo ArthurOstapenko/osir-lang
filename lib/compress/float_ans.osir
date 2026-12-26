@@ -1,0 +1,394 @@
+module compress.float_ans v1
+
+; Codec de almacenamiento float_ans(bf16), sin pérdida (PLAN.md, «Compresión escrita en
+; OSIR»): el byte de signo y mantisa de cada peso va sin codificar; el exponente, con rANS
+; por bloques de B = 4096 pesos. Cada bloque es independiente (un segmento de theta_seq,
+; repartidos entre hilos) y lleva ocho estados intercalados: el peso k usa el estado
+; k mod 8, así la descodificación tiene ocho cadenas de dependencia en vez de una. El
+; backend desenrolla ocho veces los bucles que giran los estados (docs/07 §5.40): con
+; cuatro estados, la cadena de cada uno limitaba la velocidad.
+;
+; rANS: precisión de 12 bits (las frecuencias suman M = 4096), estado de 32 bits en
+; [L, 2^32) con L = 2^16 y palabras de 16 bits: cada símbolo emite o lee como mucho una
+; palabra. El compresor recorre cada bloque del último peso al primero y escribe las
+; palabras en ese orden; el descompresor va del primero al último y las lee hacia atrás.
+;
+; Contenedor para n pesos y NB = max(1, ceil(n / 4096)) bloques (al menos uno: el
+; descompresor lee los estados del bloque 0 antes de empezar, también con n = 0):
+;   freq: u16[256]   frecuencias normalizadas de cada exponente (suman 4096 si n > 0;
+;                    todo exponente que aparece tiene frecuencia >= 1)
+;   sm:   u8[n]      signo << 7 | mantisa
+;   xs:   u32[8·NB]  estados iniciales del descompresor: los del bloque j en xs[8j..8j+8)
+;                    (el k-ésimo, de los pesos k mod 8). fa_encode los recibe como u32 y
+;                    fa_decode como FaStates (la misma memoria, NB registros)
+;   ends: u64[NB]    fin (exclusivo) de las palabras de cada bloque dentro de words
+;   words: u16[W]    palabras rANS, bloque tras bloque (W >= 1; el compresor necesita
+;                    capacidad n + 1)
+; Total: 8 bits por peso + entropía del exponente + 40 bytes por bloque + 512 bytes.
+
+; Estados iniciales del descompresor en un bloque: el estado k lleva los pesos k mod 8.
+type FaStates = record<repr_c> {
+  x0: u32<wrap>,
+  x1: u32<wrap>,
+  x2: u32<wrap>,
+  x3: u32<wrap>,
+  x4: u32<wrap>,
+  x5: u32<wrap>,
+  x6: u32<wrap>,
+  x7: u32<wrap>,
+}
+
+; El compresor va por fases porque una función no puede leer con índice una región que
+; también escribe (E207): cada fase lee lo que escribió la anterior, con su token.
+fn fa_encode<RW, RF, RS, RX, RE, RD>(
+  w: slice<RW, shr, u16<wrap>>,
+  freq: slice<RF, mut, u16<wrap>>,
+  sm: slice<RS, mut, u8<wrap>>,
+  xs: slice<RX, mut, u32<wrap>>,
+  ends: slice<RE, mut, u64<wrap>>,
+  words: slice<RD, mut, u16<wrap>>,
+  sw: st<RW>, sf: st<RF>, ssm: st<RS>, tx: st<RX>, se: st<RE>, sd: st<RD>, world: st<world>
+) -> (n_words: u64<wrap>, sw': st<RW>, sf': st<RF>, ssm': st<RS>, tx': st<RX>, se': st<RE>, sd': st<RD>, world': st<world>)
+where disjoint(RW, RF), disjoint(RW, RS), disjoint(RW, RX), disjoint(RW, RE), disjoint(RW, RD),
+      disjoint(RF, RS), disjoint(RF, RX), disjoint(RF, RE), disjoint(RF, RD),
+      disjoint(RS, RX), disjoint(RS, RE), disjoint(RS, RD),
+      disjoint(RX, RE), disjoint(RX, RD), disjoint(RE, RD),
+      len(w) == len(sm), len(freq) == 256
+{
+  %n = slice.len(w)
+  %nb = slice.len(ends)
+  (%ex, %sx) = region.alloc<X>(%n, u8<wrap>)
+  (%hist, %sh) = region.alloc<H>(256:u64<wrap>, u64<wrap>)
+  %nf = slice.len(freq)
+  (%cum, %sc) = region.alloc<C>(%nf, u32<wrap>)
+  (%scr, %ss) = region.alloc<S>(%n, u64<wrap>)
+  (%cnt, %sn) = region.alloc<N>(%nb, u64<wrap>)
+  (%sw1, %sx1, %sh1) = call fa_scan<RW, X, H>(w, %ex, %hist, sw, %sx, %sh)
+  (%sh2, %sf1) = call fa_freq<H, RF>(%hist, freq, %n, %sh1, sf)
+  (%sf2, %sc1) = call fa_cum<RF, C>(freq, %cum, %sf1, %sc)
+  (%sw2, %ssm1) = call fa_signs<RW, RS>(w, sm, %sw1, ssm)
+  (%sx2, %sf3, %sc2, %ss1) = call fa_rans<X, RF, C, S>(%ex, freq, %cum, %scr, %sx1, %sf2, %sc1, %ss)
+  (%nw, %ss2, %sd1) = call fa_words<S, RD>(%scr, words, %ss1, sd)
+  (%ss3, %sn1) = call fa_counts<S, N>(%scr, %cnt, %ss2, %sn)
+  (%sn2, %se1) = call fa_ends<N, RE>(%cnt, ends, %sn1, se)
+  (%ss4, %tx1) = call fa_state<S, RX>(%scr, xs, %ss3, tx)
+  %w1 = region.escape(X -> world, %sx2, world)
+  %w2 = region.escape(H -> world, %sh2, %w1)
+  %w3 = region.escape(C -> world, %sc2, %w2)
+  %w4 = region.escape(S -> world, %ss4, %w3)
+  %w5 = region.escape(N -> world, %sn2, %w4)
+  return (%nw, %sw2, %sf3, %ssm1, %tx1, %se1, %sd1, %w5)
+}
+
+; 1. Exponente de cada peso (ex) e histograma de exponentes (hist, a cero al entrar).
+fn fa_scan<RW, X, H>(w: slice<RW, shr, u16<wrap>>, ex: slice<X, mut, u8<wrap>>, hist: slice<H, mut, u64<wrap>>, sw: st<RW>, sx: st<X>, sh: st<H>) -> (sw': st<RW>, sx': st<X>, sh': st<H>)
+where disjoint(RW, X), disjoint(RW, H), disjoint(X, H), len(w) == len(ex), len(hist) == 256
+{
+  (%sh1, %sw1, %sx1) = theta_seq<RW, X>(in = (w, sw), out = (ex, sx), init = sh) |%i, %st, %x| {
+    %e0 = u16.shr<wrap>(%x, 7:u16<wrap>)
+    %e1 = u16.and(%e0, 255:u16<wrap>)
+    %e = cast<u8<wrap>>(%e1)
+    %k = cast<u64<wrap>>(%e1)
+    (%c, %st1) = load<H>(hist, %k, %st)
+    %c1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %st2 = store<H>(hist, %k, %c1, %st1)
+    yield (write_out = %e, next_acc = %st2)
+  }
+  return (%sw1, %sx1, %sh1)
+}
+
+; 2. Frecuencias normalizadas a 4096: cada exponente presente recibe 1 + c (4096 - k) / n
+;    (k exponentes distintos), así ninguno se queda en 0 y la suma no pasa de 4096; lo que
+;    falta va al más frecuente (empates, el de mayor valor).
+fn fa_freq<H, RF>(hist: slice<H, shr, u64<wrap>>, freq: slice<RF, mut, u16<wrap>>, n: u64<wrap>, sh: st<H>, sf: st<RF>) -> (sh': st<H>, sf': st<RF>)
+where disjoint(H, RF), len(hist) == 256, len(freq) == 256
+{
+  %k = fold<+, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%s| {
+    %live = u64.gt(hist[%s], 0:u64<wrap>)
+    %one = select(%live, 1:u64<wrap>, 0:u64<wrap>)
+    yield %one
+  }
+  %nn = u64.max(n, 1:u64<wrap>)
+  %room = u64.sub<wrap>(4096:u64<wrap>, %k)
+  %sum = fold<+, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%s| {
+    %c = cast<u64<wrap>>(hist[%s])
+    %live = u64.gt(%c, 0:u64<wrap>)
+    %cr = u64.mul<wrap>(%c, %room)
+    %q = u64.div<wrap>(%cr, %nn)
+    %f = u64.add<wrap>(%q, 1:u64<wrap>)
+    %t = select(%live, %f, 0:u64<wrap>)
+    yield %t
+  }
+  %best = fold<max, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%s| {
+    %c = cast<u64<wrap>>(hist[%s])
+    %c8 = u64.shl<wrap>(%c, 8:u64<wrap>)
+    %key = u64.or(%c8, %s)
+    yield %key
+  }
+  %arg = u64.and(%best, 255:u64<wrap>)
+  %some = u64.gt(n, 0:u64<wrap>)
+  %rest0 = u64.sub<wrap>(4096:u64<wrap>, %sum)
+  %rest = select(%some, %rest0, 0:u64<wrap>)
+  %sf1 = par_for<RF>(out = (freq, sf)) |%s| {
+    %c = cast<u64<wrap>>(hist[%s])
+    %live = u64.gt(%c, 0:u64<wrap>)
+    %cr = u64.mul<wrap>(%c, %room)
+    %q = u64.div<wrap>(%cr, %nn)
+    %f = u64.add<wrap>(%q, 1:u64<wrap>)
+    %t = select(%live, %f, 0:u64<wrap>)
+    %top = u64.eq(%s, %arg)
+    %add = select(%top, %rest, 0:u64<wrap>)
+    %t2 = u64.add<wrap>(%t, %add)
+    %t16 = cast<u16<wrap>>(%t2)
+    yield %t16
+  }
+  return (sh, %sf1)
+}
+
+; 3. Frecuencia acumulada exclusiva (cum[s] = suma de freq[0..s)).
+fn fa_cum<RF, C>(freq: slice<RF, shr, u16<wrap>>, cum: slice<C, mut, u32<wrap>>, sf: st<RF>, sc: st<C>) -> (sf': st<RF>, sc': st<C>)
+where disjoint(RF, C), len(freq) == len(cum)
+{
+  (%c, %sf1, %sc1) = theta_seq<RF, C>(in = (freq, sf), out = (cum, sc), init = 0:u32<wrap>) |%s, %acc, %f| {
+    %f32 = cast<u32<wrap>>(%f)
+    %acc1 = u32.add<wrap>(%acc, %f32)
+    yield (write_out = %acc, next_acc = %acc1)
+  }
+  return (%sf1, %sc1)
+}
+
+; 4. Signo y mantisa: un byte por peso.
+fn fa_signs<RW, RS>(w: slice<RW, shr, u16<wrap>>, sm: slice<RS, mut, u8<wrap>>, sw: st<RW>, ssm: st<RS>) -> (sw': st<RW>, ssm': st<RS>)
+where disjoint(RW, RS), len(w) == len(sm)
+{
+  (%sw1, %ssm1) = par_map<RW, RS>(in = (w, sw), out = (sm, ssm)) |%i, %x| {
+    %hi = u16.shr<wrap>(%x, 8:u16<wrap>)
+    %sg0 = u16.and(%hi, 128:u16<wrap>)
+    %mt = u16.and(%x, 127:u16<wrap>)
+    %b = u16.or(%sg0, %mt)
+    %b8 = cast<u8<wrap>>(%b)
+    yield %b8
+  }
+  return (%sw1, %ssm1)
+}
+
+; 5. rANS por bloques. El paso t del bloque j codifica el peso l = len - 1 - t del bloque
+;    (del último al primero) con el estado l mod 8, que va delante en la rotación de los
+;    ocho acumuladores. scr[i] = palabra | emitida << 16 | estado final << 32 (el estado
+;    final solo en los pasos de los pesos 0..7 del bloque, que son la última vez que se toca
+;    cada estado).
+fn fa_rans<X, RF, C, S>(ex: slice<X, shr, u8<wrap>>, freq: slice<RF, shr, u16<wrap>>, cum: slice<C, shr, u32<wrap>>, scr: slice<S, mut, u64<wrap>>, sx: st<X>, sf: st<RF>, sc: st<C>, ss: st<S>) -> (sx': st<X>, sf': st<RF>, sc': st<C>, ss': st<S>)
+where disjoint(X, S), disjoint(RF, S), disjoint(C, S), len(ex) == len(scr), len(freq) == 256, len(cum) == 256
+{
+  %n = slice.len(ex)
+  (%a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %sx1, %ss1) = theta_seq<X, S>(in = (ex, sx), out = (scr, ss), segment = (4096:u64<wrap>, %j), init = (65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>, 65536:u64<wrap>)) |%i, (%x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7), %v| {
+    %b0 = u64.mul<wrap>(%j, 4096:u64<wrap>)
+    %rem = u64.sub<wrap>(%n, %b0)
+    %len = u64.min(%rem, 4096:u64<wrap>)
+    %t = u64.sub<wrap>(%i, %b0)
+    %lm1 = u64.sub<wrap>(%len, 1:u64<wrap>)
+    %l = u64.sub<wrap>(%lm1, %t)
+    %si = u64.add<wrap>(%b0, %l)
+    %e = cast<u64<wrap>>(ex[%si])
+    %f = cast<u64<wrap>>(freq[%e])
+    %c = cast<u64<wrap>>(cum[%e])
+    %xmax = u64.shl<wrap>(%f, 20:u64<wrap>)
+    %big = u64.ge(%x0, %xmax)
+    %lo = u64.and(%x0, 65535:u64<wrap>)
+    %word = select(%big, %lo, 0:u64<wrap>)
+    %xs = u64.shr<wrap>(%x0, 16:u64<wrap>)
+    %xr = select(%big, %xs, %x0)
+    %q = u64.div<wrap>(%xr, %f)
+    %r = u64.rem<wrap>(%xr, %f)
+    %q12 = u64.shl<wrap>(%q, 12:u64<wrap>)
+    %xq = u64.add<wrap>(%q12, %r)
+    %xn = u64.add<wrap>(%xq, %c)
+    %fin = u64.lt(%l, 8:u64<wrap>)
+    %xh = u64.shl<wrap>(%xn, 32:u64<wrap>)
+    %hi = select(%fin, %xh, 0:u64<wrap>)
+    %flag = select(%big, 65536:u64<wrap>, 0:u64<wrap>)
+    %o0 = u64.or(%word, %flag)
+    %o = u64.or(%o0, %hi)
+    yield (write_out = %o, next_x0 = %x1, next_x1 = %x2, next_x2 = %x3, next_x3 = %x4, next_x4 = %x5, next_x5 = %x6, next_x6 = %x7, next_x7 = %xn)
+  }
+  return (%sx1, sf, sc, %ss1)
+}
+
+; 6. Palabras emitidas, en orden: bloque tras bloque y, dentro, en el orden del compresor.
+fn fa_words<S, RD>(scr: slice<S, shr, u64<wrap>>, words: slice<RD, mut, u16<wrap>>, ss: st<S>, sd: st<RD>) -> (n: u64<wrap>, ss': st<S>, sd': st<RD>)
+where disjoint(S, RD)
+{
+  (%nw, %ss1, %sd1) = par_compact<S, RD>(in = (scr, ss), out = (words, sd)) |%i, %o| {
+    %fl = u64.and(%o, 65536:u64<wrap>)
+    %emit = u64.ne(%fl, 0:u64<wrap>)
+    %w16 = cast<u16<wrap>>(%o)
+    yield (keep = %emit, value = %w16)
+  }
+  return (%nw, %ss1, %sd1)
+}
+
+; 7. Palabras de cada bloque.
+fn fa_counts<S, N>(scr: slice<S, shr, u64<wrap>>, cnt: slice<N, mut, u64<wrap>>, ss: st<S>, sn: st<N>) -> (ss': st<S>, sn': st<N>)
+where disjoint(S, N)
+{
+  %n = slice.len(scr)
+  %sn1 = par_for<N>(out = (cnt, sn)) |%j| {
+    %b0 = u64.mul<wrap>(%j, 4096:u64<wrap>)
+    %c = fold<+, u64<wrap>>(0:u64<wrap>..4096:u64<wrap>, init = 0:u64<wrap>) |%t| {
+      %k = u64.add<wrap>(%b0, %t)
+      %in = u64.lt(%k, %n)
+      %fl = gamma(%in, then = {
+        %o = u64.shr<wrap>(scr[%k], 16:u64<wrap>)
+        %b = u64.and(%o, 1:u64<wrap>)
+        yield %b
+      }, else = {
+        yield 0:u64<wrap>
+      })
+      yield %fl
+    }
+    yield %c
+  }
+  return (ss, %sn1)
+}
+
+; 8. Fin de las palabras de cada bloque: suma acumulada inclusiva.
+fn fa_ends<N, RE>(cnt: slice<N, shr, u64<wrap>>, ends: slice<RE, mut, u64<wrap>>, sn: st<N>, se: st<RE>) -> (sn': st<N>, se': st<RE>)
+where disjoint(N, RE), len(cnt) == len(ends)
+{
+  (%c, %sn1, %se1) = theta_seq<N, RE>(in = (cnt, sn), out = (ends, se), init = 0:u64<wrap>) |%j, %acc, %v| {
+    %acc1 = u64.add<wrap>(%acc, %v)
+    yield (write_out = %acc1, next_acc = %acc1)
+  }
+  return (%sn1, %se1)
+}
+
+; 9. Estados finales de cada bloque (iniciales del descompresor): xs[8j + k] lo dejó el
+;    paso del peso k del bloque j. Un bloque con k pesos o menos no usa el estado k: queda
+;    en L.
+fn fa_state<S, RX>(scr: slice<S, shr, u64<wrap>>, xs: slice<RX, mut, u32<wrap>>, ss: st<S>, tx: st<RX>) -> (ss': st<S>, tx': st<RX>)
+where disjoint(S, RX)
+{
+  %n = slice.len(scr)
+  %tx1 = par_for<RX>(out = (xs, tx)) |%q| {
+    %j = u64.shr<wrap>(%q, 3:u64<wrap>)
+    %k = u64.and(%q, 7:u64<wrap>)
+    %b0 = u64.mul<wrap>(%j, 4096:u64<wrap>)
+    %inb = u64.lt(%b0, %n)
+    %rem0 = u64.sub<wrap>(%n, %b0)
+    %rem = select(%inb, %rem0, 0:u64<wrap>)
+    %len = u64.min(%rem, 4096:u64<wrap>)
+    %has = u64.lt(%k, %len)
+    %v = gamma(%has, then = {
+      %lm1 = u64.sub<wrap>(%len, 1:u64<wrap>)
+      %t = u64.sub<wrap>(%lm1, %k)
+      %idx = u64.add<wrap>(%b0, %t)
+      %o = u64.shr<wrap>(scr[%idx], 32:u64<wrap>)
+      %o32 = cast<u32<wrap>>(%o)
+      yield %o32
+    }, else = {
+      yield 65536:u32<wrap>
+    })
+    yield %v
+  }
+  return (ss, %tx1)
+}
+
+; Descomprime todo el contenedor en out (len(out) == len(sm)). Construye la tabla de
+; descodificación (una entrada por cada uno de los 4096 restos del estado) y recorre los
+; bloques en paralelo.
+fn fa_decode<RF, RS, RX, RE, RD, RO>(
+  freq: slice<RF, shr, u16<wrap>>,
+  sm: slice<RS, shr, u8<wrap>>,
+  xs: slice<RX, shr, FaStates>,
+  ends: slice<RE, shr, u64<wrap>>,
+  words: slice<RD, shr, u16<wrap>>,
+  out: slice<RO, mut, u16<wrap>>,
+  sf: st<RF>, ssm: st<RS>, so: st<RO>, world: st<world>
+) -> (sf': st<RF>, ssm': st<RS>, so': st<RO>, world': st<world>)
+where disjoint(RF, RO), disjoint(RS, RO), disjoint(RX, RO), disjoint(RE, RO), disjoint(RD, RO),
+      len(sm) == len(out), len(freq) == 256
+{
+  %nf = slice.len(freq)
+  (%cum, %sc) = region.alloc<C>(%nf, u32<wrap>)
+  (%tbl, %st) = region.alloc<T>(4096:u64<wrap>, u32<wrap>)
+  (%sf1, %sc1) = call fa_cum<RF, C>(freq, %cum, sf, %sc)
+  (%sf2, %sc2, %st1) = call fa_table<RF, C, T>(freq, %cum, %tbl, %sf1, %sc1, %st)
+  (%st2, %ssm1, %so1) = call fa_run<T, RS, RX, RE, RD, RO>(%tbl, sm, xs, ends, words, out, %st1, ssm, so)
+  %w1 = region.escape(C -> world, %sc2, world)
+  %w2 = region.escape(T -> world, %st2, %w1)
+  return (%sf2, %ssm1, %so1, %w2)
+}
+
+; Tabla de descodificación: para el resto r (0..4095), el símbolo s con
+; cum[s] <= r < cum[s] + freq[s], empaquetado como s | (r - cum[s]) << 8 | (freq[s] - 1) << 20.
+fn fa_table<RF, C, T>(freq: slice<RF, shr, u16<wrap>>, cum: slice<C, shr, u32<wrap>>, tbl: slice<T, mut, u32<wrap>>, sf: st<RF>, sc: st<C>, st: st<T>) -> (sf': st<RF>, sc': st<C>, st': st<T>)
+where disjoint(RF, T), disjoint(C, T), len(freq) == 256, len(cum) == 256
+{
+  %st1 = par_for<T>(out = (tbl, st)) |%r| {
+    %r32 = cast<u32<wrap>>(%r)
+    %s = fold<max, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%u| {
+      %live = u16.gt(freq[%u], 0:u16<wrap>)
+      %le = u32.le(cum[%u], %r32)
+      %ok = bool.and(%live, %le)
+      %x = select(%ok, %u, 0:u64<wrap>)
+      yield %x
+    }
+    %f = cast<u32<wrap>>(freq[%s])
+    %c = u32.or(cum[%s], 0:u32<wrap>)
+    %b = u32.sub<wrap>(%r32, %c)
+    %fm1 = u32.sub<wrap>(%f, 1:u32<wrap>)
+    %s32 = cast<u32<wrap>>(%s)
+    %b8 = u32.shl<wrap>(%b, 8:u32<wrap>)
+    %f20 = u32.shl<wrap>(%fm1, 20:u32<wrap>)
+    %e0 = u32.or(%s32, %b8)
+    %e = u32.or(%e0, %f20)
+    yield %e
+  }
+  return (sf, sc, %st1)
+}
+
+; Bucle de descodificación: un segmento por bloque. El estado del peso actual va delante
+; en la rotación; tras descodificarlo, si baja de L lee la palabra anterior a p.
+fn fa_run<T, RS, RX, RE, RD, RO>(
+  tbl: slice<T, shr, u32<wrap>>,
+  sm: slice<RS, shr, u8<wrap>>,
+  xs: slice<RX, shr, FaStates>,
+  ends: slice<RE, shr, u64<wrap>>,
+  words: slice<RD, shr, u16<wrap>>,
+  out: slice<RO, mut, u16<wrap>>,
+  st: st<T>, ssm: st<RS>, so: st<RO>
+) -> (st': st<T>, ssm': st<RS>, so': st<RO>)
+where disjoint(T, RO), disjoint(RS, RO), disjoint(RX, RO), disjoint(RE, RO), disjoint(RD, RO),
+      len(sm) == len(out), len(tbl) == 4096
+{
+  (%a0, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %ap, %ssm1, %so1) = theta_seq<RS, RO>(in = (sm, ssm), out = (out, so), segment = (4096:u64<wrap>, %j), init = (xs[%j].x0, xs[%j].x1, xs[%j].x2, xs[%j].x3, xs[%j].x4, xs[%j].x5, xs[%j].x6, xs[%j].x7, ends[%j])) |%i, (%x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7, %p), %s| {
+    %slot = u32.and(%x0, 4095:u32<wrap>)
+    %d = u32.or(tbl[%slot], 0:u32<wrap>)
+    %sym = u32.and(%d, 255:u32<wrap>)
+    %b0 = u32.shr<wrap>(%d, 8:u32<wrap>)
+    %bias = u32.and(%b0, 4095:u32<wrap>)
+    %fm1 = u32.shr<wrap>(%d, 20:u32<wrap>)
+    %f = u32.add<wrap>(%fm1, 1:u32<wrap>)
+    %xh = u32.shr<wrap>(%x0, 12:u32<wrap>)
+    %xm = u32.mul<wrap>(%f, %xh)
+    %xd = u32.add<wrap>(%xm, %bias)
+    %need = u32.lt(%xd, 65536:u32<wrap>)
+    %pm = u64.sub<wrap>(%p, 1:u64<wrap>)
+    %idx = select(%need, %pm, 0:u64<wrap>)
+    %wd = cast<u32<wrap>>(words[%idx])
+    %xs = u32.shl<wrap>(%xd, 16:u32<wrap>)
+    %xa = u32.or(%xs, %wd)
+    %xn = select(%need, %xa, %xd)
+    %p1 = select(%need, %pm, %p)
+    %s16 = cast<u16<wrap>>(%s)
+    %sg0 = u16.and(%s16, 128:u16<wrap>)
+    %sg = u16.shl<wrap>(%sg0, 8:u16<wrap>)
+    %mt = u16.and(%s16, 127:u16<wrap>)
+    %e16 = cast<u16<wrap>>(%sym)
+    %ex = u16.shl<wrap>(%e16, 7:u16<wrap>)
+    %h0 = u16.or(%sg, %ex)
+    %h = u16.or(%h0, %mt)
+    yield (write_out = %h, next_x0 = %x1, next_x1 = %x2, next_x2 = %x3, next_x3 = %x4, next_x4 = %x5, next_x5 = %x6, next_x6 = %x7, next_x7 = %xn, next_p = %p1)
+  }
+  return (st, %ssm1, %so1)
+}

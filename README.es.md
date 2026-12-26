@@ -32,6 +32,10 @@ osirc plan examples/demand.osir
 
 El último comando muestra qué filas necesita un grafo de atención. Para comprobar el compilador y el intérprete ejecuta `cargo test --locked --workspace`. Algunas pruebas necesitan abrir puertos locales y lanzar procesos.
 
+## Comprimir ficheros
+
+`lz4-osir` y `zstd-osir` están escritos en OSIR y se entienden con `lz4` y `zstd`. Se instalan con `osirc install ploybot-ai/osir-lang/lib/compress`. La [guía del paquete](lib/compress/README.es.md) explica cómo usarlos y cómo llamar a la biblioteca LZ4 desde C, Java y Rust.
+
 ## Inferencia y depuración
 
 - [Ejecutor de modelos](engine/README.md). Instala `osir-llm` y consulta los modelos disponibles con `osir-llm --lista`. El servidor nativo funciona sin Python.

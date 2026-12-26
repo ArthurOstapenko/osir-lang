@@ -28,6 +28,7 @@ Las bibliotecas se compilan con `osirc build-lib`, así que salen para la CPU de
 | `github.com/propietario/repositorio` | Lo mismo. |
 | `https://github.com/propietario/repositorio[.git]` | Lo mismo. Una página de GitHub (`/tree/dev`, `/blob/…`) es un error: la rama va en `@` o `--ref`. |
 | `osir-llm`, `osir-llm-cluster` | Los paquetes de OSIR, por su nombre: `ploybot-ai/osir-lang/engine` y `ploybot-ai/osir-lang/engine/cluster`. También con `@REV`. |
+| `osir-lz4`, `osir-zstd` | El mismo paquete, [`lib/compress`](../lib/compress/), con los programas `lz4-osir` y `zstd-osir`. Solo en las versiones posteriores a la 1.0.0; con ella, `ploybot-ai/osir-lang/lib/compress`. Se desinstala como `osir-lz4`. |
 | `propietario/repositorio/DIR` (en cualquiera de las tres formas de GitHub) | El paquete del subdirectorio `DIR`, como `--path=DIR`. |
 | Cualquiera de las anteriores con `@REV` al final | La rama, etiqueta o revisión `REV`, como `--ref=REV`. También en otras URL `https://`. La `@` de `git@host:ruta` o de un usuario en la URL no cuenta. |
 | Otra URL de git (`https://`, `ssh://`, `git://`, `file://`, `git@host:ruta`) | Se clona tal cual. |

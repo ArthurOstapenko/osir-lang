@@ -1,0 +1,372 @@
+module compress.lz4d v1
+
+; `lz4 -d ENTRADA SALIDA` escrito en OSIR (spec/io.md, fase 1). Lee un fichero con el
+; formato de marco de LZ4 (el de la orden lz4), lo descomprime con lz4_decode
+; (lz4.osir, bloques en paralelo) por trozos de 4 MiB en dos búferes que se turnan, y
+; escribe cada trozo en segundo plano mientras descomprime el siguiente. Aún no hay import: se compila
+; junto con lz4.osir (benchmarks/lz4/build_lz4d.sh).
+;
+; Marcos que acepta: bloques de 64 KiB (-B4) independientes y sin sumas de comprobación
+; (--no-frame-crc), que es lo que lz4_decode sabe leer. Sin textos todavía, los errores
+; salen en el código de salida:
+;   0  bien
+;   1  error de E/S (abrir, proyectar, escribir o cerrar)
+;   2  uso: lz4d ENTRADA SALIDA
+;   3  el fichero no es un marco LZ4 o no está completo
+;   4  marco válido que lz4d aún no sabe leer (otros bloques, sumas, bloques sin comprimir)
+
+; Entero de 4 bytes little endian en x[p..p+4).
+fn lz4d_u32<F>(x: slice<F, shr, u8<wrap>>, p: u64<wrap>) -> (v: u64<wrap>)
+{
+  %b0 = cast<u64<wrap>>(x[p])
+  %p1 = u64.add<wrap>(p, 1:u64<wrap>)
+  %b1 = cast<u64<wrap>>(x[%p1])
+  %p2 = u64.add<wrap>(p, 2:u64<wrap>)
+  %b2 = cast<u64<wrap>>(x[%p2])
+  %p3 = u64.add<wrap>(p, 3:u64<wrap>)
+  %b3 = cast<u64<wrap>>(x[%p3])
+  %s1 = u64.shl<wrap>(%b1, 8:u64<wrap>)
+  %s2 = u64.shl<wrap>(%b2, 16:u64<wrap>)
+  %s3 = u64.shl<wrap>(%b3, 24:u64<wrap>)
+  %o1 = u64.or(%b0, %s1)
+  %o2 = u64.or(%s2, %s3)
+  %v = u64.or(%o1, %o2)
+  return (%v)
+}
+
+; Cabecera del marco. Devuelve dónde empieza el primer bloque (7 o más) o el código de
+; error (3 o 4).
+fn lz4d_header<F>(x: slice<F, shr, u8<wrap>>) -> (pos: u64<wrap>)
+{
+  %m = slice.len(x)
+  %big = u64.ge(%m, 7:u64<wrap>)
+  %pos = gamma(%big, then = {
+    %magic = call lz4d_u32<F>(x, 0:u64<wrap>)
+    %is_lz4 = u64.eq(%magic, 407708164:u64<wrap>)
+    %flg = cast<u64<wrap>>(x[4:u64<wrap>])
+    %bd = cast<u64<wrap>>(x[5:u64<wrap>])
+    ; Versión 01, bloques independientes, sin suma por bloque ni diccionario.
+    %fixed = u64.and(%flg, 243:u64<wrap>)
+    %flg_ok = u64.eq(%fixed, 96:u64<wrap>)
+    ; Sin suma del contenido.
+    %csum = u64.and(%flg, 4:u64<wrap>)
+    %csum_ok = u64.eq(%csum, 0:u64<wrap>)
+    ; Bloques de 64 KiB.
+    %bd_ok = u64.eq(%bd, 64:u64<wrap>)
+    %csize = u64.and(%flg, 8:u64<wrap>)
+    %has_size = u64.ne(%csize, 0:u64<wrap>)
+    %hdr = select(%has_size, 15:u64<wrap>, 7:u64<wrap>)
+    %fits = u64.le(%hdr, %m)
+    %a = bool.and(%flg_ok, %csum_ok)
+    %known = bool.and(%a, %bd_ok)
+    %c4 = select(%known, %hdr, 4:u64<wrap>)
+    %c3 = select(%fits, %c4, 3:u64<wrap>)
+    %c = select(%is_lz4, %c3, 3:u64<wrap>)
+    yield %c
+  }, else = {
+    yield 3:u64<wrap>
+  })
+  return (%pos)
+}
+
+; Recorre los bloques desde pos hasta la marca de fin. Escribe en meta [0] el inicio
+; de datos y [1] el tamaño comprimido del último bloque (sin segunda pasada). Devuelve
+; cuántos hay o, si falla, 2^63 + código (3 cortado/sin fin, 4 bloque sin comprimir).
+fn lz4d_scan<F, M>(x: slice<F, shr, u8<wrap>>, pos: u64<wrap>, meta: slice<M, mut, u64<wrap>>, sm: st<M>) -> (nb: u64<wrap>, sm': st<M>)
+where disjoint(F, M)
+{
+  %m = slice.len(x)
+  %steps = u64.shr<wrap>(%m, 2:u64<wrap>)
+  %max = u64.add<wrap>(%steps, 1:u64<wrap>)
+  (%p, %nb, %last, %size, %code) = theta_while(max = %max, init = (pos, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 3:u32<wrap>)) |%k, (%q, %n, %l, %s, %c)| {
+    %q4 = u64.add<wrap>(%q, 4:u64<wrap>)
+    %room = u64.le(%q4, %m)
+    %at = select(%room, %q, 0:u64<wrap>)
+    %v0 = call lz4d_u32<F>(x, %at)
+    %v = select(%room, %v0, 0:u64<wrap>)
+    %end = u64.eq(%v, 0:u64<wrap>)
+    %raw = u64.ge(%v, 2147483648:u64<wrap>)
+    %bs = u64.and(%v, 2147483647:u64<wrap>)
+    %next = u64.add<wrap>(%q4, %bs)
+    %inside = u64.le(%next, %m)
+    ; Sigue si hay un bloque comprimido entero.
+    %blk_ok = bool.and(%room, %inside)
+    %not_end = bool.not(%end)
+    %not_raw = bool.not(%raw)
+    %ok1 = bool.and(%blk_ok, %not_end)
+    %more = bool.and(%ok1, %not_raw)
+    %ninc = u64.add<wrap>(%n, 1:u64<wrap>)
+    %n1 = select(%more, %ninc, %n)
+    %l1 = select(%more, %q4, %l)
+    %s1 = select(%more, %bs, %s)
+    ; Al parar: 0 en la marca de fin (y nada detrás), 4 con un bloque sin comprimir, 3 si no.
+    %fin = bool.and(%room, %end)
+    %tail_ok = u64.eq(%q4, %m)
+    %clean = bool.and(%fin, %tail_ok)
+    %raw_here = bool.and(%blk_ok, %raw)
+    %craw = select(%raw_here, 4:u32<wrap>, 3:u32<wrap>)
+    %cstop = select(%clean, 0:u32<wrap>, %craw)
+    %c1 = select(%more, %c, %cstop)
+    yield (continue = %more, next_q = %next, next_n = %n1, next_l = %l1, next_s = %s1, next_c = %c1)
+  }
+  %ok = u32.eq(%code, 0:u32<wrap>)
+  %c64 = cast<u64<wrap>>(%code)
+  %bad = u64.or(%c64, 9223372036854775808:u64<wrap>)
+  %r = select(%ok, %nb, %bad)
+  %sm1 = store<M>(meta, 0:u64<wrap>, %last, sm)
+  %sm2 = store<M>(meta, 1:u64<wrap>, %size, %sm1)
+  return (%r, %sm2)
+}
+
+; Bytes que da un bloque LZ4 de x[b..e): suma de literales y coincidencias. Recorre las
+; secuencias sin escribir nada. Si el bloque está mal formado da 2^64 - 1.
+fn lz4d_block_len<F>(x: slice<F, shr, u8<wrap>>, b: u64<wrap>, e: u64<wrap>) -> (n: u64<wrap>)
+{
+  %m = slice.len(x)
+  %span = u64.sub<wrap>(e, b)
+  %max = u64.add<wrap>(%span, 1:u64<wrap>)
+  (%p, %total, %good, %open) = theta_while(max = %max, init = (b, 0:u64<wrap>, true, true)) |%k, (%q, %acc, %g, %o)| {
+    %in = u64.lt(%q, e)
+    %at = select(%in, %q, b)
+    %t = cast<u64<wrap>>(x[%at])
+    %q1 = u64.add<wrap>(%q, 1:u64<wrap>)
+    %ln = u64.shr<wrap>(%t, 4:u64<wrap>)
+    %mn = u64.and(%t, 15:u64<wrap>)
+    %long = u64.eq(%ln, 15:u64<wrap>)
+    (%q2, %lx) = gamma(%long, then = {
+      (%pe, %ae) = theta_while(max = %max, init = (%q1, 0:u64<wrap>)) |%r, (%pp, %aa)| {
+        %inb = u64.lt(%pp, e)
+        %pat = select(%inb, %pp, b)
+        %bb = cast<u64<wrap>>(x[%pat])
+        %v = select(%inb, %bb, 0:u64<wrap>)
+        %a1 = u64.add<wrap>(%aa, %v)
+        %more = u64.eq(%v, 255:u64<wrap>)
+        %p1 = u64.add<wrap>(%pp, 1:u64<wrap>)
+        yield (continue = %more, next_pp = %p1, next_aa = %a1)
+      }
+      yield (%pe, %ae)
+    }, else = {
+      yield (%q1, 0:u64<wrap>)
+    })
+    %lit = u64.add<wrap>(%ln, %lx)
+    %ql = u64.add<wrap>(%q2, %lit)
+    ; La última secuencia acaba justo en e y solo tiene literales.
+    %last = u64.ge(%ql, e)
+    %exact = u64.eq(%ql, e)
+    %qo = u64.add<wrap>(%ql, 2:u64<wrap>)
+    %longm = u64.eq(%mn, 15:u64<wrap>)
+    (%q3, %mx) = gamma(%longm, then = {
+      (%pe, %ae) = theta_while(max = %max, init = (%qo, 0:u64<wrap>)) |%r, (%pp, %aa)| {
+        %inb = u64.lt(%pp, e)
+        %pat = select(%inb, %pp, b)
+        %bb = cast<u64<wrap>>(x[%pat])
+        %v = select(%inb, %bb, 0:u64<wrap>)
+        %a1 = u64.add<wrap>(%aa, %v)
+        %more = u64.eq(%v, 255:u64<wrap>)
+        %p1 = u64.add<wrap>(%pp, 1:u64<wrap>)
+        yield (continue = %more, next_pp = %p1, next_aa = %a1)
+      }
+      yield (%pe, %ae)
+    }, else = {
+      yield (%qo, 0:u64<wrap>)
+    })
+    %m4 = u64.add<wrap>(%mn, 4:u64<wrap>)
+    %ml = u64.add<wrap>(%m4, %mx)
+    %seq = u64.add<wrap>(%lit, %ml)
+    %acc_mid = u64.add<wrap>(%acc, %seq)
+    %acc_end = u64.add<wrap>(%acc, %lit)
+    %acc1 = select(%last, %acc_end, %acc_mid)
+    %q4 = select(%last, %ql, %q3)
+    %g1 = select(%last, %exact, %in)
+    %go = bool.not(%last)
+    %g2 = bool.and(%g, %g1)
+    %cont = bool.and(%go, %g2)
+    yield (continue = %cont, next_q = %q4, next_acc = %acc1, next_g = %g2, next_o = %go)
+  }
+  ; Si el bucle acabó sin ver la última secuencia, el bloque está cortado.
+  %closed = bool.not(%open)
+  %ok = bool.and(%good, %closed)
+  %r = select(%ok, %total, 18446744073709551615:u64<wrap>)
+  return (%r)
+}
+
+; Descomprime el trozo k (bloques [64k, 64k + 64), salida [k * 4 MiB, ...)) en buf.
+; Devuelve sus bytes: 0 si k ya pasa del último trozo.
+fn lz4d_chunk<SF, F, B>(sf: slice<SF, shr, u64<wrap>>, x: slice<F, shr, u8<wrap>>, buf: slice<B, mut, u8<wrap>>, k: u64<wrap>, nb: u64<wrap>, n: u64<wrap>, ss: st<SF>, sb: st<B>, w: st<world>) -> (len: u64<wrap>, ss': st<SF>, sb': st<B>, w': st<world>)
+where disjoint(SF, B), disjoint(F, B)
+{
+  %b0 = u64.shl<wrap>(k, 6:u64<wrap>)
+  %inside = u64.lt(%b0, nb)
+  (%len, %ss9, %sb9, %w9) = gamma(%inside, then = {
+    %left = u64.sub<wrap>(nb, %b0)
+    %cnt = u64.min(%left, 64:u64<wrap>)
+    %o0 = u64.shl<wrap>(%b0, 16:u64<wrap>)
+    %orest = u64.sub<wrap>(n, %o0)
+    %olen = u64.min(%orest, 4194304:u64<wrap>)
+    (%p0, %pr, %sp0, %spr) = region.split<SF -> P0, PR>(sf, %b0, ss)
+    (%mid, %pt, %smid, %spt) = region.split<PR -> MB, PT>(%pr, %cnt, %spr)
+    (%o1, %o2, %so1, %so2) = region.split<B -> O1, O2>(buf, %olen, sb)
+    (%so1b, %w1) = call lz4_decode<MB, F, O1>(%mid, x, %o1, %so1, w)
+    %sb1 = region.join<O1, O2 -> B>(%so1b, %so2)
+    %r1 = region.join<MB, PT -> PR>(%smid, %spt)
+    %ss1 = region.join<P0, PR -> SF>(%sp0, %r1)
+    yield (%olen, %ss1, %sb1, %w1)
+  }, else = {
+    yield (0:u64<wrap>, ss, sb, w)
+  })
+  return (%len, %ss9, %sb9, %w9)
+}
+
+; Descomprime x (el fichero entero) en SALIDA, abierta en fd. Devuelve el código.
+fn lz4d_frame<F>(x: slice<F, shr, u8<wrap>>, fd: i32<wrap>, w: st<world>) -> (code: u32<wrap>, w': st<world>)
+{
+  %pos = call lz4d_header<F>(x)
+  %hok = u64.ge(%pos, 7:u64<wrap>)
+  %hc = cast<u32<wrap>>(%pos)
+  (%code, %w9) = gamma(%hok, then = {
+    (%meta, %sm0) = region.alloc<M>(2:u64<wrap>, u64<wrap>)
+    (%nbs, %sm1) = call lz4d_scan<F, M>(x, %pos, %meta, %sm0)
+    %some = u64.ne(%nbs, 0:u64<wrap>)
+    %sok0 = u64.lt(%nbs, 9223372036854775808:u64<wrap>)
+    %sok = bool.and(%sok0, %some)
+    %scode = u64.and(%nbs, 255:u64<wrap>)
+    %sc = cast<u32<wrap>>(%scode)
+    (%c2, %w2) = gamma(%sok, then = {
+      %nb = u64.add<wrap>(%nbs, 0:u64<wrap>)
+      ; Último bloque ya localizado al recorrer los bloques (sin segunda pasada).
+      %nb1 = u64.sub<wrap>(%nb, 1:u64<wrap>)
+      (%lb, %sm_l) = load<M>(%meta, 0:u64<wrap>, %sm1)
+      (%lsize, %sm_s) = load<M>(%meta, 1:u64<wrap>, %sm_l)
+      %wm = region.escape(M -> world, %sm_s, w)
+      %lend = u64.add<wrap>(%lb, %lsize)
+      %llen = call lz4d_block_len<F>(x, %lb, %lend)
+      %lgood = u64.le(%llen, 65536:u64<wrap>)
+      (%c3, %w3) = gamma(%lgood, then = {
+        %head = u64.shl<wrap>(%nb1, 16:u64<wrap>)
+        %n = u64.add<wrap>(%head, %llen)
+        ; Dónde empiezan los datos de cada bloque.
+        (%starts, %sst) = region.alloc<S>(%nb, u64<wrap>)
+        (%q, %sst1) = theta_while(max = %nb, init = (%pos, %sst)) |%j, (%p, %s)| {
+          %v = call lz4d_u32<F>(x, %p)
+          %bs = u64.and(%v, 2147483647:u64<wrap>)
+          %p4 = u64.add<wrap>(%p, 4:u64<wrap>)
+          %s1 = store<S>(%starts, %j, %p4, %s)
+          %p1 = u64.add<wrap>(%p4, %bs)
+          yield (continue = true, next_p = %p1, next_s = %s1)
+        }
+        (%sf, %ssf) = region.freeze<S -> SF>(%starts, %sst1)
+        ; Por trozos de 64 bloques (4 MiB) en dos búferes que se turnan: mientras el
+        ; sistema escribe uno en segundo plano, se descomprime el siguiente en el otro.
+        ; La salida no pasa entera por la memoria (sin fallos de página) y cada trozo
+        ; sigue en caché cuando se escribe.
+        %chn = u64.min(%n, 4194304:u64<wrap>)
+        (%ba, %sba) = region.alloc<BA>(%chn, u8<wrap>)
+        (%bb, %sbb) = region.alloc<BB>(%chn, u8<wrap>)
+        %nch0 = u64.add<wrap>(%nb, 63:u64<wrap>)
+        %nch = u64.shr<wrap>(%nch0, 6:u64<wrap>)
+        ; Trozo 0 en BB; cada vuelta hace los trozos 2j + 1 (BA) y 2j + 2 (BB).
+        (%l0, %ss0, %sbb0, %w10) = call lz4d_chunk<SF, F, BB>(%sf, x, %bb, 0:u64<wrap>, %nb, %n, %ssf, %sbb, %wm)
+        (%h0, %pb0, %w11) = io.write_start<PB>(fd, %bb, %l0, %sbb0, %w10)
+        %rest = u64.sub<wrap>(%nch, 1:u64<wrap>)
+        %pairs0 = u64.add<wrap>(%rest, 1:u64<wrap>)
+        %pairs = u64.shr<wrap>(%pairs0, 1:u64<wrap>)
+        (%ss9, %sa9, %pb9, %hb9, %w12, %e9) = theta_while(max = %pairs, init = (%ss0, %sba, %pb0, %h0, %w11, 0:u32<wrap>)) |%j, (%ss, %sa, %pb, %hb, %ww, %e)| {
+          %k2 = u64.shl<wrap>(%j, 1:u64<wrap>)
+          %ka = u64.add<wrap>(%k2, 1:u64<wrap>)
+          (%la, %ss1, %sa1, %w1) = call lz4d_chunk<SF, F, BA>(%sf, x, %ba, %ka, %nb, %n, %ss, %sa, %ww)
+          (%ha, %pa, %w2) = io.write_start<PA>(fd, %ba, %la, %sa1, %w1)
+          (%nbw, %eb, %sb1, %w3) = io.write_wait<PB -> BB>(%hb, %bb, %pb, %w2)
+          %kb = u64.add<wrap>(%k2, 2:u64<wrap>)
+          (%lb, %ss2, %sb2, %w4) = call lz4d_chunk<SF, F, BB>(%sf, x, %bb, %kb, %nb, %n, %ss1, %sb1, %w3)
+          (%hb2, %pb2, %w5) = io.write_start<PB>(fd, %bb, %lb, %sb2, %w4)
+          (%naw, %ea, %sa2, %w6) = io.write_wait<PA -> BA>(%ha, %ba, %pa, %w5)
+          %eab = u32.or(%ea, %eb)
+          %e1 = u32.or(%e, %eab)
+          %ok = u32.eq(%e1, 0:u32<wrap>)
+          yield (continue = %ok, next_ss = %ss2, next_sa = %sa2, next_pb = %pb2, next_hb = %hb2, next_ww = %w6, next_e = %e1)
+        }
+        (%nlast, %elast, %sb9, %w13) = io.write_wait<PB -> BB>(%hb9, %bb, %pb9, %w12)
+        %err = u32.or(%e9, %elast)
+        %wok = u32.eq(%err, 0:u32<wrap>)
+        %c = select(%wok, 0:u32<wrap>, 1:u32<wrap>)
+        %w6 = region.escape(SF -> world, %ss9, %w13)
+        %w7a = region.escape(BA -> world, %sa9, %w6)
+        %w7 = region.escape(BB -> world, %sb9, %w7a)
+        yield (%c, %w7)
+      }, else = {
+        yield (3:u32<wrap>, %wm)
+      })
+      yield (%c3, %w3)
+    }, else = {
+      ; Sin bloques (fichero vacío): la salida queda vacía.
+      %cs = select(%sok0, 0:u32<wrap>, %sc)
+      %wesc0 = region.escape(M -> world, %sm1, w)
+      yield (%cs, %wesc0)
+    })
+    yield (%c2, %w2)
+  }, else = {
+    yield (%hc, w)
+  })
+  return (%code, %w9)
+}
+
+; Abre, proyecta y descomprime ENTRADA en SALIDA.
+fn lz4d_files<P, Q>(inp: slice<P, shr, u8<wrap>>, outp: slice<Q, shr, u8<wrap>>, w: st<world>) -> (code: u32<wrap>, w': st<world>)
+{
+  (%fi, %ei, %w1) = io.open(inp, 0:u32<wrap>, w)
+  %iok = u32.eq(%ei, 0:u32<wrap>)
+  (%code, %w9) = gamma(%iok, then = {
+    (%size, %es, %w2) = io.size(%fi, %w1)
+    (%x, %sx, %em, %w3) = io.map<F>(%fi, 0:u64<wrap>, %size, %w2)
+    %eany = u32.or(%es, %em)
+    %mok = u32.eq(%eany, 0:u32<wrap>)
+    (%c2, %w4) = gamma(%mok, then = {
+      (%fo, %eo, %w5) = io.open(outp, 3:u32<wrap>, %w3)
+      %ook = u32.eq(%eo, 0:u32<wrap>)
+      (%c3, %w6) = gamma(%ook, then = {
+        (%c4, %w7) = call lz4d_frame<F>(%x, %fo, %w5)
+        (%ec, %w8) = io.close(%fo, %w7)
+        %cok = u32.eq(%ec, 0:u32<wrap>)
+        %c5 = select(%cok, %c4, 1:u32<wrap>)
+        yield (%c5, %w8)
+      }, else = {
+        yield (1:u32<wrap>, %w5)
+      })
+      yield (%c3, %w6)
+    }, else = {
+      yield (1:u32<wrap>, %w3)
+    })
+    %w10 = region.escape(F -> world, %sx, %w4)
+    (%ec, %w11) = io.close(%fi, %w10)
+    %cok = u32.eq(%ec, 0:u32<wrap>)
+    %c6 = select(%cok, %c2, 1:u32<wrap>)
+    yield (%c6, %w11)
+  }, else = {
+    yield (1:u32<wrap>, %w1)
+  })
+  return (%code, %w9)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  %na = slice.len(argi)
+  %three = u64.eq(%na, 4:u64<wrap>)
+  (%code, %sa9, %w9) = gamma(%three, then = {
+    %i1 = cast<u64<wrap>>(argi[1:u64<wrap>])
+    %i2 = cast<u64<wrap>>(argi[2:u64<wrap>])
+    %i3 = cast<u64<wrap>>(argi[3:u64<wrap>])
+    (%a0, %r0, %s0, %sr0) = region.split<A -> A0, R0>(argv, %i1, sa)
+    %l1 = u64.sub<wrap>(%i2, %i1)
+    (%a1, %r1, %s1, %sr1) = region.split<R0 -> A1, R1>(%r0, %l1, %sr0)
+    %l2 = u64.sub<wrap>(%i3, %i2)
+    (%a2, %r2, %s2, %sr2) = region.split<R1 -> A2, R2>(%r1, %l2, %sr1)
+    (%c, %w1) = call lz4d_files<A1, A2>(%a1, %a2, w)
+    %j1 = region.join<A2, R2 -> R1>(%s2, %sr2)
+    %j0 = region.join<A1, R1 -> R0>(%s1, %j1)
+    %ja = region.join<A0, R0 -> A>(%s0, %j0)
+    yield (%c, %ja, %w1)
+  }, else = {
+    yield (2:u32<wrap>, sa, w)
+  })
+  return (%code, %sa9, %w9)
+}
