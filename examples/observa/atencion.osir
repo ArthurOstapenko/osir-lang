@@ -1,0 +1,48 @@
+module ejemplo.atencion v1
+
+; Atención relativa sobre 256 posiciones, muchas veces. En una CPU con SME la calculan piezas que pone el compilador, y todo cae en la
+; línea del `pipeline`. Con --phases se ve cuánto tarda cada una (spec/observe.md):
+;
+;   osirc observe --threads=4 --phases=atiende examples/observa/atencion.osir
+
+rewrite junta = relative_attention -> tiled_attention
+schedule bloques { tile(32,32,64) materialize(tile) rewrite(junta) }
+pipeline atiende using bloques = relative_attention(4,64,512)
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  %n = 256:u64<wrap>
+  %nd = u64.mul<wrap>(%n, 256:u64<wrap>)
+  (%q, %sq) = region.alloc<Q>(%nd, f32<ieee754>)
+  %sq1 = par_for<Q>(out = (%q, %sq)) |%i| {
+    %a = u64.rem<wrap>(%i, 17:u64<wrap>)
+    %f = cast<f32<ieee754>>(%a)
+    %g = f32.mul<ieee754>(%f, 0.01:f32<ieee754>)
+    yield %g
+  }
+  (%p, %sp) = region.alloc<P>(131072:u64<wrap>, f32<ieee754>)
+  %sp1 = par_for<P>(out = (%p, %sp)) |%i| {
+    %a = u64.rem<wrap>(%i, 13:u64<wrap>)
+    %f = cast<f32<ieee754>>(%a)
+    %g = f32.mul<ieee754>(%f, 0.01:f32<ieee754>)
+    yield %g
+  }
+  (%idx, %si) = region.alloc<I>(511:u64<wrap>, u32<wrap>)
+  %si1 = par_for<I>(out = (%idx, %si)) |%i| {
+    %b = cast<u32<wrap>>(%i)
+    yield %b
+  }
+  (%qf, %tq) = region.freeze<Q -> QF>(%q, %sq1)
+  (%pf, %tp) = region.freeze<P -> PF>(%p, %sp1)
+  (%if, %ti) = region.freeze<I -> IF>(%idx, %si1)
+  (%y, %sy) = region.alloc<Y>(%nd, f32<ieee754>)
+  (%sy9, %w9) = theta_while(max = 1500:u64<wrap>, init = (%sy, w)) |%k, (%s, %v)| {
+    (%s1, %v1) = call atiende<QF, QF, PF, PF, IF, QF, Y>(%qf, %qf, %pf, %pf, %if, %qf, %y, 13.8:f32<ieee754>, %s, %v)
+    yield (continue = true, next_s = %s1, next_v = %v1)
+  }
+  %w10 = region.escape(Y -> world, %sy9, %w9)
+  %w11 = region.escape(QF -> world, %tq, %w10)
+  %w12 = region.escape(PF -> world, %tp, %w11)
+  %w13 = region.escape(IF -> world, %ti, %w12)
+  return (0:u32<wrap>, sa, %w13)
+}

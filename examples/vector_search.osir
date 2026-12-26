@@ -1,0 +1,39 @@
+module search.vector v1
+
+; Búsqueda vectorial por producto escalar en lote:
+;   scores[i] = sum_{d < dim} query[d] * db[i*dim + d]     para i in 0..len(scores)
+; La acumulación tiene contrato numérico explícito `f32<reassoc(ulp=4)>` (licencia
+; para vectorizar y reasociar). Las lecturas `query[%d]` y `db[%k]` comprueban
+; límites en tiempo de ejecución (atrapan fuera de rango); el backend iza esas
+; comprobaciones fuera del bucle interno.
+
+fn batch_dot_f32<R_q, R_db, R_out>(
+  query:  slice<R_q,   shr, f32<ieee754>>,
+  db:     slice<R_db,  shr, f32<ieee754>>,
+  scores: slice<R_out, mut, f32<ieee754>>,
+  dim:    u64<wrap>,
+  s_out:  st<R_out>
+) -> (s_out': st<R_out>)
+where
+  disjoint(R_q, R_out),
+  disjoint(R_db, R_out)
+{
+  %m = slice.len(scores)
+  hint.typical_range(%m, 65536..1048576)
+
+  %s1 = par_for<R_out>(out = (scores, s_out)) |%i| {
+    %base = u64.mul<wrap>(%i, dim)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..dim, init = 0.0:f32<reassoc(ulp=4)>) |%d| {
+      %k = u64.add<wrap>(%base, %d)
+      %p = f32.mul<reassoc(ulp=4)>(query[%d], db[%k])
+      yield %p
+    }
+    yield %dot
+  }
+
+  return (%s1)
+}
+
+; Only tune-cpu explores this grid. Normal builds retain the default lowering.
+schedule tune_rows { autotune(widths(0,1,4,8), interleave(0,1,2,4)) }
+optimize batch_dot_f32 using tune_rows

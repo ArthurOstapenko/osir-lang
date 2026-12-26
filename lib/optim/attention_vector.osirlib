@@ -1,0 +1,5 @@
+rewrite fuse_vector = relative_attention -> tiled_attention
+schedule stream_vector { tile(6,16,64) materialize(tile) rewrite(fuse_vector) }
+template disentangled_vector(H,D,B) {
+    pipeline result using stream_vector = relative_attention(H,D,B)
+}

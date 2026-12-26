@@ -1,0 +1,5 @@
+module example.devices v1
+schedule mixed { device_share(50) reuse(device,1048576) }
+schedule gpu { device_share(100) }
+schedule choose { autotune(algorithms(mixed,gpu),rows(3,256,4097)) }
+pipeline run using choose = graph(8) { y = add(x,x) output(y) }

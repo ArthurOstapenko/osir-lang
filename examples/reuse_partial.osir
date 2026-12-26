@@ -1,0 +1,13 @@
+module example.incremental v1
+
+schedule changed { reuse(partial,65536) reuse(scalars) }
+schedule append { reuse(prefix,65536) reuse(scalars) }
+schedule recent { reuse(memo,65536) reuse(scalars) }
+schedule edits { reuse(incremental,65536) reuse(scalars) }
+schedule direct { reuse(scalars) }
+stage act(v) = add(gelu(v),v)
+pipeline plain using direct = graph(32) { y = act(x) output(y) }
+pipeline changed_rows using changed = graph(32) { y = act(x) output(y) }
+pipeline appended using append = graph(32) { y = act(x) output(y) }
+pipeline repeated using recent = graph(32) { y = act(x) output(y) }
+pipeline edited using edits = graph(32) { y = act(x) output(y) }

@@ -1,0 +1,15 @@
+module example.costs v1
+tensor prefix = scan(sum,u64,inclusive)
+tensor frozen_panels = contract_tensor(specialize(256,256),frozen prepare(tile=16))
+tensor stable_panels = contract_tensor(specialize(256,256),invariant(weights,16))
+
+; Four stored elements per 64 columns, identical traversal in CSR and ELL.
+tensor sparse_rows = contract_tensor(specialize(64,256),sparse<csr>)
+tensor fixed_rows = contract_tensor(specialize(64,256),sparse<ell,4>)
+schedule ahead { prefetch(w,16) }
+tensor prefetched using ahead = contract_tensor(specialize(64,256),sparse<ell,4>)
+
+schedule remember { delta(rows,8192) }
+pipeline direct = graph(64) { y = gelu(x) output(y) }
+pipeline changed using remember = graph(64) { y = gelu(x) output(y) }
+pipeline by_size = dispatch(rows(16),direct,changed)

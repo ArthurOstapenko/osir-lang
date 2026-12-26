@@ -1,0 +1,201 @@
+module red.eco v1
+
+; Un servidor que atiende a muchos clientes a la vez con un solo hilo: devuelve a cada uno lo que
+; manda. Enseña io.listen, io.accept, io.poll, io.read_some, io.write_some, io.post e io.clock.
+;
+;   eco            escucha en 127.0.0.1, en un puerto libre que dice por la consola
+;
+; Se para cuando su entrada estándar se cierra. Un cliente que se va, o que no lee lo que se le
+; manda, no detiene a los demás.
+;
+; Cada cliente tiene un puesto k de 1 a 64: su entrada en la tabla de io.poll, 4 KiB de búfer y
+; dos posiciones en `est`, lo recibido y lo ya devuelto. El 0 es el que escucha y el 65, la entrada
+; estándar. En la tabla, un u64 lleva el descriptor en los 32 bits bajos, lo que se pregunta en
+; los 16 siguientes (1 leer, 4 escribir) y la respuesta en los 16 altos.
+
+fn eco_entrada(fd: i32<wrap>, pide: u64<wrap>) -> (e: u64<wrap>)
+{
+  %u = cast<u32<wrap>>(fd)
+  %b = cast<u64<wrap>>(%u)
+  %q = u64.shl<wrap>(pide, 32:u64<wrap>)
+  %e = u64.or(%b, %q)
+  return (%e)
+}
+
+; Un puesto libre: el descriptor -1, que io.poll se salta.
+fn eco_libre() -> (e: u64<wrap>)
+{
+  return (4294967295:u64<wrap>)
+}
+
+fn eco_fd(e: u64<wrap>) -> (fd: i32<wrap>)
+{
+  %u = cast<u32<wrap>>(e)
+  %fd = cast<i32<wrap>>(%u)
+  return (%fd)
+}
+
+; Acepta a quien espere mientras haya puestos libres. Sin ellos deja de preguntar por el que
+; escucha: si no, io.poll volvería siempre al momento. Quien espera sigue en la cola del sistema.
+; Devuelve cuántos ha aceptado.
+fn eco_acepta<T, E>(tabla: slice<T, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, st: st<T>, se: st<E>, w: st<world>) -> (n: u64<wrap>, st': st<T>, se': st<E>, w': st<world>)
+{
+  (%e0, %t0) = load<T>(tabla, 0:u64<wrap>, st)
+  %oye = call eco_fd(%e0)
+  (%n9, %cabe, %t9, %s9, %w9) = theta_while(max = 64:u64<wrap>, init = (0:u64<wrap>, 0:u64<wrap>, %t0, se, w)) |%j, (%n, %cb, %t, %s, %ww)| {
+    %k = u64.add<wrap>(%j, 1:u64<wrap>)
+    (%e, %t1) = load<T>(tabla, %k, %t)
+    %fd = call eco_fd(%e)
+    %libre = i32.lt(%fd, 0:i32<wrap>)
+    (%sigue, %n1, %cb1, %t2, %s1, %w1) = gamma(%libre, then = {
+      (%c, %err, %w2) = io.accept(%oye, %ww)
+      %bien = u32.eq(%err, 0:u32<wrap>)
+      %hay0 = i32.ge(%c, 0:i32<wrap>)
+      %hay = bool.and(%bien, %hay0)
+      (%m, %t3, %s2) = gamma(%hay, then = {
+        %nueva = call eco_entrada(%c, 1:u64<wrap>)
+        %t4 = store<T>(tabla, %k, %nueva, %t1)
+        %i = u64.shl<wrap>(%k, 1:u64<wrap>)
+        %i1 = u64.add<wrap>(%i, 1:u64<wrap>)
+        %s3 = store<E>(est, %i, 0:u64<wrap>, %s)
+        %s4 = store<E>(est, %i1, 0:u64<wrap>, %s3)
+        %m1 = u64.add<wrap>(%n, 1:u64<wrap>)
+        yield (%m1, %t4, %s4)
+      }, else = {
+        yield (%n, %t1, %s)
+      })
+      ; Un puesto libre sin nadie esperando: hay que volver a preguntar.
+      %pide = select(%hay, 0:u64<wrap>, 1:u64<wrap>)
+      yield (%hay, %m, %pide, %t3, %s2, %w2)
+    }, else = {
+      yield (true, %n, %cb, %t1, %s, %ww)
+    })
+    yield (continue = %sigue, next_n = %n1, next_cb = %cb1, next_t = %t2, next_s = %s1, next_ww = %w1)
+  }
+  %nueva = call eco_entrada(%oye, %cabe)
+  %t5 = store<T>(tabla, 0:u64<wrap>, %nueva, %t9)
+  return (%n9, %t5, %s9, %w9)
+}
+
+; Lee o escribe lo que pueda con el cliente k, sin esperarlo. Si se ha ido, lo cierra, deja libre
+; su puesto y devuelve el error del cierre, que a los demás no les afecta.
+fn eco_atiende<T, E, B>(k: u64<wrap>, tabla: slice<T, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, buf: slice<B, mut, u8<wrap>>, st: st<T>, se: st<E>, sb: st<B>, w: st<world>) -> (err: u32<wrap>, st': st<T>, se': st<E>, sb': st<B>, w': st<world>)
+{
+  (%e, %t0) = load<T>(tabla, k, st)
+  %fd = call eco_fd(%e)
+  %i = u64.shl<wrap>(k, 1:u64<wrap>)
+  %i1 = u64.add<wrap>(%i, 1:u64<wrap>)
+  (%hay, %s0) = load<E>(est, %i, se)
+  (%van, %s1) = load<E>(est, %i1, %s0)
+  %base = u64.shl<wrap>(k, 12:u64<wrap>)
+  %vacio = u64.eq(%hay, %van)
+  ; Vacío, toca leer; si no, devolver lo que falta.
+  (%hay1, %van1, %vive, %b1, %w1) = gamma(%vacio, then = {
+    (%n, %err, %b2, %w2) = io.read_some(%fd, buf, %base, 4096:u64<wrap>, sb, w)
+    %bien = u32.eq(%err, 0:u32<wrap>)
+    %algo = u64.ne(%n, 0:u64<wrap>)
+    %v = bool.and(%bien, %algo)
+    yield (%n, 0:u64<wrap>, %v, %b2, %w2)
+  }, else = {
+    %at = u64.add<wrap>(%base, %van)
+    %falta = u64.sub<wrap>(%hay, %van)
+    (%n, %err, %b2, %w2) = io.write_some(%fd, buf, %at, %falta, sb, w)
+    %v = u32.eq(%err, 0:u32<wrap>)
+    %va = u64.add<wrap>(%van, %n)
+    yield (%hay, %va, %v, %b2, %w2)
+  })
+  %s2 = store<E>(est, %i, %hay1, %s1)
+  %s3 = store<E>(est, %i1, %van1, %s2)
+  (%cierre, %t9, %w9) = gamma(%vive, then = {
+    %listo = u64.eq(%hay1, %van1)
+    %pide = select(%listo, 1:u64<wrap>, 4:u64<wrap>)
+    %nueva = call eco_entrada(%fd, %pide)
+    %t1 = store<T>(tabla, k, %nueva, %t0)
+    yield (0:u32<wrap>, %t1, %w1)
+  }, else = {
+    (%ec, %w2) = io.close(%fd, %w1)
+    %sin = call eco_libre()
+    %t1 = store<T>(tabla, k, %sin, %t0)
+    yield (%ec, %t1, %w2)
+  })
+  return (%cierre, %t9, %s3, %b1, %w9)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sargv: st<A>, w: st<world>) -> (code: u32<wrap>, sargv': st<A>, w': st<world>)
+{
+  (%tabla, %t0) = region.alloc<T>(66:u64<wrap>, u64<wrap>)
+  (%est, %s0) = region.alloc<E>(130:u64<wrap>, u64<wrap>)
+  (%buf, %b0) = region.alloc<B>(266240:u64<wrap>, u8<wrap>)
+  (%lin, %l0) = region.alloc<L>(128:u64<wrap>, u8<wrap>)
+  (%hola, %th) = region.bytes<H>("puerto ")
+  (%fin, %tf) = region.bytes<F>("clientes atendidos: ")
+  (%tras, %tr) = region.bytes<R>(", ms: ")
+  (%ini, %w0) = io.clock(w)
+  (%oye, %puerto, %err, %w1) = io.listen(2130706433:u32<wrap>, 0:u32<wrap>, %w0)
+  %bien = u32.eq(%err, 0:u32<wrap>)
+  %nadie = call eco_libre()
+  %t1 = theta_while(max = 66:u64<wrap>, init = %t0) |%k, %t| {
+    %t2 = store<T>(%tabla, %k, %nadie, %t)
+    yield (continue = true, next_acc = %t2)
+  }
+  %e0 = call eco_entrada(%oye, 1:u64<wrap>)
+  %e65 = call eco_entrada(0:i32<wrap>, 1:u64<wrap>)
+  %t2 = store<T>(%tabla, 0:u64<wrap>, %e0, %t1)
+  %t3 = store<T>(%tabla, 65:u64<wrap>, %e65, %t2)
+  (%p1, %l1) = call texto_pega<H, L>(%lin, 0:u64<wrap>, %hola, %l0)
+  %pto = cast<u64<wrap>>(%puerto)
+  (%p2, %l2) = call texto_pon_u64<L>(%lin, %p1, %pto, %l1)
+  %l3 = store<L>(%lin, %p2, 10:u8<wrap>, %l2)
+  %p3 = u64.add<wrap>(%p2, 1:u64<wrap>)
+  (%kp, %ep, %l4, %w2) = io.post(1:i32<wrap>, %lin, 0:u64<wrap>, %p3, %l3, %w1)
+  %vueltas = select(%bien, 18446744073709551615:u64<wrap>, 0:u64<wrap>)
+  (%total, %e9, %t9, %s9, %b9, %w9) = theta_while(max = %vueltas, init = (0:u64<wrap>, %ep, %t3, %s0, %b0, %w2)) |%vuelta, (%tot, %ea, %t, %s, %b, %ww)| {
+    (%n, %e, %ta, %wa) = io.poll(%tabla, 66:u64<wrap>, 18446744073709551615:u64<wrap>, %t, %ww)
+    (%tc, %sc, %bc, %wc) = theta_while(max = 64:u64<wrap>, init = (%ta, %s, %b, %wa)) |%j, (%tt, %ss, %bb, %w3)| {
+      %k = u64.add<wrap>(%j, 1:u64<wrap>)
+      (%ent, %tt1) = load<T>(%tabla, %k, %tt)
+      %resp = u64.shr<wrap>(%ent, 48:u64<wrap>)
+      %toca = u64.ne(%resp, 0:u64<wrap>)
+      (%tt2, %ss2, %bb2, %w4) = gamma(%toca, then = {
+        (%cierre, %x1, %x2, %x3, %x4) = call eco_atiende<T, E, B>(%k, %tabla, %est, %buf, %tt1, %ss, %bb, %w3)
+        yield (%x1, %x2, %x3, %x4)
+      }, else = {
+        yield (%tt1, %ss, %bb, %w3)
+      })
+      yield (continue = true, next_tt = %tt2, next_ss = %ss2, next_bb = %bb2, next_w3 = %w4)
+    }
+    (%nuevos, %td, %sd, %wd) = call eco_acepta<T, E>(%tabla, %est, %tc, %sc, %wc)
+    (%ult, %te) = load<T>(%tabla, 65:u64<wrap>, %td)
+    %r65 = u64.shr<wrap>(%ult, 48:u64<wrap>)
+    %abierta = u64.eq(%r65, 0:u64<wrap>)
+    %ok = u32.eq(%e, 0:u32<wrap>)
+    %mas = bool.and(%abierta, %ok)
+    %tot1 = u64.add<wrap>(%tot, %nuevos)
+    %eb = u32.or(%ea, %e)
+    yield (continue = %mas, next_tot = %tot1, next_ea = %eb, next_t = %te, next_s = %sd, next_b = %bc, next_ww = %wd)
+  }
+  (%ahora, %w10) = io.clock(%w9)
+  %pasa = u64.sub<wrap>(%ahora, %ini)
+  %ms = u64.div<wrap>(%pasa, 1000000:u64<wrap>)
+  (%f1, %l5) = call texto_pega<F, L>(%lin, 0:u64<wrap>, %fin, %l4)
+  (%f2, %l6) = call texto_pon_u64<L>(%lin, %f1, %total, %l5)
+  (%f3, %l7) = call texto_pega<R, L>(%lin, %f2, %tras, %l6)
+  (%f4, %l8) = call texto_pon_u64<L>(%lin, %f3, %ms, %l7)
+  %l9 = store<L>(%lin, %f4, 10:u8<wrap>, %l8)
+  %f5 = u64.add<wrap>(%f4, 1:u64<wrap>)
+  (%kq, %eq, %l10, %w11) = io.post(1:i32<wrap>, %lin, 0:u64<wrap>, %f5, %l9, %w10)
+  (%ef, %w12) = io.flush(1:i32<wrap>, %w11)
+  %c1 = u32.or(%err, %e9)
+  %c2 = u32.or(%eq, %ef)
+  %c3 = u32.or(%c1, %c2)
+  %cero = u32.eq(%c3, 0:u32<wrap>)
+  %code = select(%cero, 0:u32<wrap>, 1:u32<wrap>)
+  %w13 = region.escape(T -> world, %t9, %w12)
+  %w14 = region.escape(E -> world, %s9, %w13)
+  %w15 = region.escape(B -> world, %b9, %w14)
+  %w16 = region.escape(L -> world, %l10, %w15)
+  %w17 = region.escape(H -> world, %th, %w16)
+  %w18 = region.escape(F -> world, %tf, %w17)
+  %w19 = region.escape(R -> world, %tr, %w18)
+  return (%code, sargv, %w19)
+}

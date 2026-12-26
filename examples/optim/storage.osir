@@ -1,0 +1,61 @@
+module example.storage v1
+; Cada bloque no vacío de hasta siete bytes produce entre cero y tres bytes.
+; Solo se compactan los temporales. starts y data conservan el orden original.
+fn samples<RI, RS, RD>(
+  src: slice<RI, shr, u8<wrap>>,
+  starts: slice<RS, mut, u64<wrap>>,
+  data: slice<RD, mut, u8<wrap>>,
+  ssrc: st<RI>, sst: st<RS>, sd: st<RD>, world: st<world>
+) -> (m: u64<wrap>, ssrc': st<RI>, sst': st<RS>, sd': st<RD>, world': st<world>)
+where disjoint(RI, RS), disjoint(RI, RD), disjoint(RS, RD)
+{
+  %nb = slice.len(starts)
+  (%buf, %sb) = region.alloc<B>(5:u64<wrap>, u8<wrap>)
+  (%ht, %sh) = region.alloc<H>(2:u64<wrap>, u64<wrap>)
+  (%total, %si, %so, %sd0, %sb9, %sh9) = theta_while(max = %nb, init = (0:u64<wrap>, ssrc, sst, sd, %sb, %sh)) |%j, (%pos, %in, %idx, %out, %tmp, %hash)| {
+    %start = u64.mul<wrap>(%j, 7:u64<wrap>)
+    (%before, %rest, %a1, %b1) = region.split<RI -> A, R>(src, %start, %in)
+    %left = slice.len(%rest)
+    %len = u64.min(%left, 7:u64<wrap>)
+    (%block, %after, %c1, %d1) = region.split<R -> C, D>(%rest, %len, %b1)
+    %sh0 = par_for<H>(out = (%ht, %hash)) |%h| {
+      yield 0:u64<wrap>
+    }
+    %sb0 = par_for<B>(out = (%buf, %tmp)) |%z| {
+      yield 0:u8<wrap>
+    }
+    (%size, %sh1, %sb1) = call sample<C, H, B>(%block, %ht, %buf, %sh0, %sb0)
+    %r1 = region.join<C, D -> R>(%c1, %d1)
+    %in1 = region.join<A, R -> RI>(%a1, %r1)
+    %idx1 = store<RS>(starts, %j, %pos, %idx)
+    (%sb2, %out1) = theta_while(max = %size, init = (%sb1, %out)) |%k, (%reader, %writer)| {
+      (%byte, %read) = load<B>(%buf, %k, %reader)
+      %dest = u64.add<wrap>(%pos, %k)
+      %written = store<RD>(data, %dest, %byte, %writer)
+      yield (continue = true, next_reader = %read, next_writer = %written)
+    }
+    %end = u64.add<wrap>(%pos, %size)
+    yield (continue = true, next_pos = %end, next_in = %in1, next_idx = %idx1, next_out = %out1, next_tmp = %sb2, next_hash = %sh1)
+  }
+  %world1 = region.escape(B -> world, %sb9, world)
+  %world0 = region.escape(H -> world, %sh9, %world1)
+  return (%total, %si, %so, %sd0, %world0)
+}
+
+fn sample<I,H,O>(x: slice<I, shr, u8<wrap>>, tmp: slice<H, mut, u64<wrap>>, dst: slice<O, mut, u8<wrap>>, t: st<H>, d: st<O>) -> (m: u64<wrap>, t1: st<H>, d1: st<O>)
+where disjoint(I, H), disjoint(I, O), disjoint(H, O)
+{
+  %v = cast<u64<wrap>>(x[0:u64<wrap>])
+  (%prior, %t0) = load<H>(tmp, 0:u64<wrap>, t)
+  %t1 = store<H>(tmp, 0:u64<wrap>, %v, %t0)
+  %size = u64.and(%v, 3:u64<wrap>)
+  %n = u64.add<wrap>(%size, %prior)
+  %d1 = store<O>(dst, 0:u64<wrap>, x[0:u64<wrap>], d)
+  return (%n, %t1, %d1)
+}
+
+schedule compact {
+  layout(auto)
+  compress(auto)
+}
+optimize samples using compact

@@ -1,0 +1,8 @@
+[package]
+name = "osir-eval"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osir-core = { path = "../osir-core" }

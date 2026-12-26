@@ -1,0 +1,19 @@
+module example.device v1
+fn dual<R,S,T>(
+    x: slice<R, shr, u64<wrap>>, a: slice<S, mut, u64<wrap>>, b: slice<T, mut, u64<wrap>>,
+    sx: st<R>, sa: st<S>, sb: st<T>
+) -> (sx': st<R>, sa': st<S>, sb': st<T>)
+where disjoint(R,S), disjoint(R,T), disjoint(S,T), len(x) == len(a), len(x) == len(b)
+{
+    (%u, %v) = par_map<R,S>(in = (x,sx), out = (a,sa)) |%i, %t| {
+        %add = u64.add<wrap>(%t, %i)
+        yield %add
+    }
+    (%w, %z) = par_map<R,T>(in = (x,%u), out = (b,sb)) |%j, %q| {
+        %mult = u64.mul<wrap>(%q, 7:u64<wrap>)
+        yield %mult
+    }
+    return (%w, %v, %z)
+}
+schedule scoped { reuse(device) }
+optimize dual using scoped

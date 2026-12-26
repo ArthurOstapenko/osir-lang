@@ -1,0 +1,11 @@
+module example.changes v1
+workload updates { rows(128,128,128,128,128,128) changed_rows(0.05) }
+schedule local { delta(rows,8192) }
+schedule suffix { delta(append,8192) }
+strategy choose { explore(local,suffix) workload(updates) cost(median) verify(exact) }
+pipeline run using choose = graph(64) {
+    a = gelu(x)
+    b = softmax(a)
+    y = add(a,b)
+    output(y)
+}

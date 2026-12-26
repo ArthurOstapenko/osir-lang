@@ -1,0 +1,9 @@
+[package]
+name = "osir-ext-tensor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+osir-core = { path = "../osir-core" }
+osir-plan = { path = "../osir-plan" }

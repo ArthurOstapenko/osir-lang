@@ -1,0 +1,589 @@
+module osir.llm.qwen4 v1
+
+; Lo que Qwen4 (engine/qwen4.py) añade a los núcleos de gemv.osir, decode.osir y qwen35.osir: la mezcla de
+; las cuatro corrientes, elegir y juntar los expertos, y los n-gramas (PLE). Y pasar una matriz de bf16 a
+; 4 bits como engine/qwen4_cuantiza.py. La pasada entera está en paso_qwen4.osir. Todo son `par_for`: la
+; elección de expertos tampoco vuelve al host, y así una pasada cabe en un solo lote de la GPU.
+
+; y[e] = x[e]·r[e/d]·w[e]: la norma de cada corriente, que tiene pesos distintos en cada una.
+fn q4_norma<RX, RR, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  r: slice<RR, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RR, RY), disjoint(RW, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %c = u32.div<wrap>(%e32, %d32)
+    %c64 = cast<u64<wrap>>(%c)
+    %a = f32.mul<ieee754>(x[%e], r[%c64])
+    %v = f32.mul<ieee754>(%a, w[%e])
+    yield %v
+  }
+  return (%s1)
+}
+
+; y[e] = silu(x[e]/4): son cuatro corrientes.
+fn q4_silu<RX, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %a = f32.mul<ieee754>(x[%e], 0.25:f32<ieee754>)
+    %v = call q35_silu<>(%a)
+    yield %v
+  }
+  return (%s1)
+}
+
+; 1/(1 + e^-v).
+fn q4_sigmoide<>(v: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %n = f32.sub<ieee754>(0.0:f32<ieee754>, v)
+  %ex = call llm_expf<>(%n)
+  %den = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
+  %y = f32.div<ieee754>(1.0:f32<ieee754>, %den)
+  return (%y)
+}
+
+; La entrada de un bloque: y[j] = media de las cuatro corrientes de sigmoide(u[c, j])·h[c, j].
+fn q4_mezcla<RU, RH, RY>(
+  u: slice<RU, shr, f32<ieee754>>,
+  h: slice<RH, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RU, RY), disjoint(RH, RY)
+{
+  %d2 = u64.shl<wrap>(d, 1:u64<wrap>)
+  %d3 = u64.add<wrap>(%d2, d)
+  %s1 = par_for<RY>(out = (y, sy)) |%j| {
+    %i1 = u64.add<wrap>(%j, d)
+    %i2 = u64.add<wrap>(%j, %d2)
+    %i3 = u64.add<wrap>(%j, %d3)
+    %s0 = call q4_sigmoide<>(u[%j])
+    %s1b = call q4_sigmoide<>(u[%i1])
+    %s2 = call q4_sigmoide<>(u[%i2])
+    %s3 = call q4_sigmoide<>(u[%i3])
+    %p0 = f32.mul<ieee754>(%s0, h[%j])
+    %p1 = f32.mul<ieee754>(%s1b, h[%i1])
+    %p2 = f32.mul<ieee754>(%s2, h[%i2])
+    %p3 = f32.mul<ieee754>(%s3, h[%i3])
+    %a = f32.add<ieee754>(%p0, %p1)
+    %b = f32.add<ieee754>(%a, %p2)
+    %c = f32.add<ieee754>(%b, %p3)
+    %v = f32.mul<ieee754>(%c, 0.25:f32<ieee754>)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Cuánto de la salida del bloque vuelve a cada corriente: g[c] = 2·sigmoide(v[c]/4).
+fn q4_vuelta<RV, RG>(
+  v: slice<RV, shr, f32<ieee754>>,
+  g: slice<RG, mut, f32<ieee754>>,
+  sg: st<RG>
+) -> (sg': st<RG>)
+where disjoint(RV, RG)
+{
+  %s1 = par_for<RG>(out = (g, sg)) |%c| {
+    %a = f32.mul<ieee754>(v[%c], 0.25:f32<ieee754>)
+    %b = call q4_sigmoide<>(%a)
+    %r = f32.add<ieee754>(%b, %b)
+    yield %r
+  }
+  return (%s1)
+}
+
+; y[c, j] = h[c, j] + g[c]·o[j]
+fn q4_suma<RH, RG, RO, RY>(
+  h: slice<RH, shr, f32<ieee754>>,
+  g: slice<RG, shr, f32<ieee754>>,
+  o: slice<RO, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RH, RY), disjoint(RG, RY), disjoint(RO, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %c = u32.div<wrap>(%e32, %d32)
+    %cd = u32.mul<wrap>(%c, %d32)
+    %j = u32.sub<wrap>(%e32, %cd)
+    %c64 = cast<u64<wrap>>(%c)
+    %j64 = cast<u64<wrap>>(%j)
+    %a = f32.mul<ieee754>(g[%c64], o[%j64])
+    %v = f32.add<ieee754>(h[%e], %a)
+    yield %v
+  }
+  return (%s1)
+}
+
+; y[c, j] = g[c]·v[j]: lo que los n-gramas dan a cada corriente.
+fn q4_reparte<RG, RV, RY>(
+  g: slice<RG, shr, f32<ieee754>>,
+  v: slice<RV, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RG, RY), disjoint(RV, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %c = u32.div<wrap>(%e32, %d32)
+    %cd = u32.mul<wrap>(%c, %d32)
+    %j = u32.sub<wrap>(%e32, %cd)
+    %c64 = cast<u64<wrap>>(%c)
+    %j64 = cast<u64<wrap>>(%j)
+    %a = f32.mul<ieee754>(g[%c64], v[%j64])
+    yield %a
+  }
+  return (%s1)
+}
+
+; y[e] = p[e resto d], de bf16 (dos por palabra) a f32: el embedding de un token, repetido en cada
+; corriente, o las filas de sus n-gramas.
+fn q4_abre<RP, RY>(
+  p: slice<RP, shr, u32<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RP, RY)
+{
+  %d32 = cast<u32<wrap>>(d)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %c = u32.div<wrap>(%e32, %d32)
+    %cd = u32.mul<wrap>(%c, %d32)
+    %j = u32.sub<wrap>(%e32, %cd)
+    %w = u32.shr<wrap>(%j, 1:u32<wrap>)
+    %w64 = cast<u64<wrap>>(%w)
+    %par = u32.and(%j, 1:u32<wrap>)
+    %s = u32.shl<wrap>(%par, 4:u32<wrap>)
+    %b = u32.shr<wrap>(p[%w64], %s)
+    %t = u32.shl<wrap>(%b, 16:u32<wrap>)
+    %v = f32.from_bits<ieee754>(%t)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Cuántos expertos van delante de cada uno, como `argsort` estable de mayor a menor: los de más puntos y,
+; con los mismos, los de número menor. Va en f32 porque lo guarda una mesa; hasta 2^24 es exacto.
+fn q4_orden<RL, RR>(
+  lg: slice<RL, shr, f32<ieee754>>,
+  r: slice<RR, mut, f32<ieee754>>,
+  sr: st<RR>
+) -> (sr': st<RR>)
+where disjoint(RL, RR)
+{
+  %n = slice.len(r)
+  %n32 = cast<u32<wrap>>(%n)
+  %s1 = par_for<RR>(out = (r, sr)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %mio = cast<f32<ieee754>>(lg[%e])
+    %van = fold<+, u32<wrap>>(0..%n32, init = 0:u32<wrap>) |%j| {
+      %j64 = cast<u64<wrap>>(%j)
+      %v = cast<f32<ieee754>>(lg[%j64])
+      %mas = f32.gt<ieee754>(%v, %mio)
+      %igual = f32.eq<ieee754>(%v, %mio)
+      %antes = u32.lt(%j, %e32)
+      %empata = bool.and(%igual, %antes)
+      %si = bool.or(%mas, %empata)
+      %u = select(%si, 1:u32<wrap>, 0:u32<wrap>)
+      yield %u
+    }
+    %f = cast<f32<ieee754>>(%van)
+    yield %f
+  }
+  return (%s1)
+}
+
+; sel[t]: el experto que tiene t delante. Siempre es uno que existe, también si un logit no es un número.
+fn q4_elige<RR, RS>(
+  r: slice<RR, shr, f32<ieee754>>,
+  sel: slice<RS, mut, u32<wrap>>,
+  ss: st<RS>
+) -> (ss': st<RS>)
+where disjoint(RR, RS)
+{
+  %n = slice.len(r)
+  %n32 = cast<u32<wrap>>(%n)
+  %ult = u32.sub<wrap>(%n32, 1:u32<wrap>)
+  %s1 = par_for<RS>(out = (sel, ss)) |%t| {
+    %t32 = cast<u32<wrap>>(%t)
+    %tf = cast<f32<ieee754>>(%t32)
+    %q = fold<+, u32<wrap>>(0..%n32, init = 0:u32<wrap>) |%j| {
+      %j64 = cast<u64<wrap>>(%j)
+      %es = f32.eq<ieee754>(r[%j64], %tf)
+      %u = select(%es, %j, 0:u32<wrap>)
+      yield %u
+    }
+    %v = u32.min<wrap>(%q, %ult)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Cuánto pesa cada experto elegido (el softmax de los elegidos) y, detrás, el compartido, con su sigmoide.
+; `lg` lleva los puntos de los expertos y, el último, el del compartido.
+fn q4_pesos<RL, RS, RW>(
+  lg: slice<RL, shr, f32<ieee754>>,
+  sel: slice<RS, shr, u32<wrap>>,
+  w: slice<RW, mut, f32<ieee754>>,
+  sw: st<RW>
+) -> (sw': st<RW>)
+where disjoint(RL, RW), disjoint(RS, RW)
+{
+  %k = slice.len(sel)
+  %k1 = u64.sub<wrap>(%k, 1:u64<wrap>)
+  %n = slice.len(lg)
+  %n1 = u64.sub<wrap>(%n, 1:u64<wrap>)
+  %s1 = par_for<RW>(out = (w, sw)) |%t| {
+    %prim = cast<u64<wrap>>(sel[0:u64<wrap>])
+    %max = cast<f32<ieee754>>(lg[%prim])
+    %tot = fold<+, f32<reassoc(ulp=4)>>(0..%k, init = 0.0:f32<reassoc(ulp=4)>) |%u| {
+      %i = cast<u64<wrap>>(sel[%u])
+      %d = f32.sub<ieee754>(lg[%i], %max)
+      %ex = call llm_expf<>(%d)
+      %exr = cast<f32<reassoc(ulp=4)>>(%ex)
+      yield %exr
+    }
+    %t1 = u64.min<wrap>(%t, %k1)
+    %it = cast<u64<wrap>>(sel[%t1])
+    %dt = f32.sub<ieee754>(lg[%it], %max)
+    %et = call llm_expf<>(%dt)
+    %tf = cast<f32<ieee754>>(%tot)
+    %p = f32.div<ieee754>(%et, %tf)
+    %c = call q4_sigmoide<>(lg[%n1])
+    %suyo = u64.lt(%t, %k)
+    %v = select(%suyo, %p, %c)
+    yield %v
+  }
+  return (%s1)
+}
+
+; y[j] = Σ_t w[t]·x[t, j]
+fn q4_junta<RX, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RW, RY)
+{
+  %k = slice.len(w)
+  %s1 = par_for<RY>(out = (y, sy)) |%j| {
+    %s = fold<+, f32<reassoc(ulp=4)>>(0..%k, init = 0.0:f32<reassoc(ulp=4)>) |%t| {
+      %b = u64.mul<wrap>(%t, d)
+      %i = u64.add<wrap>(%b, %j)
+      %a = f32.mul<ieee754>(w[%t], x[%i])
+      %ar = cast<f32<reassoc(ulp=4)>>(%a)
+      yield %ar
+    }
+    %v = cast<f32<ieee754>>(%s)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Cuánto entran los n-gramas en cada corriente: la sigmoide de ±√|s|, con s = Σ_j k[c, j]·q[c, j]/√d.
+fn q4_puerta<RK, RQ, RG>(
+  k: slice<RK, shr, f32<ieee754>>,
+  q: slice<RQ, shr, f32<ieee754>>,
+  g: slice<RG, mut, f32<ieee754>>,
+  d: u64<wrap>,
+  escala: f32<ieee754>,
+  sg: st<RG>
+) -> (sg': st<RG>)
+where disjoint(RK, RG), disjoint(RQ, RG)
+{
+  %s1 = par_for<RG>(out = (g, sg)) |%c| {
+    %b = u64.mul<wrap>(%c, d)
+    %s = fold<+, f32<reassoc(ulp=4)>>(0..d, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %i = u64.add<wrap>(%b, %j)
+      %p = f32.mul<ieee754>(k[%i], q[%i])
+      %pr = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pr
+    }
+    %sf = cast<f32<ieee754>>(%s)
+    %v = f32.mul<ieee754>(%sf, escala)
+    %a = f32.abs<ieee754>(%v)
+    %poco = f32.lt<ieee754>(%a, 0.000001:f32<ieee754>)
+    %a2 = select(%poco, 0.000001:f32<ieee754>, %a)
+    %r = f32.sqrt<ieee754>(%a2)
+    %neg = f32.lt<ieee754>(%v, 0.0:f32<ieee754>)
+    %mr = f32.sub<ieee754>(0.0:f32<ieee754>, %r)
+    %r2 = select(%neg, %mr, %r)
+    %cero = f32.eq<ieee754>(%v, 0.0:f32<ieee754>)
+    %r3 = select(%cero, 0.0:f32<ieee754>, %r2)
+    %y = call q4_sigmoide<>(%r3)
+    yield %y
+  }
+  return (%s1)
+}
+
+; y[e] = h[e] + (v[e] + silu(Σ_i a[o_i + e]·w[i·n + e])): lo que dan los n-gramas y su convolución de cuatro
+; posiciones de tres en tres, que están en el anillo `a` desde o0 (la más antigua) hasta o3 (la de ahora).
+fn q4_conv<RH, RV, RA, RW, RY>(
+  h: slice<RH, shr, f32<ieee754>>,
+  v: slice<RV, shr, f32<ieee754>>,
+  a: slice<RA, shr, f32<ieee754>>,
+  w: slice<RW, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  o0: u64<wrap>,
+  o1: u64<wrap>,
+  o2: u64<wrap>,
+  o3: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RH, RY), disjoint(RV, RY), disjoint(RA, RY), disjoint(RW, RY)
+{
+  %n = slice.len(y)
+  %n2 = u64.shl<wrap>(%n, 1:u64<wrap>)
+  %n3 = u64.add<wrap>(%n2, %n)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %a0 = u64.add<wrap>(o0, %e)
+    %a1 = u64.add<wrap>(o1, %e)
+    %a2 = u64.add<wrap>(o2, %e)
+    %a3 = u64.add<wrap>(o3, %e)
+    %w1 = u64.add<wrap>(%n, %e)
+    %w2 = u64.add<wrap>(%n2, %e)
+    %w3 = u64.add<wrap>(%n3, %e)
+    %p0 = f32.mul<ieee754>(a[%a0], w[%e])
+    %p1 = f32.mul<ieee754>(a[%a1], w[%w1])
+    %p2 = f32.mul<ieee754>(a[%a2], w[%w2])
+    %p3 = f32.mul<ieee754>(a[%a3], w[%w3])
+    %s01 = f32.add<ieee754>(%p0, %p1)
+    %s02 = f32.add<ieee754>(%s01, %p2)
+    %s03 = f32.add<ieee754>(%s02, %p3)
+    %c = call q35_silu<>(%s03)
+    %vc = f32.add<ieee754>(v[%e], %c)
+    %r = f32.add<ieee754>(h[%e], %vc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; De bf16 a 4 bits con una escala y un cero en f16 por grupo de 256, como engine/qwen4_cuantiza.py: w ≈ (q + cero)·escala.
+
+; El número i de `x`, en bf16.
+fn q4_bf16<X>(x: slice<X, shr, u16<wrap>>, i: u64<wrap>) -> (v: f32<ieee754>)
+{
+  hint.inline()
+  %a = cast<u32<wrap>>(x[i])
+  %b = u32.shl<wrap>(%a, 16:u32<wrap>)
+  %v = f32.from_bits<ieee754>(%b)
+  return (%v)
+}
+
+; El código de un número, sin pasar a entero todavía.
+fn q4_codigo<>(v: f32<ieee754>, e: f32<ieee754>, z: f32<ieee754>) -> (q: f32<ieee754>)
+{
+  hint.inline()
+  %a = f32.div<ieee754>(v, e)
+  %b = f32.sub<ieee754>(%a, z)
+  %c = call cu_redondea(%b)
+  %q = cast<f32<ieee754>>(%c)
+  return (%q)
+}
+
+; Lo que se equivoca el grupo que empieza en `b` con esa escala y ese cero: la suma de los cuadrados.
+fn q4_error<X>(x: slice<X, shr, u16<wrap>>, b: u64<wrap>, e: f32<ieee754>, z: f32<ieee754>) -> (r: f32<ieee754>)
+{
+  %s = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %i = u64.add<wrap>(b, %j)
+    %v = call q4_bf16<X>(x, %i)
+    %q = call q4_codigo<>(%v, e, z)
+    %a = f32.add<ieee754>(%q, z)
+    %c = f32.mul<ieee754>(%a, e)
+    %d = f32.sub<ieee754>(%c, %v)
+    %dd = f32.mul<ieee754>(%d, %d)
+    %r = cast<f32<reassoc(ulp=4)>>(%dd)
+    yield %r
+  }
+  %r = cast<f32<ieee754>>(%s)
+  return (%r)
+}
+
+; La escala y el cero que se quedan, ya en f16, y su error: los nuevos si se equivocan menos.
+fn q4_prueba<X>(x: slice<X, shr, u16<wrap>>, b: u64<wrap>, e: f32<ieee754>, z: f32<ieee754>, e0: f32<ieee754>, z0: f32<ieee754>, r0: f32<ieee754>, primero: bool) -> (e2: f32<ieee754>, z2: f32<ieee754>, r2: f32<ieee754>)
+{
+  %e16 = cast<f16<ieee754>>(e)
+  %z16 = cast<f16<ieee754>>(z)
+  %e1 = cast<f32<ieee754>>(%e16)
+  %z1 = cast<f32<ieee754>>(%z16)
+  %r1 = call q4_error<X>(x, b, %e1, %z1)
+  %menor = f32.lt<ieee754>(%r1, r0)
+  %si = bool.or(primero, %menor)
+  %e2 = select(%si, %e1, e0)
+  %z2 = select(%si, %z1, z0)
+  %r2 = select(%si, %r1, r0)
+  return (%e2, %z2, %r2)
+}
+
+; Un paso de mínimos cuadrados, w ≈ s·q + c, con los códigos de ahora.
+fn q4_ajusta<X>(x: slice<X, shr, u16<wrap>>, b: u64<wrap>, e0: f32<ieee754>, z0: f32<ieee754>, r0: f32<ieee754>) -> (e2: f32<ieee754>, z2: f32<ieee754>, r2: f32<ieee754>)
+{
+  %sq = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %i = u64.add<wrap>(b, %j)
+    %v = call q4_bf16<X>(x, %i)
+    %q = call q4_codigo<>(%v, e0, z0)
+    %r = cast<f32<reassoc(ulp=4)>>(%q)
+    yield %r
+  }
+  %sw = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %i = u64.add<wrap>(b, %j)
+    %v = call q4_bf16<X>(x, %i)
+    %r = cast<f32<reassoc(ulp=4)>>(%v)
+    yield %r
+  }
+  %sqf = cast<f32<ieee754>>(%sq)
+  %swf = cast<f32<ieee754>>(%sw)
+  %qm = f32.mul<ieee754>(%sqf, 0.00390625:f32<ieee754>)
+  %wm = f32.mul<ieee754>(%swf, 0.00390625:f32<ieee754>)
+  %vr = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %i = u64.add<wrap>(b, %j)
+    %v = call q4_bf16<X>(x, %i)
+    %q = call q4_codigo<>(%v, e0, z0)
+    %d = f32.sub<ieee754>(%q, %qm)
+    %dd = f32.mul<ieee754>(%d, %d)
+    %r = cast<f32<reassoc(ulp=4)>>(%dd)
+    yield %r
+  }
+  %co = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %i = u64.add<wrap>(b, %j)
+    %v = call q4_bf16<X>(x, %i)
+    %q = call q4_codigo<>(%v, e0, z0)
+    %d = f32.sub<ieee754>(%q, %qm)
+    %dw = f32.sub<ieee754>(%v, %wm)
+    %dd = f32.mul<ieee754>(%d, %dw)
+    %r = cast<f32<reassoc(ulp=4)>>(%dd)
+    yield %r
+  }
+  %var = cast<f32<ieee754>>(%vr)
+  %cov = cast<f32<ieee754>>(%co)
+  %var1 = f32.max<ieee754>(%var, 0.000000000001:f32<ieee754>)
+  %s = f32.div<ieee754>(%cov, %var1)
+  %hay = f32.gt<ieee754>(%var, 0.0:f32<ieee754>)
+  %sirve = f32.gt<ieee754>(%s, 0.00000001:f32<ieee754>)
+  %ok = bool.and(%hay, %sirve)
+  %sqm = f32.mul<ieee754>(%s, %qm)
+  %c1 = f32.sub<ieee754>(%wm, %sqm)
+  %c0 = f32.mul<ieee754>(z0, e0)
+  %e = select(%ok, %s, e0)
+  %c = select(%ok, %c1, %c0)
+  %z = f32.div<ieee754>(%c, %e)
+  (%e2, %z2, %r2) = call q4_prueba<X>(x, b, %e, %z, e0, z0, r0, false)
+  return (%e2, %z2, %r2)
+}
+
+; Un recorte del rango del grupo: de min·c a max·c.
+fn q4_recorta<X>(x: slice<X, shr, u16<wrap>>, b: u64<wrap>, mn: f32<ieee754>, mx: f32<ieee754>, c: f32<ieee754>, e0: f32<ieee754>, z0: f32<ieee754>, r0: f32<ieee754>, primero: bool) -> (e2: f32<ieee754>, z2: f32<ieee754>, r2: f32<ieee754>)
+{
+  %lo = f32.mul<ieee754>(mn, c)
+  %hi = f32.mul<ieee754>(mx, c)
+  %d = f32.sub<ieee754>(%hi, %lo)
+  %d15 = f32.div<ieee754>(%d, 15.0:f32<ieee754>)
+  %e = f32.max<ieee754>(%d15, 0.00000001:f32<ieee754>)
+  %z = f32.div<ieee754>(%lo, %e)
+  (%e2, %z2, %r2) = call q4_prueba<X>(x, b, %e, %z, e0, z0, r0, primero)
+  return (%e2, %z2, %r2)
+}
+
+; La escala (los 16 bits bajos) y el cero (los altos) de cada grupo de 256 números de `x`: el mejor de siete recortes del rango y,
+; desde él, dos pasos de mínimos cuadrados.
+fn q4_escalas<X, Y>(x: slice<X, shr, u16<wrap>>, y: slice<Y, mut, u32<wrap>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s1 = par_for<Y>(out = (y, sy)) |%g| {
+    %b = u64.shl<wrap>(%g, 8:u64<wrap>)
+    %mn = fold<min, f32<ieee754>>(0..256:u64<wrap>, init = 100000000000000000000000000000000000000.0:f32<ieee754>) |%j| {
+      %i = u64.add<wrap>(%b, %j)
+      %v = call q4_bf16<X>(x, %i)
+      yield %v
+    }
+    %mx = fold<max, f32<ieee754>>(0..256:u64<wrap>, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%j| {
+      %i = u64.add<wrap>(%b, %j)
+      %v = call q4_bf16<X>(x, %i)
+      yield %v
+    }
+    (%e1, %z1, %r1) = call q4_recorta<X>(x, %b, %mn, %mx, 1.0:f32<ieee754>, 0.0:f32<ieee754>, 0.0:f32<ieee754>, 0.0:f32<ieee754>, true)
+    (%e2, %z2, %r2) = call q4_recorta<X>(x, %b, %mn, %mx, 0.95:f32<ieee754>, %e1, %z1, %r1, false)
+    (%e3, %z3, %r3) = call q4_recorta<X>(x, %b, %mn, %mx, 0.9:f32<ieee754>, %e2, %z2, %r2, false)
+    (%e4, %z4, %r4) = call q4_recorta<X>(x, %b, %mn, %mx, 0.85:f32<ieee754>, %e3, %z3, %r3, false)
+    (%e5, %z5, %r5) = call q4_recorta<X>(x, %b, %mn, %mx, 0.8:f32<ieee754>, %e4, %z4, %r4, false)
+    (%e6, %z6, %r6) = call q4_recorta<X>(x, %b, %mn, %mx, 0.75:f32<ieee754>, %e5, %z5, %r5, false)
+    (%e7, %z7, %r7) = call q4_recorta<X>(x, %b, %mn, %mx, 0.7:f32<ieee754>, %e6, %z6, %r6, false)
+    (%e8, %z8, %r8) = call q4_ajusta<X>(x, %b, %e7, %z7, %r7)
+    (%e9, %z9, %r9) = call q4_ajusta<X>(x, %b, %e8, %z8, %r8)
+    %e16 = cast<f16<ieee754>>(%e9)
+    %z16 = cast<f16<ieee754>>(%z9)
+    %eb = f16.to_bits<wrap>(%e16)
+    %zb = f16.to_bits<wrap>(%z16)
+    %e32 = cast<u32<wrap>>(%eb)
+    %z32 = cast<u32<wrap>>(%zb)
+    %zh = u32.shl<wrap>(%z32, 16:u32<wrap>)
+    %r = u32.or(%e32, %zh)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Los códigos, ocho por palabra, con las escalas y los ceros de `q4_escalas`.
+fn q4_codigos<X, E, Y>(x: slice<X, shr, u16<wrap>>, ez: slice<E, shr, u32<wrap>>, y: slice<Y, mut, u32<wrap>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(E, Y)
+{
+  %s1 = par_for<Y>(out = (y, sy)) |%p| {
+    %g = u64.shr<wrap>(%p, 5:u64<wrap>)
+    %a = cast<u32<wrap>>(ez[%g])
+    %eu = cast<u16<wrap>>(%a)
+    %ah = u32.shr<wrap>(%a, 16:u32<wrap>)
+    %zu = cast<u16<wrap>>(%ah)
+    %e16 = f16.from_bits<ieee754>(%eu)
+    %z16 = f16.from_bits<ieee754>(%zu)
+    %e = cast<f32<ieee754>>(%e16)
+    %z = cast<f32<ieee754>>(%z16)
+    %b = u64.shl<wrap>(%p, 3:u64<wrap>)
+    %w = fold<+, u32<wrap>>(0..8:u64<wrap>, init = 0:u32<wrap>) |%j| {
+      %i = u64.add<wrap>(%b, %j)
+      %v = call q4_bf16<X>(x, %i)
+      %d = f32.div<ieee754>(%v, %e)
+      %c = f32.sub<ieee754>(%d, %z)
+      %q = call cu_redondea(%c)
+      %j32 = cast<u32<wrap>>(%j)
+      %s = u32.shl<wrap>(%j32, 2:u32<wrap>)
+      %r = u32.shl<wrap>(%q, %s)
+      yield %r
+    }
+    yield %w
+  }
+  return (%s1)
+}
+
+; La mitad baja (`alta` = 0) o la alta (16) de cada palabra: las escalas o los ceros solos.
+fn q4_mitad<E, Y>(ez: slice<E, shr, u32<wrap>>, alta: u32<wrap>, y: slice<Y, mut, u16<wrap>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(E, Y)
+{
+  %s1 = par_for<Y>(out = (y, sy)) |%g| {
+    %a = u32.shr<wrap>(ez[%g], alta)
+    %v = cast<u16<wrap>>(%a)
+    yield %v
+  }
+  return (%s1)
+}

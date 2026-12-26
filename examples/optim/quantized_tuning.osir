@@ -1,0 +1,10 @@
+module example.typed v1
+schedule one { parallel(1) }
+schedule pair { parallel(2) }
+schedule choose { autotune(algorithms(one,pair),rows(1,7,32,33)) }
+tensor int8 using choose = contract_tensor(specialize(256,64),quantized<i8>)
+tensor integer using choose = contract_tensor(specialize(256,64),quantized<i8_i8>)
+tensor q4 using choose = contract_tensor(specialize(256,64),quantized<q4g>)
+tensor q4a using choose = contract_tensor(specialize(256,64),quantized<q4g_a8>)
+tensor half using choose = contract_tensor(specialize(256,64),f16)
+tensor bf using choose = contract_tensor(specialize(256,64),bf16)

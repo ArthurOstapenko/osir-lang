@@ -1,0 +1,66 @@
+module neural.mlp v1
+
+; Perceptrón de dos capas densas con ReLU, sin sesgo (idea tomada del trabajo de
+; Codex, reescrita con las construcciones generales del IR en vez de intrínsecos):
+;   hidden[i] = relu(sum_k x[k]      * w1[i*len(x) + k])      para i in 0..len(hidden)
+;   out[j]    = relu(sum_i hidden[i] * w2[j*len(hidden) + i]) para j in 0..len(out)
+; La ReLU va en el mismo cuerpo que el producto escalar: no hace falta una pasada
+; aparte ni una opción de "fusión", el IR ya lo expresa así. La acumulación tiene
+; licencia `f32<reassoc(ulp=4)>` para vectorizar; la ReLU se evalúa en IEEE estricto.
+
+; Una capa: y[i] = relu(dot(x, fila i de w)).
+fn dense_relu<R_in, R_w, R_out>(
+  x:     slice<R_in,  shr, f32<ieee754>>,
+  w:     slice<R_w,   shr, f32<ieee754>>,
+  y:     slice<R_out, mut, f32<ieee754>>,
+  s_in:  st<R_in>,
+  s_out: st<R_out>
+) -> (s_in': st<R_in>, s_out': st<R_out>)
+where
+  disjoint(R_in, R_out),
+  disjoint(R_w, R_out)
+{
+  ; Estas capas perdieron rendimiento en el MLP completo con el perfil del M4.
+  ; Se conserva el reparto por trabajo aunque el perfil prefiera otra variante.
+  hint.strategy(cpu = default, dim = 7, rows = 513)
+  hint.strategy(cpu = default, dim = 16384, rows = 4)
+  %d = slice.len(x)
+  %s1 = par_for<R_out>(out = (y, s_out)) |%i| {
+    %base = u64.mul<wrap>(%i, %d)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..%d, init = 0.0:f32<reassoc(ulp=4)>) |%k| {
+      %idx = u64.add<wrap>(%base, %k)
+      %p = f32.mul<reassoc(ulp=4)>(x[%k], w[%idx])
+      yield %p
+    }
+    %v = cast<f32<ieee754>>(%dot)
+    %pos = f32.gt<ieee754>(%v, 0.0)
+    %r = select(%pos, %v, 0.0)
+    yield %r
+  }
+  return (s_in, %s1)
+}
+
+; Dos capas. `hidden` es observable por el llamador; la segunda capa la lee después
+; de que la primera la escriba (el token `R_h` las ordena).
+fn mlp_relu<R_x, R_w1, R_h, R_w2, R_y>(
+  x:      slice<R_x,  shr, f32<ieee754>>,
+  w1:     slice<R_w1, shr, f32<ieee754>>,
+  hidden: slice<R_h,  mut, f32<ieee754>>,
+  w2:     slice<R_w2, shr, f32<ieee754>>,
+  out:    slice<R_y,  mut, f32<ieee754>>,
+  s_x:    st<R_x>,
+  s_h:    st<R_h>,
+  s_y:    st<R_y>
+) -> (s_x': st<R_x>, s_h': st<R_h>, s_y': st<R_y>)
+where
+  disjoint(R_x, R_h), disjoint(R_w1, R_h),
+  disjoint(R_h, R_y), disjoint(R_w2, R_y)
+{
+  (%sx1, %sh1) = call dense_relu<R_x, R_w1, R_h>(x, w1, hidden, s_x, s_h)
+  (%sh2, %sy1) = call dense_relu<R_h, R_w2, R_y>(hidden, w2, out, %sh1, s_y)
+  return (%sx1, %sh2, %sy1)
+}
+
+; Only tune-cpu explores this grid. Normal builds retain the default lowering.
+schedule tune_rows { autotune(widths(0,1,4,8), interleave(0,1,2,4)) }
+optimize dense_relu using tune_rows

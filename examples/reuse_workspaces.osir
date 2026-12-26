@@ -1,0 +1,24 @@
+module example.workspaces v1
+schedule one { reuse(workspace,65536) }
+pipeline original using one = graph(4) {
+    shared = add(x,x)
+    query = mul(shared,x)
+    key = sub(shared,x)
+    value = mul(shared,shared)
+    context = attention(query,key,value)
+    residual = add(context,shared)
+    result = mul(residual,residual)
+    gather(result, rows)
+}
+
+schedule many { reuse(workspaces,65536) }
+pipeline grouped using many = graph(4) {
+    shared = add(x,x)
+    query = mul(shared,x)
+    key = sub(shared,x)
+    value = mul(shared,shared)
+    context = attention(query,key,value)
+    residual = add(context,shared)
+    result = mul(residual,residual)
+    gather(result, rows)
+}

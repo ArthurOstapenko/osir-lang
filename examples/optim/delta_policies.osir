@@ -1,0 +1,13 @@
+module example.policies v1
+; Same independent transformation and capacity. Each entry has its own cache.
+stage activation(v) = gelu(v)
+stage normalize(v) = add(v,softmax(v))
+schedule by_row { delta(rows,8192) }
+schedule leading { delta(append,8192) }
+schedule middle { delta(edits,8192) }
+schedule recent { reuse(memo,8192) }
+pipeline plain = graph(64) { a = activation(x) y = normalize(a) output(y) }
+pipeline scattered using by_row = graph(64) { a = activation(x) y = normalize(a) output(y) }
+pipeline appended using leading = graph(64) { a = activation(x) y = normalize(a) output(y) }
+pipeline edited using middle = graph(64) { a = activation(x) y = normalize(a) output(y) }
+pipeline repeated using recent = graph(64) { a = activation(x) y = normalize(a) output(y) }

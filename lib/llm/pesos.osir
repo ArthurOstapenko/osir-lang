@@ -1,0 +1,480 @@
+module osir.llm.pesos v1
+
+; El fichero de pesos preparado: los tensores ya juntos por tipo y alineados, para usarlos desde el fichero sin copiarlos.
+; Lo escribe engine/preparado.py; aquí se comprueba y se lee por delante. Plan: docs/41, fase 4.
+;
+; Todo son palabras de 64 bits, con el byte menos significativo primero.
+;   0 "OSIRPES1", 1 versión, 2 bytes del fichero, 3 bytes de la cabecera, 4 a 6 cero, 7 suma de lo que sigue en la cabecera
+;   8 huella de los ficheros originales, 9 qué modelo es, 10 cuántas zonas, 11 cuántos tensores, 12 bytes de los nombres
+;   16 + 8·z, la zona z: 0 dónde empieza, 1 cuántos bytes, 2 tipo (1 u8, 2 u32, 3 f16, 4 f32, 5 bf16), 3 su suma, 4 si de
+;     ella solo se leen filas sueltas (1) y no hay que leerla por delante; esas van las últimas
+;   detrás, 8 por tensor: 0 clase, 1 su primera zona, 2 su primer elemento, 3, 4 y 7 sus dimensiones (0, no la tiene), 5 y 6 dónde
+;     empieza su nombre y cuántos bytes tiene
+;   y detrás, los nombres
+; La cabecera y cada zona empiezan en un múltiplo de 64 KiB y el fichero acaba en otro; lo que sobra es cero.
+; Clases: 1, Q4F, con las zonas de códigos (u32), escalas y ceros (f16); 2, Q4B, con las de códigos (u32), escalas (f32), ceros (u8 o f32)
+; y ceros de 4 bits (u8); 3, bf16; 4, f32; 5, los bits finos de un Q4B (qwen35.osir), en una zona de códigos. En las dos primeras, el
+; primer elemento es una palabra de los códigos, y lo demás va en el mismo orden. Los de «nombre» se llaman «nombre.finos», y van
+; detrás de todos los códigos de su zona para no mover lo de las demás.
+;
+; Lo que falla: 1 no se puede leer, 2 no es un fichero de pesos, 3 es de otra versión, 4 está cortado o le sobra algo, 5 la
+; cabecera está estropeada, 6 el índice no cuadra, 7 los originales han cambiado, 8 los pesos están estropeados.
+
+; ¿Qué páginas están en memoria? El tercer argumento que lee es el puntero de `v`; su largo, sobra.
+foreign "C" fn mincore(x: slice<world, shr, u8<wrap>>, v: slice<world, mut, u8<wrap>>, w: st<world>) -> (i32<wrap>, st<world>)
+
+; Suma de comprobación de las palabras [de, de + n) de `x`. Cada una cuenta según su sitio. Ve los cortes, los huecos a cero y los
+; bits cambiados; no protege de quien quiera engañarla.
+fn pe_tramo<X>(x: slice<X, shr, u64<wrap>>, de: u64<wrap>, n: u64<wrap>) -> (r: u64<wrap>)
+{
+  %y = slice.sub(x, de, n)
+  %z0 = u64.mul<wrap>(de, 11400714785074694791:u64<wrap>)
+  %r = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    %v = cast<u64<wrap>>(%y[%i])
+    %z1 = u64.mul<wrap>(%i, 11400714785074694791:u64<wrap>)
+    %z = u64.add<wrap>(%z0, %z1)
+    %m = u64.xor(%v, %z)
+    %a = u64.and(%m, 4294967295:u64<wrap>)
+    %b = u64.shr<wrap>(%m, 32:u64<wrap>)
+    %p = u64.mul<wrap>(%a, %b)
+    %t = u64.add<wrap>(%p, %v)
+    yield %t
+  }
+  return (%r)
+}
+
+; La de todo `x`, por partes y con varios hilos. Da lo mismo que `pe_tramo`.
+fn pe_suma<X>(x: slice<X, shr, u64<wrap>>, w: st<world>) -> (r: u64<wrap>, w': st<world>)
+{
+  %n = slice.len(x)
+  (%t, %s0) = region.alloc<T>(256:u64<wrap>, u64<wrap>)
+  %n1 = u64.add<wrap>(%n, 255:u64<wrap>)
+  %parte = u64.shr<wrap>(%n1, 8:u64<wrap>)
+  %s1 = par_for<T>(out = (%t, %s0)) |%j| {
+    %a0 = u64.mul<wrap>(%j, %parte)
+    %a = u64.min(%a0, %n)
+    %b0 = u64.add<wrap>(%a, %parte)
+    %b = u64.min(%b0, %n)
+    %c = u64.sub<wrap>(%b, %a)
+    %r = call pe_tramo<X>(x, %a, %c)
+    yield %r
+  }
+  (%y, %s2) = region.freeze<T -> Y>(%t, %s1)
+  %r = fold<+, u64<wrap>>(0:u64<wrap>..256:u64<wrap>, init = 0:u64<wrap>) |%j| {
+    yield %y[%j]
+  }
+  %w1 = region.escape(Y -> world, %s2, w)
+  return (%r, %w1)
+}
+
+; Lo primero de la cabecera, `p`, frente a los `total` bytes que tiene el fichero. Si algo falla, `%cab` es 0.
+fn pe_inicio<P>(p: slice<P, shr, u64<wrap>>, total: u64<wrap>) -> (que: u64<wrap>, cab: u64<wrap>)
+{
+  %magia = cast<u64<wrap>>(p[0:u64<wrap>])
+  %ver = cast<u64<wrap>>(p[1:u64<wrap>])
+  %largo = cast<u64<wrap>>(p[2:u64<wrap>])
+  %cab = cast<u64<wrap>>(p[3:u64<wrap>])
+  %otro = u64.ne(%magia, 3554260742205690703:u64<wrap>)
+  %vieja = u64.ne(%ver, 1:u64<wrap>)
+  %corto = u64.ne(%largo, total)
+  %junto = u64.or(%cab, total)
+  %resto = u64.and(%junto, 65535:u64<wrap>)
+  %b0 = u64.ne(%resto, 0:u64<wrap>)
+  %b1 = u64.eq(%cab, 0:u64<wrap>)
+  %b2 = u64.gt(%cab, total)
+  %b3 = bool.or(%b0, %b1)
+  %rota = bool.or(%b3, %b2)
+  %q0 = select(%rota, 5:u64<wrap>, 0:u64<wrap>)
+  %q1 = select(%corto, 4:u64<wrap>, %q0)
+  %q2 = select(%vieja, 3:u64<wrap>, %q1)
+  %q3 = select(%otro, 2:u64<wrap>, %q2)
+  %bien = u64.eq(%q3, 0:u64<wrap>)
+  %c = select(%bien, %cab, 0:u64<wrap>)
+  return (%q3, %c)
+}
+
+; Los bytes de un elemento de ese tipo, o 0 si no lo hay.
+fn pe_bytes(tipo: u64<wrap>) -> (n: u64<wrap>)
+{
+  %e1 = u64.eq(tipo, 1:u64<wrap>)
+  %e2 = u64.eq(tipo, 2:u64<wrap>)
+  %e3 = u64.eq(tipo, 3:u64<wrap>)
+  %e4 = u64.eq(tipo, 4:u64<wrap>)
+  %e5 = u64.eq(tipo, 5:u64<wrap>)
+  %e24 = bool.or(%e2, %e4)
+  %e35 = bool.or(%e3, %e5)
+  %n0 = select(%e1, 1:u64<wrap>, 0:u64<wrap>)
+  %n1 = select(%e24, 4:u64<wrap>, %n0)
+  %n2 = select(%e35, 2:u64<wrap>, %n1)
+  return (%n2)
+}
+
+; 1 si la zona `z` se sale del fichero, pisa a la anterior o es de un tipo que no existe.
+fn pe_zona<P>(p: slice<P, shr, u64<wrap>>, z: u64<wrap>, total: u64<wrap>, cab: u64<wrap>) -> (mal: u64<wrap>)
+{
+  %i0 = u64.mul<wrap>(z, 8:u64<wrap>)
+  %i = u64.add<wrap>(%i0, 16:u64<wrap>)
+  %q = slice.sub(p, %i, 8:u64<wrap>)
+  %a = cast<u64<wrap>>(%q[0:u64<wrap>])
+  %n = cast<u64<wrap>>(%q[1:u64<wrap>])
+  %tipo = cast<u64<wrap>>(%q[2:u64<wrap>])
+  %suelta = cast<u64<wrap>>(%q[4:u64<wrap>])
+  %k0 = u64.eq(z, 0:u64<wrap>)
+  %j0 = u64.sub<wrap>(%i, 8:u64<wrap>)
+  %o = slice.sub(p, %j0, 8:u64<wrap>)
+  %a1 = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %n1 = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %f1 = u64.add<wrap>(%a1, %n1)
+  %antes = select(%k0, cab, %f1)
+  %b = call pe_bytes(%tipo)
+  %b1 = u64.max(%b, 1:u64<wrap>)
+  %r0 = u64.and(%a, 65535:u64<wrap>)
+  %r1 = u64.sub<wrap>(%b1, 1:u64<wrap>)
+  %r2 = u64.and(%n, %r1)
+  %libre = u64.sub<wrap>(total, %a)
+  %m0 = u64.eq(%b, 0:u64<wrap>)
+  %m1 = u64.ne(%r0, 0:u64<wrap>)
+  %m2 = u64.ne(%r2, 0:u64<wrap>)
+  %m3 = u64.gt(%a, total)
+  %m4 = u64.gt(%n, %libre)
+  %m5 = u64.lt(%a, %antes)
+  %o0 = bool.or(%m0, %m1)
+  %o1 = bool.or(%m2, %m3)
+  %o2 = bool.or(%m4, %m5)
+  %o3 = bool.or(%o0, %o1)
+  %m6 = u64.gt(%suelta, 1:u64<wrap>)
+  %o5 = bool.or(%o2, %o3)
+  %o4 = bool.or(%o5, %m6)
+  %r = select(%o4, 1:u64<wrap>, 0:u64<wrap>)
+  return (%r)
+}
+
+; 1 si en la zona `z` no caben `n` elementos desde `de`, o no es del tipo `t1` ni del `t2`. `z` puede ser cualquiera.
+fn pe_cabe<P>(p: slice<P, shr, u64<wrap>>, nz: u64<wrap>, z: u64<wrap>, t1: u64<wrap>, t2: u64<wrap>, de: u64<wrap>, n: u64<wrap>) -> (mal: u64<wrap>)
+{
+  %hay = u64.lt(z, nz)
+  %z1 = select(%hay, z, 0:u64<wrap>)
+  %i0 = u64.mul<wrap>(%z1, 8:u64<wrap>)
+  %i = u64.add<wrap>(%i0, 16:u64<wrap>)
+  %q = slice.sub(p, %i, 8:u64<wrap>)
+  %bytes = cast<u64<wrap>>(%q[1:u64<wrap>])
+  %tipo = cast<u64<wrap>>(%q[2:u64<wrap>])
+  %b = call pe_bytes(%tipo)
+  %b1 = u64.max(%b, 1:u64<wrap>)
+  %sitio = u64.div<trap>(%bytes, %b1)
+  %queda = u64.sub<wrap>(%sitio, de)
+  %e1 = u64.eq(%tipo, t1)
+  %e2 = u64.eq(%tipo, t2)
+  %e = bool.or(%e1, %e2)
+  %c1 = u64.le(de, %sitio)
+  %c2 = u64.le(n, %queda)
+  %c = bool.and(%c1, %c2)
+  %v0 = bool.and(%hay, %e)
+  %v = bool.and(%v0, %c)
+  %r = select(%v, 0:u64<wrap>, 1:u64<wrap>)
+  return (%r)
+}
+
+; Distinto de 0 si el tensor que describen las 8 palabras de `t` no cabe donde dice. `nz` zonas y `nb` bytes de nombres.
+fn pe_tensor<P>(p: slice<P, shr, u64<wrap>>, en: u64<wrap>, nz: u64<wrap>, nb: u64<wrap>) -> (mal: u64<wrap>)
+{
+  %t = slice.sub(p, en, 8:u64<wrap>)
+  %clase = cast<u64<wrap>>(%t[0:u64<wrap>])
+  %z0 = cast<u64<wrap>>(%t[1:u64<wrap>])
+  %de = cast<u64<wrap>>(%t[2:u64<wrap>])
+  %d0 = cast<u64<wrap>>(%t[3:u64<wrap>])
+  %d1 = cast<u64<wrap>>(%t[4:u64<wrap>])
+  %no = cast<u64<wrap>>(%t[5:u64<wrap>])
+  %nn = cast<u64<wrap>>(%t[6:u64<wrap>])
+  %d2 = cast<u64<wrap>>(%t[7:u64<wrap>])
+  ; Medidas de menos de 2^20 y un principio de menos de 2^60: ninguna cuenta se pasa de 64 bits.
+  %g0 = u64.or(%d0, %d1)
+  %g1 = u64.or(%g0, %d2)
+  %g2 = u64.shr<wrap>(%g1, 20:u64<wrap>)
+  %g3 = u64.shr<wrap>(%de, 60:u64<wrap>)
+  %g4 = u64.shr<wrap>(%z0, 20:u64<wrap>)
+  %g5 = u64.or(%g2, %g3)
+  %g6 = u64.or(%g5, %g4)
+  %x1 = u64.max(%d1, 1:u64<wrap>)
+  %x2 = u64.max(%d2, 1:u64<wrap>)
+  %x3 = u64.mul<wrap>(%d0, %x1)
+  %n = u64.mul<wrap>(%x3, %x2)
+  %pal = u64.shr<wrap>(%n, 3:u64<wrap>)
+  %z1 = u64.add<wrap>(%z0, 1:u64<wrap>)
+  %z2 = u64.add<wrap>(%z0, 2:u64<wrap>)
+  %z3 = u64.add<wrap>(%z0, 3:u64<wrap>)
+  %e1 = u64.eq(%clase, 1:u64<wrap>)
+  %e2 = u64.eq(%clase, 2:u64<wrap>)
+  %e3 = u64.eq(%clase, 3:u64<wrap>)
+  %e4 = u64.eq(%clase, 4:u64<wrap>)
+  %e5 = u64.eq(%clase, 5:u64<wrap>)
+  %de4 = bool.or(%e1, %e2)
+  ; Las de 4 bits: por cuántas palabras de códigos hay una escala.
+  %cada = select(%e1, 5:u64<wrap>, 2:u64<wrap>)
+  %de5 = u64.shr<wrap>(%de, %cada)
+  %pal5 = u64.shr<wrap>(%pal, %cada)
+  %de3 = u64.shr<wrap>(%de, 3:u64<wrap>)
+  %pal3 = u64.shr<wrap>(%pal, 3:u64<wrap>)
+  %ts = select(%e1, 3:u64<wrap>, 4:u64<wrap>)
+  %tz = select(%e1, 3:u64<wrap>, 1:u64<wrap>)
+  %m0 = call pe_cabe<P>(p, nz, %z0, 2:u64<wrap>, 2:u64<wrap>, %de, %pal)
+  %m1 = call pe_cabe<P>(p, nz, %z1, %ts, %ts, %de5, %pal5)
+  %m2 = call pe_cabe<P>(p, nz, %z2, %ts, %tz, %de5, %pal5)
+  %m3 = call pe_cabe<P>(p, nz, %z3, 1:u64<wrap>, 1:u64<wrap>, %de3, %pal3)
+  %td0 = select(%e3, 5:u64<wrap>, 4:u64<wrap>)
+  %td = select(%e5, 2:u64<wrap>, %td0)
+  %m4 = call pe_cabe<P>(p, nz, %z0, %td, %td, %de, %n)
+  ; Un grupo de columnas entero por fila, un grupo entero por delante y solo dos dimensiones.
+  %entero = select(%e1, 255:u64<wrap>, 63:u64<wrap>)
+  %r0 = u64.and(%d1, %entero)
+  %r1 = u64.shr<wrap>(%entero, 3:u64<wrap>)
+  %r2 = u64.and(%de, %r1)
+  %r3 = u64.or(%r0, %r2)
+  %r4 = u64.or(%r3, %d2)
+  %u0 = u64.or(%m0, %m1)
+  %u1 = u64.or(%u0, %m2)
+  %u2 = u64.or(%u1, %r4)
+  %u3 = select(%e2, %m3, 0:u64<wrap>)
+  %u4 = u64.or(%u2, %u3)
+  %u5 = select(%de4, %u4, %m4)
+  %e34 = bool.or(%e3, %e4)
+  %e345 = bool.or(%e34, %e5)
+  %cual = bool.or(%de4, %e345)
+  %u6 = select(%cual, %u5, 1:u64<wrap>)
+  %nl = u64.sub<wrap>(nb, %no)
+  %h0 = u64.le(%no, nb)
+  %h1 = u64.le(%nn, %nl)
+  %h2 = bool.and(%h0, %h1)
+  %u7 = select(%h2, 0:u64<wrap>, 1:u64<wrap>)
+  %w0 = u64.or(%u6, %u7)
+  %w1 = u64.or(%w0, %g6)
+  return (%w1)
+}
+
+; La cabecera entera: su suma, que el índice cuadre con las zonas y las zonas con el fichero, y la huella (0, no se mira).
+fn pe_indice<P>(p: slice<P, shr, u64<wrap>>, total: u64<wrap>, huella: u64<wrap>) -> (que: u64<wrap>)
+{
+  %np = slice.len(p)
+  %cab = u64.mul<wrap>(%np, 8:u64<wrap>)
+  %suma = cast<u64<wrap>>(p[7:u64<wrap>])
+  %mia = cast<u64<wrap>>(p[8:u64<wrap>])
+  %nz = cast<u64<wrap>>(p[10:u64<wrap>])
+  %nt = cast<u64<wrap>>(p[11:u64<wrap>])
+  %nb = cast<u64<wrap>>(p[12:u64<wrap>])
+  %n8 = u64.sub<wrap>(%np, 8:u64<wrap>)
+  %s = call pe_tramo<P>(p, 8:u64<wrap>, %n8)
+  %buena = u64.eq(%s, %suma)
+  %que = gamma(%buena, then = {
+    %a0 = u64.min(%nz, 65:u64<wrap>)
+    %a1 = u64.min(%nt, 1048577:u64<wrap>)
+    %a2 = u64.min(%nb, 1073741825:u64<wrap>)
+    %b0 = u64.add<wrap>(%a0, %a1)
+    %b1 = u64.mul<wrap>(%b0, 8:u64<wrap>)
+    %b2 = u64.add<wrap>(%b1, 16:u64<wrap>)
+    %b3 = u64.add<wrap>(%a2, 7:u64<wrap>)
+    %b4 = u64.shr<wrap>(%b3, 3:u64<wrap>)
+    %b5 = u64.add<wrap>(%b2, %b4)
+    %c0 = u64.le(%nz, 64:u64<wrap>)
+    %c1 = u64.le(%nt, 1048576:u64<wrap>)
+    %c2 = u64.le(%nb, 1073741824:u64<wrap>)
+    %c3 = u64.le(%b5, %np)
+    %c4 = bool.and(%c0, %c1)
+    %c5 = bool.and(%c2, %c3)
+    %cabe = bool.and(%c4, %c5)
+    %mal = gamma(%cabe, then = {
+      %m0 = fold<bitor, u64<wrap>>(0:u64<wrap>..%nz, init = 0:u64<wrap>) |%z| {
+        %m = call pe_zona<P>(p, %z, total, %cab)
+        yield %m
+      }
+      %d0 = u64.mul<wrap>(%nz, 8:u64<wrap>)
+      %d1 = u64.add<wrap>(%d0, 16:u64<wrap>)
+      %m1 = fold<bitor, u64<wrap>>(0:u64<wrap>..%nt, init = 0:u64<wrap>) |%t| {
+        %e0 = u64.mul<wrap>(%t, 8:u64<wrap>)
+        %e = u64.add<wrap>(%d1, %e0)
+        %m = call pe_tensor<P>(p, %e, %nz, %nb)
+        yield %m
+      }
+      %m2 = u64.or(%m0, %m1)
+      yield %m2
+    }, else = {
+      yield 1:u64<wrap>
+    })
+    %va = u64.eq(%mal, 0:u64<wrap>)
+    %h0 = u64.eq(huella, 0:u64<wrap>)
+    %h1 = u64.eq(huella, %mia)
+    %h = bool.or(%h0, %h1)
+    %q0 = select(%h, 0:u64<wrap>, 7:u64<wrap>)
+    %q1 = select(%va, %q0, 6:u64<wrap>)
+    yield %q1
+  }, else = {
+    yield 5:u64<wrap>
+  })
+  return (%que)
+}
+
+; Abre el fichero `fd` y lo comprueba entero menos los pesos. `res`: 0 qué falla (0, nada) y 1 bytes de la cabecera.
+fn pe_mira<S>(fd: i32<wrap>, huella: u64<wrap>, res: slice<S, mut, u64<wrap>>, ss: st<S>, w: st<world>) -> (ss': st<S>, w': st<world>)
+{
+  (%total, %e0, %w1) = io.size(fd, w)
+  %l0 = u32.eq(%e0, 0:u32<wrap>)
+  %l1 = u64.ge(%total, 65536:u64<wrap>)
+  (%que, %cab, %w9) = gamma(%l0, then = {
+    (%q1, %c1, %w8) = gamma(%l1, then = {
+      (%x, %sx, %e1, %w2) = io.map<F>(fd, 0:u64<wrap>, 65536:u64<wrap>, %w1)
+      %m1 = u32.eq(%e1, 0:u32<wrap>)
+      (%p, %sp) = region.view<F -> P, u64<wrap>>(%x, %sx)
+      (%q2, %c2) = gamma(%m1, then = {
+        (%q3, %c3) = call pe_inicio<P>(%p, %total)
+        yield (%q3, %c3)
+      }, else = {
+        yield (1:u64<wrap>, 0:u64<wrap>)
+      })
+      %w3 = region.escape(P -> world, %sp, %w2)
+      yield (%q2, %c2, %w3)
+    }, else = {
+      yield (4:u64<wrap>, 0:u64<wrap>, %w1)
+    })
+    yield (%q1, %c1, %w8)
+  }, else = {
+    yield (1:u64<wrap>, 0:u64<wrap>, %w1)
+  })
+  %bien = u64.eq(%que, 0:u64<wrap>)
+  (%q9, %w12) = gamma(%bien, then = {
+    (%y, %sy, %e2, %w10) = io.map<G>(fd, 0:u64<wrap>, %cab, %w9)
+    %m2 = u32.eq(%e2, 0:u32<wrap>)
+    (%v, %sv) = region.view<G -> V, u64<wrap>>(%y, %sy)
+    %q8 = gamma(%m2, then = {
+      %q7 = call pe_indice<V>(%v, %total, huella)
+      yield %q7
+    }, else = {
+      yield 1:u64<wrap>
+    })
+    %w11 = region.escape(V -> world, %sv, %w10)
+    yield (%q8, %w11)
+  }, else = {
+    yield (%que, %w9)
+  })
+  %s1 = store<S>(res, 0:u64<wrap>, %q9, ss)
+  %s2 = store<S>(res, 1:u64<wrap>, %cab, %s1)
+  return (%s2, %w12)
+}
+
+; Lo mismo que `pe_mira` y, además, los pesos: lee el fichero entero. En `res`, 1 es la primera zona estropeada si falla con 8.
+fn pe_comprueba<S>(fd: i32<wrap>, res: slice<S, mut, u64<wrap>>, ss: st<S>, w: st<world>) -> (ss': st<S>, w': st<world>)
+{
+  (%s0, %w0) = call pe_mira<S>(fd, 0:u64<wrap>, res, ss, w)
+  (%que, %s1) = load<S>(res, 0:u64<wrap>, %s0)
+  (%cab, %s2) = load<S>(res, 1:u64<wrap>, %s1)
+  %bien = u64.eq(%que, 0:u64<wrap>)
+  (%q9, %z9, %w9) = gamma(%bien, then = {
+    (%x, %sx, %e1, %w1) = io.map<F>(fd, 0:u64<wrap>, %cab, %w0)
+    %m1 = u32.eq(%e1, 0:u32<wrap>)
+    (%p, %sp) = region.view<F -> P, u64<wrap>>(%x, %sx)
+    %nz = gamma(%m1, then = {
+      %n = cast<u64<wrap>>(%p[10:u64<wrap>])
+      yield %n
+    }, else = {
+      yield 0:u64<wrap>
+    })
+    %q0 = select(%m1, 0:u64<wrap>, 1:u64<wrap>)
+    (%q7, %z7, %w7) = theta_while(max = %nz, init = (%q0, 0:u64<wrap>, %w1)) |%z, (%q, %cual, %wz)| {
+      %i0 = u64.mul<wrap>(%z, 8:u64<wrap>)
+      %i = u64.add<wrap>(%i0, 16:u64<wrap>)
+      %t = slice.sub(%p, %i, 8:u64<wrap>)
+      %de = cast<u64<wrap>>(%t[0:u64<wrap>])
+      %n0 = cast<u64<wrap>>(%t[1:u64<wrap>])
+      %suma = cast<u64<wrap>>(%t[3:u64<wrap>])
+      %n1 = u64.add<wrap>(%n0, 7:u64<wrap>)
+      %n2 = u64.and(%n1, 18446744073709551608:u64<wrap>)
+      (%y, %sy, %e2, %w2) = io.map<G>(fd, %de, %n2, %wz)
+      %m2 = u32.eq(%e2, 0:u32<wrap>)
+      (%v, %sv) = region.view<G -> V, u64<wrap>>(%y, %sy)
+      (%mia, %w3) = call pe_suma<V>(%v, %w2)
+      %w4 = region.escape(V -> world, %sv, %w3)
+      %igual = u64.eq(%mia, %suma)
+      %q1 = select(%igual, 0:u64<wrap>, 8:u64<wrap>)
+      %q2 = select(%m2, %q1, 1:u64<wrap>)
+      %sigue = u64.eq(%q2, 0:u64<wrap>)
+      yield (continue = %sigue, next_q = %q2, next_cual = %z, next_wz = %w4)
+    }
+    %w8 = region.escape(P -> world, %sp, %w7)
+    yield (%q7, %z7, %w8)
+  }, else = {
+    yield (%que, 0:u64<wrap>, %w0)
+  })
+  %s3 = store<S>(res, 0:u64<wrap>, %q9, %s2)
+  %s4 = store<S>(res, 1:u64<wrap>, %z9, %s3)
+  return (%s4, %w9)
+}
+
+; Trae a la caché del sistema los bytes [de, hasta) de `fd`, de 8 en 8 MiB: tocar en frío un fichero proyectado es la forma más
+; lenta de leerlo (docs/39). De cada trozo lee desde el primer MiB que falta hasta el último, mirando una página de cada uno y la
+; última. `v`: sitio para un byte. Da cuántos bytes ha leído.
+fn pe_adelanta(fd: i32<wrap>, de: u64<wrap>, hasta: u64<wrap>, v: slice<world, mut, u8<wrap>>, w: st<world>) -> (leidos: u64<wrap>, w': st<world>)
+{
+  (%total, %e0, %w0) = io.size(fd, w)
+  %l0 = u32.eq(%e0, 0:u32<wrap>)
+  %tope = select(%l0, %total, 0:u64<wrap>)
+  %fin = u64.min(hasta, %tope)
+  (%x, %sx, %e1, %w1) = io.map<F>(fd, 0:u64<wrap>, %tope, %w0)
+  %w2 = region.escape(F -> world, %sx, %w1)
+  %hay = slice.len(%x)
+  %m1 = u32.eq(%e1, 0:u32<wrap>)
+  %sirve = u64.ge(%hay, %fin)
+  %va = bool.and(%m1, %sirve)
+  %ini = u64.and(de, 18446744073701163008:u64<wrap>)
+  %hueco = u64.gt(%fin, %ini)
+  %vale = bool.and(%va, %hueco)
+  %n0 = u64.sub<wrap>(%fin, %ini)
+  %n1 = u64.add<wrap>(%n0, 8388607:u64<wrap>)
+  %n2 = u64.shr<wrap>(%n1, 23:u64<wrap>)
+  %trozos = select(%vale, %n2, 0:u64<wrap>)
+  (%b, %sb0) = region.alloc<B>(8388608:u64<wrap>, u8<wrap>)
+  (%lei, %sb9, %w9) = theta_while(max = %trozos, init = (0:u64<wrap>, %sb0, %w2)) |%k, (%nl, %sb, %wk)| {
+    %a0 = u64.shl<wrap>(%k, 23:u64<wrap>)
+    %a = u64.add<wrap>(%ini, %a0)
+    %q0 = u64.sub<wrap>(%fin, %a)
+    %n = u64.min(%q0, 8388608:u64<wrap>)
+    %ult = u64.sub<wrap>(%n, 1:u64<wrap>)
+    (%f0, %f1, %w5) = theta_while(max = 9:u64<wrap>, init = (9:u64<wrap>, 0:u64<wrap>, %wk)) |%j, (%pri, %tras, %wj)| {
+      %j0 = u64.shl<wrap>(%j, 20:u64<wrap>)
+      %j1 = u64.min(%j0, %ult)
+      %j2 = u64.add<wrap>(%a, %j1)
+      ; El principio de su página: las hay de 4, de 16 y de 64 KiB.
+      %j3 = u64.and(%j2, 18446744073709486080:u64<wrap>)
+      %y = slice.sub(%x, %j3, 1:u64<wrap>)
+      (%r, %w3) = foreign.call "C" mincore(%y, v, %wj)
+      (%c, %w4) = load<world>(v, 0:u64<wrap>, %w3)
+      %r0 = i32.eq(%r, 0:i32<wrap>)
+      %c1 = u8.and(%c, 1:u8<wrap>)
+      %c2 = u8.eq(%c1, 1:u8<wrap>)
+      %esta = bool.and(%r0, %c2)
+      %mib = u64.shr<wrap>(%j1, 20:u64<wrap>)
+      %mib1 = u64.add<wrap>(%mib, 1:u64<wrap>)
+      %pri1 = u64.min(%pri, %mib)
+      %tras1 = u64.max(%tras, %mib1)
+      %pri2 = select(%esta, %pri, %pri1)
+      %tras2 = select(%esta, %tras, %tras1)
+      yield (continue = true, next_pri = %pri2, next_tras = %tras2, next_wj = %w4)
+    }
+    %lee = u64.lt(%f0, %f1)
+    (%nl1, %sb2, %w8, %sigue) = gamma(%lee, then = {
+      %p0 = u64.shl<wrap>(%f0, 20:u64<wrap>)
+      %p1 = u64.shl<wrap>(%f1, 20:u64<wrap>)
+      %p2 = u64.min(%p1, %n)
+      %cuantos = u64.sub<wrap>(%p2, %p0)
+      %desde = u64.add<wrap>(%a, %p0)
+      (%b1, %b2, %s1, %s2) = region.split<B -> B1, B2>(%b, %cuantos, %sb)
+      (%nr, %er, %s3, %w6) = io.read(fd, %b1, %desde, %s1, %w5)
+      %s4 = region.join<B1, B2 -> B>(%s3, %s2)
+      %bien = u32.eq(%er, 0:u32<wrap>)
+      %nl2 = u64.add<wrap>(%nl, %nr)
+      yield (%nl2, %s4, %w6, %bien)
+    }, else = {
+      yield (%nl, %sb, %w5, true)
+    })
+    yield (continue = %sigue, next_nl = %nl1, next_sb = %sb2, next_wk = %w8)
+  }
+  %w10 = region.escape(B -> world, %sb9, %w9)
+  return (%lei, %w10)
+}

@@ -1,0 +1,1558 @@
+module osir.llm.servidor_cluster v1
+
+; El servidor de modelos con Glimmer repartido entre varios equipos (docs/48-cluster.md). Es `osir-llm` con unas pocas
+; funciones suyas sustituidas («overrides» en engine/cluster/osir.json): las de aquí con el mismo nombre que una suya van en
+; su lugar, y la suya queda como `antes_NOMBRE`. Así `osir-llm` no cambia ni un byte, y este, sin `--equipos`, hace lo mismo.
+;
+;   osir-llm-cluster MODELO --equipos 10.0.0.1:7000,10.0.0.2:7000 --puesto 0 [--memoria MIB] [las opciones de osir-llm]
+;
+; En todos los equipos se lanza lo mismo, cada uno con su `--puesto`. El 0 atiende las peticiones, elige los tokens y lleva
+; la cuenta de las conversaciones; los demás calculan su parte de cada pasada con su parte de los pesos y de las cachés, y no
+; saben de quién es cada fila. Al empezar miden lo rápido que va cada uno y la red, y deciden el reparto (reparte_mide.osir).
+;
+; El 0 manda a los demás un mensaje por pasada o por tanda de copias (`sc_manda`), y con `io.allgather`, en el que solo pone
+; él: 512 palabras y, si no bastan, otro con el resto. De 0 a 7: qué se pide (1, una pasada; 2, copias dentro de las cachés),
+; filas, filas con logits, `que` de `gl_pasada`, conversaciones o copias, y cuántas palabras van desde la 8. En una pasada son
+; `fil`, `con` y `cac`; después van los embeddings de las filas, sin cuantizar otra vez. Lo que en `cac` y en las copias son
+; elementos de la memoria va en posiciones, porque cada equipo guarda por posición solo lo de sus cabezas.
+;
+; Lo que hace falta para eso no cabe en las firmas de las funciones que se sustituyen, así que va detrás de dos tablas que
+; ya tenían un largo fijo. En `cfg`, desde la 4112: 0 cuántos equipos ayudan, 1 el puesto de este entre ellos, 2 si va sin GPU,
+; 3 el largo de `rep`, 4 las filas con logits que puede pedir una pasada y 5 lo que mide una posición; desde la 16, los sockets;
+; desde la 80, `cl`, la tabla con lo de este equipo; y después, `rep`. En `ven`, desde la 256: cuántos ayudan, su puesto, lo
+; que mide una posición y los sockets. Que midan más de lo suyo dice que el modelo va repartido.
+;
+; Si se pierde un equipo, el programa acaba en todos con un mensaje: ninguno tiene los pesos de los demás.
+;
+; Para probar: `OSIR_REPARTO`, cómo repartir: 0 lo que decida; si no, los tramos, un bit cada uno, más 1, y todos los equipos;
+; más 64, sin medir, y más 128, además como si cada puesto fuera más lento que el anterior. `OSIR_REPARTO_ESPERA`, los segundos
+; que se espera a los demás al empezar, 600 si no se dice.
+
+foreign "C" fn osir_rt_lote_sin_gpu(w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn _exit(c: i32<wrap>, w: st<world>) -> (st<world>)
+
+; Si está la variable de entorno 0, `OSIR_EQUIPOS`, o la 1, `OSIR_REPARTO_CPU`.
+fn sc_hay<>(cual: u64<wrap>, w: st<world>) -> (si: bool, w': st<world>)
+{
+  (%t, %st) = region.bytes<TX>("OSIR_EQUIPOS\0OSIR_REPARTO_CPU\0")
+  %uno = u64.eq(cual, 0:u64<wrap>)
+  %de = select(%uno, 0:u64<wrap>, 13:u64<wrap>)
+  %l = select(%uno, 13:u64<wrap>, 17:u64<wrap>)
+  %z = slice.sub(%t, %de, %l)
+  (%p, %w1, %st1) = foreign.call "C" getenv<TX>(%z, w) lend(%st)
+  %si = u64.ne(%p, 0:u64<wrap>)
+  %w2 = region.escape(TX -> world, %st1, %w1)
+  return (%si, %w2)
+}
+
+; El número de la variable `que`, o `falta` si no está. Si está y no es un número, uno enorme.
+fn sc_numero<Q>(que: slice<Q, shr, u8<wrap>>, falta: u64<wrap>, w: st<world>) -> (n: u64<wrap>, w': st<world>)
+{
+  (%y, %sy) = region.alloc<Y>(32:u64<wrap>, u8<wrap>)
+  (%l, %sy1, %w1) = call mo_entorno<Q, Y>(que, %y, %sy, w)
+  (%x, %tx) = region.freeze<Y -> X>(%y, %sy1)
+  %v = call ht_natural<X>(%x, 0:u64<wrap>, %l)
+  %no = u64.eq(%l, 0:u64<wrap>)
+  %n = select(%no, falta, %v)
+  %w2 = region.escape(X -> world, %tx, %w1)
+  return (%n, %w2)
+}
+
+; Dice el texto `cual`, con a, b, c y d donde van los «%».
+fn sc_di<>(cual: u64<wrap>, a: u64<wrap>, b: u64<wrap>, c: u64<wrap>, d: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  (%t, %st) = region.bytes<TX>("--equipos quiere de 2 a 64 direcciones con su puerto, como 10.0.0.1:7000,10.0.0.2:7000, y --puesto, cuál es este, desde 0; --memoria, si se pone, los MiB que puede ocupar\0--equipos solo reparte Glimmer, por ahora\0--tensor, --prefijo y --precalcula no se pueden usar con --equipos\0en el equipo que atiende, --borrador no se puede usar con --cpu y --equipos a la vez\0no se han unido todos los equipos. Faltan: %\0se ha perdido la conexión con otro equipo mientras se unían\0el equipo % lleva otra versión del programa\0el equipo % no tiene el mismo modelo\0el equipo % no tiene las mismas opciones: --paralelo, --contexto, --filas, --atras, --conserva, --borrador y --huecos tienen que ser iguales\0el modelo no cabe entre estos equipos: hacen falta más, más memoria (--memoria) o menos --contexto o --paralelo\0ese modelo no se puede repartir: sus medidas no son múltiplos de 256\0se ha perdido otro equipo, o ha fallado su GPU: hay que volver a arrancarlos todos\0repartido entre % equipos. En este, % MiB de pesos. Se esperan % µs por token, y % con uno solo\0repartido entre % equipos. En este, % MiB de pesos. Se esperan % µs por token; en uno solo no cabe\0con estos equipos y esta red va más deprisa uno solo: no se reparte\0esperando a los otros equipos (%)\0este equipo no hace falta\0osir-llm: \n")
+  %n = slice.len(%t)
+  (%de, %k9) = theta_while(max = %n, init = (0:u64<wrap>, 0:u64<wrap>)) |%i, (%d, %q)| {
+    %falta = u64.lt(%q, cual)
+    %c = cast<u64<wrap>>(%t[%i])
+    %cero = u64.eq(%c, 0:u64<wrap>)
+    %si = bool.and(%falta, %cero)
+    %q1 = u64.add<wrap>(%q, 1:u64<wrap>)
+    %i1 = u64.add<wrap>(%i, 1:u64<wrap>)
+    %q2 = select(%si, %q1, %q)
+    %d2 = select(%si, %i1, %d)
+    yield (continue = %falta, next_d = %d2, next_q = %q2)
+  }
+  %fin = call ht_hasta<TX>(%t, %de, %n, 0:u64<wrap>)
+  (%y, %sy) = region.alloc<Y>(512:u64<wrap>, u8<wrap>)
+  %p0 = u64.sub<wrap>(%n, 11:u64<wrap>)
+  %z0 = slice.sub(%t, %p0, 10:u64<wrap>)
+  %n1 = u64.sub<wrap>(%n, 1:u64<wrap>)
+  %z1 = slice.sub(%t, %n1, 1:u64<wrap>)
+  (%q0, %sy0) = call ht_pon<Y, TX>(%y, 0:u64<wrap>, %z0, %sy)
+  (%q9, %sy9, %de9, %k8) = theta_while(max = 8:u64<wrap>, init = (%q0, %sy0, %de, 0:u64<wrap>)) |%i, (%q, %s, %p, %k)| {
+    %h = call ht_hasta<TX>(%t, %p, %fin, 37:u64<wrap>)
+    %l = u64.sub<wrap>(%h, %p)
+    %z = slice.sub(%t, %p, %l)
+    (%q1, %s1) = call ht_pon<Y, TX>(%y, %q, %z, %s)
+    %hay = u64.lt(%h, %fin)
+    (%q3, %s3) = gamma(%hay, then = {
+      %e0 = u64.eq(%k, 0:u64<wrap>)
+      %e1 = u64.eq(%k, 1:u64<wrap>)
+      %e2 = u64.eq(%k, 2:u64<wrap>)
+      %v2 = select(%e2, c, d)
+      %v1 = select(%e1, b, %v2)
+      %v0 = select(%e0, a, %v1)
+      (%q2, %s2) = call ht_num<Y>(%y, %q1, %v0, %s1)
+      yield (%q2, %s2)
+    }, else = {
+      yield (%q1, %s1)
+    })
+    %h1 = u64.add<wrap>(%h, 1:u64<wrap>)
+    %p1 = u64.min(%h1, %fin)
+    %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+    yield (continue = %hay, next_q = %q3, next_s = %s3, next_p = %p1, next_k = %k1)
+  }
+  (%q10, %sy10) = call ht_pon<Y, TX>(%y, %q9, %z1, %sy9)
+  %x = slice.sub(%y, 0:u64<wrap>, %q10)
+  (%e, %w1, %sy11) = call sv_dice<Y>(%x, w) lend(%sy10)
+  %w2 = region.escape(Y -> world, %sy11, %w1)
+  %w3 = region.escape(TX -> world, %st, %w2)
+  return (%w3)
+}
+
+; Se ha perdido un equipo a mitad de una pasada.
+fn sc_fuera<>(w: st<world>) -> (w': st<world>)
+{
+  %w1 = call sc_di<>(11:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, w)
+  %w2 = foreign.call "C" _exit(1:i32<wrap>, %w1)
+  return (%w2)
+}
+
+; Un número de elementos, con signo y múltiplo de `fila`, en posiciones.
+fn sc_posiciones<>(v: u64<wrap>, fila: u64<wrap>) -> (p: u64<wrap>)
+{
+  %b = u64.shr<wrap>(v, 63:u64<wrap>)
+  %neg = u64.ne(%b, 0:u64<wrap>)
+  %m = u64.sub<wrap>(0:u64<wrap>, v)
+  %a = select(%neg, %m, v)
+  %q = u64.div<wrap>(%a, fila)
+  %r = u64.sub<wrap>(0:u64<wrap>, %q)
+  %p = select(%neg, %r, %q)
+  return (%p)
+}
+
+; Los cortes de un mensaje de `l` en el que solo pone el primero.
+fn sc_cortes<C>(l: u64<wrap>, c: slice<C, mut, u64<wrap>>, sc: st<C>) -> (sc': st<C>)
+{
+  %n = slice.len(c)
+  %s9 = theta_while(max = %n, init = sc) |%i, %s| {
+    %z = u64.eq(%i, 0:u64<wrap>)
+    %v = select(%z, 0:u64<wrap>, l)
+    %s1 = store<C>(c, %i, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}
+
+; Lo que el primero tiene en `x`, a los demás. Si algo falló antes, nada.
+fn sc_pasa64<N, X>(fds: slice<N, shr, i32<wrap>>, yo: u64<wrap>, x: slice<X, mut, u64<wrap>>, err: u32<wrap>, sx: st<X>, w: st<world>) -> (err': u32<wrap>, sx': st<X>, w': st<world>)
+where disjoint(N, X)
+{
+  %l = slice.len(x)
+  %b1 = u64.gt(%l, 0:u64<wrap>)
+  %b2 = u32.eq(err, 0:u32<wrap>)
+  %si = bool.and(%b1, %b2)
+  (%e9, %s9, %w9) = gamma(%si, then = {
+    %n = slice.len(fds)
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    (%c0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+    %sc1 = call sc_cortes<C0>(%l, %c0, %sc0)
+    (%c, %tc) = region.freeze<C0 -> C>(%c0, %sc1)
+    (%e, %s, %v) = io.allgather(fds, yo, x, %c, 60000000000:u64<wrap>, sx, w)
+    %v1 = region.escape(C -> world, %tc, %v)
+    yield (%e, %s, %v1)
+  }, else = {
+    yield (err, sx, w)
+  })
+  return (%e9, %s9, %w9)
+}
+
+fn sc_pasa32<N, X>(fds: slice<N, shr, i32<wrap>>, yo: u64<wrap>, x: slice<X, mut, u32<wrap>>, err: u32<wrap>, sx: st<X>, w: st<world>) -> (err': u32<wrap>, sx': st<X>, w': st<world>)
+where disjoint(N, X)
+{
+  %b2 = u32.eq(err, 0:u32<wrap>)
+  (%e9, %s9, %w9) = gamma(%b2, then = {
+    %l = slice.len(x)
+    %n = slice.len(fds)
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    (%c0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+    %sc1 = call sc_cortes<C0>(%l, %c0, %sc0)
+    (%c, %tc) = region.freeze<C0 -> C>(%c0, %sc1)
+    (%e, %s, %v) = io.allgather(fds, yo, x, %c, 60000000000:u64<wrap>, sx, w)
+    %v1 = region.escape(C -> world, %tc, %v)
+    yield (%e, %s, %v1)
+  }, else = {
+    yield (err, sx, w)
+  })
+  return (%e9, %s9, %w9)
+}
+
+fn sc_pasa16<N, X>(fds: slice<N, shr, i32<wrap>>, yo: u64<wrap>, x: slice<X, mut, f16<ieee754>>, err: u32<wrap>, sx: st<X>, w: st<world>) -> (err': u32<wrap>, sx': st<X>, w': st<world>)
+where disjoint(N, X)
+{
+  %b2 = u32.eq(err, 0:u32<wrap>)
+  (%e9, %s9, %w9) = gamma(%b2, then = {
+    %l = slice.len(x)
+    %n = slice.len(fds)
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    (%c0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+    %sc1 = call sc_cortes<C0>(%l, %c0, %sc0)
+    (%c, %tc) = region.freeze<C0 -> C>(%c0, %sc1)
+    (%e, %s, %v) = io.allgather(fds, yo, x, %c, 60000000000:u64<wrap>, sx, w)
+    %v1 = region.escape(C -> world, %tc, %v)
+    yield (%e, %s, %v1)
+  }, else = {
+    yield (err, sx, w)
+  })
+  return (%e9, %s9, %w9)
+}
+
+; b = a[de..]
+fn sc_copia<A, B>(a: slice<A, shr, u64<wrap>>, de: u64<wrap>, b: slice<B, mut, u64<wrap>>, sb: st<B>) -> (sb': st<B>)
+where disjoint(A, B)
+{
+  %n = slice.len(b)
+  %s9 = theta_while(max = %n, init = sb) |%i, %s| {
+    %j = u64.add<wrap>(de, %i)
+    %v = cast<u64<wrap>>(a[%j])
+    %s1 = store<B>(b, %i, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}
+
+; Los sockets que hay en `a` desde `de`.
+fn sc_sockets<A, F>(a: slice<A, shr, u64<wrap>>, de: u64<wrap>, y: slice<F, mut, i32<wrap>>, sy: st<F>) -> (sy': st<F>)
+where disjoint(A, F)
+{
+  %n = slice.len(y)
+  %s9 = theta_while(max = %n, init = sy) |%i, %s| {
+    %j = u64.add<wrap>(de, %i)
+    %v = cast<u64<wrap>>(a[%j])
+    %u = cast<u32<wrap>>(%v)
+    %f = cast<i32<wrap>>(%u)
+    %s1 = store<F>(y, %i, %f, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}
+
+; El mensaje entero: lo que cabe en el primero y el resto.
+fn sc_manda<N, M>(fds: slice<N, shr, i32<wrap>>, yo: u64<wrap>, m: slice<M, mut, u64<wrap>>, sm: st<M>, w: st<world>) -> (err: u32<wrap>, sm': st<M>, w': st<world>)
+where disjoint(N, M)
+{
+  %l = slice.len(m)
+  %x = slice.sub(m, 0:u64<wrap>, 512:u64<wrap>)
+  %r = u64.sub<wrap>(%l, 512:u64<wrap>)
+  %y = slice.sub(m, 512:u64<wrap>, %r)
+  (%e1, %s1, %w1) = call sc_pasa64<N, M>(fds, yo, %x, 0:u32<wrap>, sm, w)
+  (%e2, %s2, %w2) = call sc_pasa64<N, M>(fds, yo, %y, %e1, %s1, %w1)
+  return (%e2, %s2, %w2)
+}
+
+; Las `nm` copias de `mov`, a los demás.
+fn sc_copias<VEN, MOV>(nm: u64<wrap>, ven: slice<VEN, shr, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, smov: st<MOV>, w: st<world>) -> (smov': st<MOV>, w': st<world>)
+where disjoint(VEN, MOV)
+{
+  %algo = u64.gt(nm, 0:u64<wrap>)
+  (%s9, %w9) = gamma(%algo, then = {
+    %n = cast<u64<wrap>>(ven[256:u64<wrap>])
+    %yo = cast<u64<wrap>>(ven[257:u64<wrap>])
+    %fila = cast<u64<wrap>>(ven[258:u64<wrap>])
+    (%f0, %sf0) = region.alloc<F0>(%n, i32<wrap>)
+    %sf1 = call sc_sockets<VEN, F0>(ven, 259:u64<wrap>, %f0, %sf0)
+    (%fds, %tf) = region.freeze<F0 -> F>(%f0, %sf1)
+    %np = u64.mul<wrap>(nm, 3:u64<wrap>)
+    %nt = u64.add<wrap>(%np, 8:u64<wrap>)
+    %nl = u64.max(%nt, 512:u64<wrap>)
+    (%m, %sm0) = region.alloc<M>(%nl, u64<wrap>)
+    %sm1 = store<M>(%m, 0:u64<wrap>, 2:u64<wrap>, %sm0)
+    %sm2 = store<M>(%m, 4:u64<wrap>, nm, %sm1)
+    %sm3 = store<M>(%m, 5:u64<wrap>, %np, %sm2)
+    (%sm4, %s1) = theta_while(max = %np, init = (%sm3, smov)) |%i, (%a, %b)| {
+      (%v, %b1) = load<MOV>(mov, %i, %b)
+      %p = call sc_posiciones<>(%v, %fila)
+      %j = u64.add<wrap>(%i, 8:u64<wrap>)
+      %a1 = store<M>(%m, %j, %p, %a)
+      yield (continue = true, next_a = %a1, next_b = %b1)
+    }
+    (%e, %sm5, %w1) = call sc_manda<F, M>(%fds, %yo, %m, %sm4, w)
+    %bien = u32.eq(%e, 0:u32<wrap>)
+    %w3 = gamma(%bien, then = {
+      yield %w1
+    }, else = {
+      %w2 = call sc_fuera<>(%w1)
+      yield %w2
+    })
+    %w4 = region.escape(F -> world, %tf, %w3)
+    %w5 = region.escape(M -> world, %sm5, %w4)
+    yield (%s1, %w5)
+  }, else = {
+    yield (smov, w)
+  })
+  return (%s9, %w9)
+}
+
+; Una pasada en el primero: la pide a los demás, hace su parte y deja lo mismo que `sg_en_gpu`.
+fn sc_pasa<CFG, SIT, FI, CAD, CO, MI, PQ, GP, GZ, PV, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST>(
+  nt: u64<wrap>, nj: u64<wrap>, que: u64<wrap>, i: u64<wrap>, de: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>,
+  fi: slice<FI, shr, u64<wrap>>, cad: slice<CAD, shr, u64<wrap>>, co: slice<CO, shr, u64<wrap>>, mi: slice<MI, shr, u64<wrap>>, pq: slice<PQ, shr, u32<wrap>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, pv: slice<PV, shr, f32<ieee754>>,
+  kv: slice<KV, mut, f16<ieee754>>, h: slice<H, mut, f32<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>, lg: slice<LG, mut, f32<ieee754>>, mx: slice<MX, mut, f32<ieee754>>,
+  gq: slice<GQ, mut, u32<wrap>>, ge: slice<GE, mut, f16<ieee754>>, gf: slice<GF, mut, f16<ieee754>>, est: slice<EST, mut, f32<ieee754>>,
+  skv: st<KV>, sh: st<H>, st1: st<T1>, st2: st<T2>, st3: st<T3>, st4: st<T4>, slg: st<LG>, smx: st<MX>, sgq: st<GQ>, sge: st<GE>, sgf: st<GF>, sest: st<EST>, w: st<world>
+) -> (skv': st<KV>, sh': st<H>, st1': st<T1>, st2': st<T2>, st3': st<T3>, st4': st<T4>, slg': st<LG>, smx': st<MX>, sgq': st<GQ>, sge': st<GE>, sgf': st<GF>, sest': st<EST>, w': st<world>)
+where disjoint(CFG, SIT, FI, CAD, CO, MI, PQ, GP, GZ, PV, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST)
+{
+  %nl = cast<u64<wrap>>(cfg[0:u64<wrap>])
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %voc = cast<u64<wrap>>(cfg[7:u64<wrap>])
+  %nf = cast<u64<wrap>>(cfg[11:u64<wrap>])
+  %n = cast<u64<wrap>>(cfg[4112:u64<wrap>])
+  %yo = cast<u64<wrap>>(cfg[4113:u64<wrap>])
+  %sin = cast<u64<wrap>>(cfg[4114:u64<wrap>])
+  %gpu = u64.eq(%sin, 0:u64<wrap>)
+  %nrep = cast<u64<wrap>>(cfg[4115:u64<wrap>])
+  %njm = cast<u64<wrap>>(cfg[4116:u64<wrap>])
+  %fila = cast<u64<wrap>>(cfg[4117:u64<wrap>])
+  (%f0, %sf0) = region.alloc<F0>(%n, i32<wrap>)
+  %sf1 = call sc_sockets<CFG, F0>(cfg, 4128:u64<wrap>, %f0, %sf0)
+  (%fds, %tf) = region.freeze<F0 -> F>(%f0, %sf1)
+
+  ; El mensaje. Cuántas conversaciones hay se ve en las filas.
+  %nfi0 = u64.add<wrap>(nt, nj)
+  %nfi = u64.add<wrap>(%nfi0, %nfi0)
+  %nc = theta_while(max = nt, init = 0:u64<wrap>) |%k, %x| {
+    %k2 = u64.add<wrap>(%k, %k)
+    %c = cast<u64<wrap>>(fi[%k2])
+    %c1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %x1 = u64.max(%x, %c1)
+    yield (continue = true, next_acc = %x1)
+  }
+  %tc = u64.mul<wrap>(%nl, 3:u64<wrap>)
+  %ncad = u64.mul<wrap>(%nc, %tc)
+  %acon = u64.add<wrap>(%nfi, 8:u64<wrap>)
+  %acad = u64.add<wrap>(%acon, nj)
+  %tot = u64.add<wrap>(%acad, %ncad)
+  %np = u64.sub<wrap>(%tot, 8:u64<wrap>)
+  %lm = u64.max(%tot, 512:u64<wrap>)
+  (%m, %m0) = region.alloc<M>(%lm, u64<wrap>)
+  %m1 = store<M>(%m, 0:u64<wrap>, 1:u64<wrap>, %m0)
+  %m2 = store<M>(%m, 1:u64<wrap>, nt, %m1)
+  %m3 = store<M>(%m, 2:u64<wrap>, nj, %m2)
+  %m4 = store<M>(%m, 3:u64<wrap>, que, %m3)
+  %m5 = store<M>(%m, 4:u64<wrap>, %nc, %m4)
+  %m6 = store<M>(%m, 5:u64<wrap>, %np, %m5)
+  %zfi = slice.sub(%m, 8:u64<wrap>, %nfi)
+  %zco = slice.sub(%m, %acon, nj)
+  %m7 = call sc_copia<FI, M>(fi, 0:u64<wrap>, %zfi, %m6)
+  %m8 = call sc_copia<CO, M>(co, 0:u64<wrap>, %zco, %m7)
+  %m9 = theta_while(max = %ncad, init = %m8) |%k, %s| {
+    %v = cast<u64<wrap>>(cad[%k])
+    %r = u64.rem<wrap>(%k, 3:u64<wrap>)
+    %base = u64.eq(%r, 2:u64<wrap>)
+    %p = call sc_posiciones<>(%v, %fila)
+    %q = select(%base, %v, %p)
+    %j = u64.add<wrap>(%acad, %k)
+    %s1 = store<M>(%m, %j, %q, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%e1, %m10, %w1) = call sc_manda<F, M>(%fds, %yo, %m, %m9, w)
+  %nw = u64.shr<wrap>(%dim, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(%dim, 8:u64<wrap>)
+  %iq = u64.mul<wrap>(i, %nw)
+  %lq = u64.mul<wrap>(nt, %nw)
+  %ig = u64.mul<wrap>(i, %ng)
+  %lz = u64.mul<wrap>(nt, %ng)
+  %xq = slice.sub(gq, %iq, %lq)
+  %xs = slice.sub(ge, %ig, %lz)
+  %xz = slice.sub(gf, %ig, %lz)
+  (%e2, %q1, %w2) = call sc_pasa32<F, GQ>(%fds, %yo, %xq, %e1, sgq, %w1)
+  (%e3, %s1, %w3) = call sc_pasa16<F, GE>(%fds, %yo, %xs, %e2, sge, %w2)
+  (%e4, %z1, %w4) = call sc_pasa16<F, GF>(%fds, %yo, %xz, %e3, sgf, %w3)
+
+  ; Las tablas, cada una en su sitio.
+  %n16 = u64.shl<wrap>(%nl, 4:u64<wrap>)
+  %nct = u64.add<wrap>(%n16, 16:u64<wrap>)
+  (%c0, %sc0) = region.alloc<C0>(%nct, u64<wrap>)
+  (%l0, %sl0) = region.alloc<L0>(%nct, u64<wrap>)
+  (%r0, %sr0) = region.alloc<R0>(%nrep, u64<wrap>)
+  %sc1 = call sc_copia<CFG, C0>(cfg, 0:u64<wrap>, %c0, %sc0)
+  %sl1 = call sc_copia<CFG, L0>(cfg, 4192:u64<wrap>, %l0, %sl0)
+  %sr1 = call sc_copia<CFG, R0>(cfg, 8304:u64<wrap>, %r0, %sr0)
+  (%c, %tct) = region.freeze<C0 -> C>(%c0, %sc1)
+  (%l, %tl) = region.freeze<L0 -> CL>(%l0, %sl1)
+  (%rep, %tr) = region.freeze<R0 -> R>(%r0, %sr1)
+  %mide1 = cast<u64<wrap>>(sitio[12:u64<wrap>])
+  %quinta = call gr_quinta<C>(%c, %nf, %njm)
+  %corte = u64.sub<wrap>(%mide1, %quinta)
+  (%ta, %tb, %sa0, %sb0) = region.split<T1 -> TA, TB>(t1, %corte, st1)
+  %iz = u64.mul<wrap>(de, %voc)
+  %lzl = u64.mul<wrap>(nj, %voc)
+  %z = slice.sub(lg, %iz, %lzl)
+  %seguir = u32.eq(%e4, 0:u32<wrap>)
+  %veces = select(%seguir, 2:u64<wrap>, 0:u64<wrap>)
+  (%er, %ma, %kv9, %h9, %a9, %t29, %t39, %t49, %b9, %lg9, %mx9, %est9, %q9, %s9, %z9, %w9) = theta_while(max = %veces, init = (%e4, false, skv, sh, %sa0, st2, st3, st4, %sb0, slg, smx, sest, %q1, %s1, %z1, %w4)) |%in, (%e, %mal, %vkv, %vh, %va, %v2, %v3, %v4, %vb, %vlg, %vmx, %vest, %vq, %vs, %vz, %ww)| {
+    %prim = u64.eq(%in, 0:u64<wrap>)
+    (%ab, %u1) = call rm_abre<>(%prim, %gpu, %ww)
+    (%e5, %k1, %h1, %a1, %d2, %d3, %d4, %b1, %o1, %g1, %x1, %u2, %vq1, %vs1, %vz1) = call gr_pasada<F, C, CL, R, SIT, FI, CAD, CO, MI, PQ, GP, GZ, PV, GQ, GE, GF, KV, H, TA, T2, T3, T4, TB, EST, LG, MX>(60000000000:u64<wrap>, %yo, %fds, nt, nj, que, eps, qe, eps, es, %c, %l, %rep, sitio, fi, cad, co, mi, pq, gp, gz, pv, %xq, %xs, %xz, kv, h, %ta, t2, t3, t4, %tb, est, %z, mx, %vkv, %vh, %va, %v2, %v3, %v4, %vb, %vest, %vlg, %vmx, %u1) lend(%vq, %vs, %vz)
+    (%otra, %u3) = call rm_cierra<>(%ab, %u2)
+    yield (continue = %otra, next_e = %e5, next_mal = %otra, next_vkv = %k1, next_vh = %h1, next_va = %a1, next_v2 = %d2, next_v3 = %d3, next_v4 = %d4, next_vb = %b1, next_vlg = %g1, next_vmx = %x1, next_vest = %o1, next_vq = %vq1, next_vs = %vs1, next_vz = %vz1, next_ww = %u3)
+  }
+  %t19 = region.join<TA, TB -> T1>(%a9, %b9)
+  %falla = u32.ne(%er, 0:u32<wrap>)
+  %mal9 = bool.or(%falla, %ma)
+  %w10 = gamma(%mal9, then = {
+    %v = call sc_fuera<>(%w9)
+    yield %v
+  }, else = {
+    yield %w9
+  })
+  %pide = u64.gt(nj, 0:u64<wrap>)
+  %trae = bool.and(%pide, %gpu)
+  (%lg10, %mx10, %w11) = gamma(%trae, then = {
+    (%a, %v1) = call sv_trae<LG>(lg, %lg9, %w10)
+    (%b, %v2) = call sv_trae<MX>(mx, %mx9, %v1)
+    yield (%a, %b, %v2)
+  }, else = {
+    yield (%lg9, %mx9, %w10)
+  })
+  %y1 = region.escape(F -> world, %tf, %w11)
+  %y2 = region.escape(M -> world, %m10, %y1)
+  %y3 = region.escape(C -> world, %tct, %y2)
+  %y4 = region.escape(CL -> world, %tl, %y3)
+  %y5 = region.escape(R -> world, %tr, %y4)
+  return (%kv9, %h9, %t19, %t29, %t39, %t49, %lg10, %mx10, %q9, %s9, %z9, %est9, %y5)
+}
+
+; --- Los demás equipos
+
+; La zona de una conversación en las cachés, a la vista de la GPU la primera vez que se usa: hasta entonces no ocupa.
+fn sc_zona<KV, ZO>(gpu: bool, p: u64<wrap>, zona: u64<wrap>, fila: u64<wrap>, kv: slice<KV, mut, f16<ieee754>>, zo: slice<ZO, mut, u64<wrap>>, skv: st<KV>, szo: st<ZO>, w: st<world>) -> (skv': st<KV>, szo': st<ZO>, w': st<world>)
+where disjoint(KV, ZO)
+{
+  %n = slice.len(zo)
+  %j = u64.div<wrap>(p, zona)
+  %cabe = u64.lt(%j, %n)
+  %toca = bool.and(%cabe, gpu)
+  (%k9, %z9, %w9) = gamma(%toca, then = {
+    (%ya, %z1) = load<ZO>(zo, %j, szo)
+    %nueva = u64.eq(%ya, 0:u64<wrap>)
+    %z2 = store<ZO>(zo, %j, 1:u64<wrap>, %z1)
+    %l = u64.mul<wrap>(zona, fila)
+    %de = u64.mul<wrap>(%j, %l)
+    %x = slice.sub(kv, %de, %l)
+    (%k1, %w1) = call rm_registra16<KV>(%nueva, %x, skv, w)
+    yield (%k1, %z2, %w1)
+  }, else = {
+    yield (skv, szo, w)
+  })
+  return (%k9, %z9, %w9)
+}
+
+; Hace las copias que dice el mensaje `m`.
+fn sc_hace_copias<M, KV, ZO>(gpu: bool, m: slice<M, shr, u64<wrap>>, zona: u64<wrap>, fila: u64<wrap>, kv: slice<KV, mut, f16<ieee754>>, zo: slice<ZO, mut, u64<wrap>>, skv: st<KV>, szo: st<ZO>, w: st<world>) -> (skv': st<KV>, szo': st<ZO>, w': st<world>)
+where disjoint(M, KV, ZO)
+{
+  %n = cast<u64<wrap>>(m[4:u64<wrap>])
+  %np = u64.mul<wrap>(%n, 3:u64<wrap>)
+  (%o0, %so0) = region.alloc<O0>(%np, u64<wrap>)
+  %so1 = theta_while(max = %np, init = %so0) |%i, %s| {
+    %j = u64.add<wrap>(%i, 8:u64<wrap>)
+    %p = cast<u64<wrap>>(m[%j])
+    %v = u64.mul<wrap>(%p, fila)
+    %s1 = store<O0>(%o0, %i, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%k1, %z1, %w1) = theta_while(max = %n, init = (skv, szo, w)) |%i, (%k, %z, %v)| {
+    %j = u64.mul<wrap>(%i, 3:u64<wrap>)
+    %a = u64.add<wrap>(%j, 9:u64<wrap>)
+    %l = u64.add<wrap>(%j, 10:u64<wrap>)
+    %pa = cast<u64<wrap>>(m[%a])
+    %pl = cast<u64<wrap>>(m[%l])
+    %algo = u64.gt(%pl, 0:u64<wrap>)
+    %va = bool.and(%algo, gpu)
+    (%k2, %z2, %v2) = call sc_zona<KV, ZO>(%va, %pa, zona, fila, kv, zo, %k, %z, %v)
+    yield (continue = true, next_k = %k2, next_z = %z2, next_v = %v2)
+  }
+  (%o, %to) = region.freeze<O0 -> O>(%o0, %so1)
+  (%k3, %w2) = call antes_sg_mueve<O, KV>(%n, gpu, %o, kv, %k1, %w1)
+  %w3 = region.escape(O -> world, %to, %w2)
+  return (%k3, %z1, %w3)
+}
+
+; Hace la pasada que dice el mensaje `m`: recibe los embeddings y calcula su parte.
+fn sc_hace_pasada<N, M, C, CL, R, SIT, PQ, GP, GZ, PV, KV, ZO, H, T1, T2, T3, T4, T5, LG, MX, GQ, GE, GF, EST>(
+  gpu: bool, yo: u64<wrap>, fds: slice<N, shr, i32<wrap>>, m: slice<M, shr, u64<wrap>>, zona: u64<wrap>, fila: u64<wrap>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, cfg: slice<C, shr, u64<wrap>>, cl: slice<CL, shr, u64<wrap>>, rep: slice<R, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>,
+  pq: slice<PQ, shr, u32<wrap>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, pv: slice<PV, shr, f32<ieee754>>,
+  kv: slice<KV, mut, f16<ieee754>>, zo: slice<ZO, mut, u64<wrap>>, h: slice<H, mut, f32<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>, t5: slice<T5, mut, f32<ieee754>>, lg: slice<LG, mut, f32<ieee754>>, mx: slice<MX, mut, f32<ieee754>>,
+  gq: slice<GQ, mut, u32<wrap>>, ge: slice<GE, mut, f16<ieee754>>, gf: slice<GF, mut, f16<ieee754>>, est: slice<EST, mut, f32<ieee754>>,
+  skv: st<KV>, szo: st<ZO>, sh: st<H>, st1: st<T1>, st2: st<T2>, st3: st<T3>, st4: st<T4>, st5: st<T5>, slg: st<LG>, smx: st<MX>, sgq: st<GQ>, sge: st<GE>, sgf: st<GF>, sest: st<EST>, w: st<world>
+) -> (mal: bool, skv': st<KV>, szo': st<ZO>, sh': st<H>, st1': st<T1>, st2': st<T2>, st3': st<T3>, st4': st<T4>, st5': st<T5>, slg': st<LG>, smx': st<MX>, sgq': st<GQ>, sge': st<GE>, sgf': st<GF>, sest': st<EST>, w': st<world>)
+where disjoint(N, M, C, CL, R, SIT, PQ, GP, GZ, PV, KV, ZO, H, T1, T2, T3, T4, T5, LG, MX, GQ, GE, GF, EST)
+{
+  %nl = cast<u64<wrap>>(cfg[0:u64<wrap>])
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %voc = cast<u64<wrap>>(cfg[7:u64<wrap>])
+  %nt = cast<u64<wrap>>(m[1:u64<wrap>])
+  %nj = cast<u64<wrap>>(m[2:u64<wrap>])
+  %q0 = cast<u64<wrap>>(m[3:u64<wrap>])
+  %nc = cast<u64<wrap>>(m[4:u64<wrap>])
+  ; Los máximos de los logits solo los mira el primero.
+  %que = u64.and(%q0, 18446744073709551607:u64<wrap>)
+  %nfi0 = u64.add<wrap>(%nt, %nj)
+  %nfi = u64.add<wrap>(%nfi0, %nfi0)
+  %acon = u64.add<wrap>(%nfi, 8:u64<wrap>)
+  %acad = u64.add<wrap>(%acon, %nj)
+  %tc = u64.mul<wrap>(%nl, 3:u64<wrap>)
+  %ncad = u64.mul<wrap>(%nc, %tc)
+  %nco = u64.max(%nj, 1:u64<wrap>)
+  (%fi0, %sfi0) = region.alloc<FI0>(%nfi, u64<wrap>)
+  (%co0, %sco0) = region.alloc<CO0>(%nco, u64<wrap>)
+  (%ca0, %sca0) = region.alloc<CA0>(%ncad, u64<wrap>)
+  (%mi0, %smi0) = region.alloc<MI0>(1:u64<wrap>, u64<wrap>)
+  %zco = slice.sub(%co0, 0:u64<wrap>, %nj)
+  %sfi1 = call sc_copia<M, FI0>(m, 8:u64<wrap>, %fi0, %sfi0)
+  %sco1 = call sc_copia<M, CO0>(m, %acon, %zco, %sco0)
+  %sca1 = theta_while(max = %ncad, init = %sca0) |%k, %s| {
+    %j = u64.add<wrap>(%acad, %k)
+    %v = cast<u64<wrap>>(m[%j])
+    %r = u64.rem<wrap>(%k, 3:u64<wrap>)
+    %base = u64.eq(%r, 2:u64<wrap>)
+    %p = u64.mul<wrap>(%v, fila)
+    %q = select(%base, %v, %p)
+    %s1 = store<CA0>(%ca0, %k, %q, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%fi, %tfi) = region.freeze<FI0 -> FI>(%fi0, %sfi1)
+  (%co1, %tco) = region.freeze<CO0 -> CO>(%co0, %sco1)
+  (%ca, %tca) = region.freeze<CA0 -> CA>(%ca0, %sca1)
+  (%mi1, %tmi) = region.freeze<MI0 -> MI>(%mi0, %smi0)
+  %co = slice.sub(%co1, 0:u64<wrap>, %nj)
+  %mi = slice.sub(%mi1, 0:u64<wrap>, 0:u64<wrap>)
+  ; Todo lo de una conversación está en su zona: basta ver dónde empieza la primera capa.
+  (%kv1, %zo1, %w1) = theta_while(max = %nc, init = (skv, szo, w)) |%c, (%k, %z, %v)| {
+    %j0 = u64.mul<wrap>(%c, %tc)
+    %j = u64.add<wrap>(%j0, %acad)
+    %j2 = u64.add<wrap>(%j, 2:u64<wrap>)
+    %a = cast<u64<wrap>>(m[%j])
+    %b = cast<u64<wrap>>(m[%j2])
+    %p = u64.add<wrap>(%a, %b)
+    (%k1, %z1, %v1) = call sc_zona<KV, ZO>(gpu, %p, zona, fila, kv, zo, %k, %z, %v)
+    yield (continue = true, next_k = %k1, next_z = %z1, next_v = %v1)
+  }
+  %nw = u64.shr<wrap>(%dim, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(%dim, 8:u64<wrap>)
+  %lq = u64.mul<wrap>(%nt, %nw)
+  %lz = u64.mul<wrap>(%nt, %ng)
+  %xq = slice.sub(gq, 0:u64<wrap>, %lq)
+  %xs = slice.sub(ge, 0:u64<wrap>, %lz)
+  %xz = slice.sub(gf, 0:u64<wrap>, %lz)
+  (%e1, %q1, %w2) = call sc_pasa32<N, GQ>(fds, yo, %xq, 0:u32<wrap>, sgq, %w1)
+  (%e2, %s1, %w3) = call sc_pasa16<N, GE>(fds, yo, %xs, %e1, sge, %w2)
+  (%e3, %z1, %w4) = call sc_pasa16<N, GF>(fds, yo, %xz, %e2, sgf, %w3)
+  (%q2, %w5) = call sv_cambia<GQ>(gq, %q1, %w4)
+  (%s2, %w6) = call sv_cambia16<GE>(ge, %s1, %w5)
+  (%z2, %w7) = call sv_cambia16<GF>(gf, %z1, %w6)
+  %lzl = u64.mul<wrap>(%nj, %voc)
+  %z = slice.sub(lg, 0:u64<wrap>, %lzl)
+  %seguir = u32.eq(%e3, 0:u32<wrap>)
+  %veces = select(%seguir, 2:u64<wrap>, 0:u64<wrap>)
+  (%er, %ma, %kv9, %h9, %t19, %t29, %t39, %t49, %t59, %lg9, %mx9, %est9, %q9, %s9, %z9, %w9) = theta_while(max = %veces, init = (%e3, false, %kv1, sh, st1, st2, st3, st4, st5, slg, smx, sest, %q2, %s2, %z2, %w7)) |%in, (%e, %mal, %vkv, %vh, %va, %v2, %v3, %v4, %vb, %vlg, %vmx, %vest, %vq, %vs, %vz, %ww)| {
+    %prim = u64.eq(%in, 0:u64<wrap>)
+    (%ab, %u1) = call rm_abre<>(%prim, gpu, %ww)
+    (%e5, %k1, %h1, %a1, %d2, %d3, %d4, %b1, %o1, %g1, %x1, %u2, %vq1, %vs1, %vz1) = call gr_pasada<N, C, CL, R, SIT, FI, CA, CO, MI, PQ, GP, GZ, PV, GQ, GE, GF, KV, H, T1, T2, T3, T4, T5, EST, LG, MX>(60000000000:u64<wrap>, yo, fds, %nt, %nj, %que, eps, qe, eps, es, cfg, cl, rep, sitio, %fi, %ca, %co, %mi, pq, gp, gz, pv, %xq, %xs, %xz, kv, h, t1, t2, t3, t4, t5, est, %z, mx, %vkv, %vh, %va, %v2, %v3, %v4, %vb, %vest, %vlg, %vmx, %u1) lend(%vq, %vs, %vz)
+    (%otra, %u3) = call rm_cierra<>(%ab, %u2)
+    yield (continue = %otra, next_e = %e5, next_mal = %otra, next_vkv = %k1, next_vh = %h1, next_va = %a1, next_v2 = %d2, next_v3 = %d3, next_v4 = %d4, next_vb = %b1, next_vlg = %g1, next_vmx = %x1, next_vest = %o1, next_vq = %vq1, next_vs = %vs1, next_vz = %vz1, next_ww = %u3)
+  }
+  %falla = u32.ne(%er, 0:u32<wrap>)
+  %mal9 = bool.or(%falla, %ma)
+  %y1 = region.escape(FI -> world, %tfi, %w9)
+  %y2 = region.escape(CO -> world, %tco, %y1)
+  %y3 = region.escape(CA -> world, %tca, %y2)
+  %y4 = region.escape(MI -> world, %tmi, %y3)
+  return (%mal9, %kv9, %zo1, %h9, %t19, %t29, %t39, %t49, %t59, %lg9, %mx9, %q9, %s9, %z9, %est9, %y4)
+}
+
+; Lo que hace un equipo que no es el primero, hasta que ese se va: esperar un mensaje y hacer lo que dice. `zona`, cuántas
+; posiciones tiene la de cada conversación; `njm`, las filas con logits que puede pedir una pasada.
+fn sc_sigue<N, C, CL, R, PQ, GP, GZ, PV>(gpu: bool, yo: u64<wrap>, fds: slice<N, shr, i32<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, sitios: u64<wrap>, zona: u64<wrap>, fila: u64<wrap>, njm: u64<wrap>,
+  cfg: slice<C, shr, u64<wrap>>, cl: slice<CL, shr, u64<wrap>>, rep: slice<R, shr, u64<wrap>>, pq: slice<PQ, shr, u32<wrap>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, pv: slice<PV, shr, f32<ieee754>>, w: st<world>) -> (cod: u64<wrap>, w': st<world>)
+where disjoint(N, C, CL, R, PQ, GP, GZ, PV)
+{
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %voc = cast<u64<wrap>>(cfg[7:u64<wrap>])
+  %nf = cast<u64<wrap>>(cfg[11:u64<wrap>])
+  (%si0, %ssi0) = region.alloc<P0>(24:u64<wrap>, u64<wrap>)
+  %ssi1 = call antes_gl_sitio<C, P0>(0:u64<wrap>, cfg, %si0, %ssi0)
+  (%sitio, %tsi) = region.freeze<P0 -> P>(%si0, %ssi1)
+  %l1 = cast<u64<wrap>>(%sitio[12:u64<wrap>])
+  %l2 = cast<u64<wrap>>(%sitio[13:u64<wrap>])
+  %l3 = cast<u64<wrap>>(%sitio[14:u64<wrap>])
+  %l4 = cast<u64<wrap>>(%sitio[15:u64<wrap>])
+  %l5 = call gr_quinta<C>(cfg, %nf, njm)
+  %nk0 = u64.mul<wrap>(sitios, zona)
+  %nk = u64.mul<wrap>(%nk0, fila)
+  %nh = u64.mul<wrap>(%nf, %dim)
+  %nlg = u64.mul<wrap>(njm, %voc)
+  %nq = u64.shr<wrap>(%nh, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(%nh, 8:u64<wrap>)
+  (%kv, %kv0) = region.alloc<K>(%nk, f16<ieee754>)
+  (%zo, %zo0) = region.alloc<ZO>(sitios, u64<wrap>)
+  (%h, %h0) = region.alloc<H>(%nh, f32<ieee754>)
+  (%t1, %t10) = region.alloc<T1>(%l1, f32<ieee754>)
+  (%t2, %t20) = region.alloc<T2>(%l2, f32<ieee754>)
+  (%t3, %t30) = region.alloc<T3>(%l3, f32<ieee754>)
+  (%t4, %t40) = region.alloc<T4>(%l4, f32<ieee754>)
+  (%t5, %t50) = region.alloc<T5>(%l5, f32<ieee754>)
+  (%lg, %lg0) = region.alloc<LG>(%nlg, f32<ieee754>)
+  (%mx, %mx0) = region.alloc<MX>(1:u64<wrap>, f32<ieee754>)
+  (%est, %est0) = region.alloc<EST>(1:u64<wrap>, f32<ieee754>)
+  (%gq, %gq0) = region.alloc<GQ>(%nq, u32<wrap>)
+  (%ge, %ge0) = region.alloc<GE>(%ng, f16<ieee754>)
+  (%gf, %gf0) = region.alloc<GF>(%ng, f16<ieee754>)
+  (%h1, %y1) = call rm_registra32<H>(gpu, %h, %h0, w)
+  (%t11, %y2) = call rm_registra32<T1>(gpu, %t1, %t10, %y1)
+  (%t21, %y3) = call rm_registra32<T2>(gpu, %t2, %t20, %y2)
+  (%t31, %y4) = call rm_registra32<T3>(gpu, %t3, %t30, %y3)
+  (%t41, %y5) = call rm_registra32<T4>(gpu, %t4, %t40, %y4)
+  (%t51, %y6) = call rm_registra32<T5>(gpu, %t5, %t50, %y5)
+  (%lg1, %y7) = call rm_registra32<LG>(gpu, %lg, %lg0, %y6)
+  (%gq1, %y8) = call rm_registrau<GQ>(gpu, %gq, %gq0, %y7)
+  (%ge1, %y9) = call rm_registra16<GE>(gpu, %ge, %ge0, %y8)
+  (%gf1, %y10) = call rm_registra16<GF>(gpu, %gf, %gf0, %y9)
+  (%b, %b0) = region.alloc<B>(512:u64<wrap>, u64<wrap>)
+  (%tab, %ta0) = region.alloc<TA>(1:u64<wrap>, u64<wrap>)
+  %oye = cast<i32<wrap>>(fds[0:u64<wrap>])
+  (%cod, %b9, %ta9, %kv9, %zo9, %h9, %t19, %t29, %t39, %t49, %t59, %lg9, %mx9, %gq9, %ge9, %gf9, %est9, %w9) = theta_while(max = 18446744073709551615:u64<wrap>, init = (0:u64<wrap>, %b0, %ta0, %kv0, %zo0, %h1, %t11, %t21, %t31, %t41, %t51, %lg1, %mx0, %gq1, %ge1, %gf1, %est0, %y10)) |%vuelta, (%co, %sb, %sta, %skv, %szo, %sh, %st1, %st2, %st3, %st4, %st5, %slg, %smx, %sgq, %sge, %sgf, %sest, %ww)| {
+    (%hay, %sta1, %w1) = call nodos_espera<TA>(%oye, %tab, 60000000000:u64<wrap>, %sta, %ww)
+    (%sigue, %co9, %sb9, %skv9, %szo9, %sh9, %st19, %st29, %st39, %st49, %st59, %slg9, %smx9, %sgq9, %sge9, %sgf9, %sest9, %wv) = gamma(%hay, then = {
+      ; Si aquí falla es que el primero ha acabado: este también, y bien.
+      (%e, %sb1, %w2) = call sc_pasa64<N, B>(fds, yo, %b, 0:u32<wrap>, %sb, %w1)
+      %bien = u32.eq(%e, 0:u32<wrap>)
+      (%c8, %sb8, %skv8, %szo8, %sh8, %st18, %st28, %st38, %st48, %st58, %slg8, %smx8, %sgq8, %sge8, %sgf8, %sest8, %wu) = gamma(%bien, then = {
+        (%que, %sb2) = load<B>(%b, 0:u64<wrap>, %sb1)
+        (%np, %sb3) = load<B>(%b, 5:u64<wrap>, %sb2)
+        %tot = u64.add<wrap>(%np, 8:u64<wrap>)
+        %l = u64.max(%tot, 512:u64<wrap>)
+        (%m0, %sm0) = region.alloc<M0>(%l, u64<wrap>)
+        (%sb4, %sm1) = theta_while(max = 512:u64<wrap>, init = (%sb3, %sm0)) |%i, (%s, %z)| {
+          (%v, %s1) = load<B>(%b, %i, %s)
+          %z1 = store<M0>(%m0, %i, %v, %z)
+          yield (continue = true, next_s = %s1, next_z = %z1)
+        }
+        %r = u64.sub<wrap>(%l, 512:u64<wrap>)
+        %resto = slice.sub(%m0, 512:u64<wrap>, %r)
+        (%e2, %sm2, %w3) = call sc_pasa64<N, M0>(fds, yo, %resto, 0:u32<wrap>, %sm1, %w2)
+        (%m, %tm) = region.freeze<M0 -> M>(%m0, %sm2)
+        %entero = u32.eq(%e2, 0:u32<wrap>)
+        %una = u64.eq(%que, 1:u64<wrap>)
+        %pasada = bool.and(%una, %entero)
+        (%c7, %skv7, %szo7, %sh7, %st17, %st27, %st37, %st47, %st57, %slg7, %smx7, %sgq7, %sge7, %sgf7, %sest7, %wt) = gamma(%pasada, then = {
+          (%mal, %k1, %z1, %x1, %a1, %a2, %a3, %a4, %a5, %g1, %n1, %q1, %s1, %f1, %o1, %w4) = call sc_hace_pasada<N, M, C, CL, R, P, PQ, GP, GZ, PV, K, ZO, H, T1, T2, T3, T4, T5, LG, MX, GQ, GE, GF, EST>(gpu, yo, fds, %m, zona, fila, eps, qe, es, cfg, cl, rep, %sitio, pq, gp, gz, pv, %kv, %zo, %h, %t1, %t2, %t3, %t4, %t5, %lg, %mx, %gq, %ge, %gf, %est, %skv, %szo, %sh, %st1, %st2, %st3, %st4, %st5, %slg, %smx, %sgq, %sge, %sgf, %sest, %w3)
+          (%c, %w6) = gamma(%mal, then = {
+            %w5 = call sc_di<>(11:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %w4)
+            yield (1:u64<wrap>, %w5)
+          }, else = {
+            yield (0:u64<wrap>, %w4)
+          })
+          yield (%c, %k1, %z1, %x1, %a1, %a2, %a3, %a4, %a5, %g1, %n1, %q1, %s1, %f1, %o1, %w6)
+        }, else = {
+          (%c, %k1, %z1, %w6) = gamma(%entero, then = {
+            (%k2, %z2, %w4) = call sc_hace_copias<M, K, ZO>(gpu, %m, zona, fila, %kv, %zo, %skv, %szo, %w3)
+            yield (0:u64<wrap>, %k2, %z2, %w4)
+          }, else = {
+            %w5 = call sc_di<>(11:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %w3)
+            yield (1:u64<wrap>, %skv, %szo, %w5)
+          })
+          yield (%c, %k1, %z1, %sh, %st1, %st2, %st3, %st4, %st5, %slg, %smx, %sgq, %sge, %sgf, %sest, %w6)
+        })
+        %w7 = region.escape(M -> world, %tm, %wt)
+        yield (%c7, %sb4, %skv7, %szo7, %sh7, %st17, %st27, %st37, %st47, %st57, %slg7, %smx7, %sgq7, %sge7, %sgf7, %sest7, %w7)
+      }, else = {
+        yield (0:u64<wrap>, %sb1, %skv, %szo, %sh, %st1, %st2, %st3, %st4, %st5, %slg, %smx, %sgq, %sge, %sgf, %sest, %w2)
+      })
+      %b1 = u64.eq(%c8, 0:u64<wrap>)
+      %b2 = bool.and(%b1, %bien)
+      yield (%b2, %c8, %sb8, %skv8, %szo8, %sh8, %st18, %st28, %st38, %st48, %st58, %slg8, %smx8, %sgq8, %sge8, %sgf8, %sest8, %wu)
+    }, else = {
+      yield (true, %co, %sb, %skv, %szo, %sh, %st1, %st2, %st3, %st4, %st5, %slg, %smx, %sgq, %sge, %sgf, %sest, %w1)
+    })
+    yield (continue = %sigue, next_co = %co9, next_sb = %sb9, next_sta = %sta1, next_skv = %skv9, next_szo = %szo9, next_sh = %sh9, next_st1 = %st19, next_st2 = %st29, next_st3 = %st39, next_st4 = %st49, next_st5 = %st59, next_slg = %slg9, next_smx = %smx9, next_sgq = %sgq9, next_sge = %sge9, next_sgf = %sgf9, next_sest = %sest9, next_ww = %wv)
+  }
+  %z1 = region.escape(P -> world, %tsi, %w9)
+  %z2 = region.escape(K -> world, %kv9, %z1)
+  %z3 = region.escape(ZO -> world, %zo9, %z2)
+  %z4 = region.escape(H -> world, %h9, %z3)
+  %z5 = region.escape(T1 -> world, %t19, %z4)
+  %z6 = region.escape(T2 -> world, %t29, %z5)
+  %z7 = region.escape(T3 -> world, %t39, %z6)
+  %z8 = region.escape(T4 -> world, %t49, %z7)
+  %z9 = region.escape(T5 -> world, %t59, %z8)
+  %z10 = region.escape(LG -> world, %lg9, %z9)
+  %z11 = region.escape(MX -> world, %mx9, %z10)
+  %z12 = region.escape(EST -> world, %est9, %z11)
+  %z13 = region.escape(GQ -> world, %gq9, %z12)
+  %z14 = region.escape(GE -> world, %ge9, %z13)
+  %z15 = region.escape(GF -> world, %gf9, %z14)
+  %z16 = region.escape(B -> world, %b9, %z15)
+  %z17 = region.escape(TA -> world, %ta9, %z16)
+  return (%cod, %z17)
+}
+
+; --- Al empezar
+
+; Si lo que se pide se puede repartir: 0, o el mensaje de `sc_di`, más 1. `bien`, si se entienden las direcciones.
+fn sc_vale<E, C>(bien: bool, n: u64<wrap>, yo: u64<wrap>, cpu: bool, e: slice<E, shr, u64<wrap>>, cfg: slice<C, shr, u64<wrap>>) -> (mal: u64<wrap>)
+where disjoint(E, C)
+{
+  %a1 = u64.ge(n, 2:u64<wrap>)
+  %a2 = u64.lt(yo, n)
+  %a3 = bool.and(%a1, %a2)
+  %a4 = bool.and(%a3, bien)
+  %gl = cast<u64<wrap>>(e[37:u64<wrap>])
+  %b1 = u64.eq(%gl, 1:u64<wrap>)
+  %x1 = cast<u64<wrap>>(e[76:u64<wrap>])
+  %x2 = cast<u64<wrap>>(e[43:u64<wrap>])
+  %x3 = cast<u64<wrap>>(e[44:u64<wrap>])
+  %x4 = u64.or(%x1, %x2)
+  %x5 = u64.or(%x4, %x3)
+  %c1 = u64.eq(%x5, 0:u64<wrap>)
+  %bo = cast<u64<wrap>>(e[13:u64<wrap>])
+  %d1 = u64.ne(%bo, 0:u64<wrap>)
+  %d0 = u64.eq(yo, 0:u64<wrap>)
+  %d3 = bool.and(%d1, cpu)
+  %d2 = bool.and(%d3, %d0)
+  %m10 = gamma(%b1, then = {
+    %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+    %ff = cast<u64<wrap>>(cfg[2:u64<wrap>])
+    %nh = cast<u64<wrap>>(cfg[3:u64<wrap>])
+    %hkv = cast<u64<wrap>>(cfg[4:u64<wrap>])
+    %dh = cast<u64<wrap>>(cfg[5:u64<wrap>])
+    %hd = u64.mul<wrap>(%nh, %dh)
+    %o1 = u64.or(%dim, %ff)
+    %o2 = u64.or(%o1, %hd)
+    %o3 = u64.and(%o2, 255:u64<wrap>)
+    %hk = u64.max(%hkv, 1:u64<wrap>)
+    %o4 = u64.rem<wrap>(%nh, %hk)
+    %o5 = u64.or(%o3, %o4)
+    %f1 = u64.eq(%o5, 0:u64<wrap>)
+    %f2 = u64.le(%nh, 64:u64<wrap>)
+    %f3 = bool.and(%f1, %f2)
+    yield %f3
+  }, else = {
+    yield true
+  })
+  %r1 = select(%m10, 0:u64<wrap>, 11:u64<wrap>)
+  %r2 = select(%d2, 4:u64<wrap>, %r1)
+  %r3 = select(%c1, %r2, 3:u64<wrap>)
+  %r4 = select(%b1, %r3, 2:u64<wrap>)
+  %mal = select(%a4, %r4, 1:u64<wrap>)
+  return (%mal)
+}
+
+; Lo que tiene que ser igual en todos los equipos, en ocho números: 0 el programa, 1 y 2 el modelo, y del 3 al 7 las opciones.
+fn sc_huella<E, C, X>(eps: f32<ieee754>, e: slice<E, shr, u64<wrap>>, cfg: slice<C, shr, u64<wrap>>, x: slice<X, mut, u64<wrap>>, sx: st<X>) -> (sx': st<X>)
+where disjoint(E, C, X)
+{
+  %nl = cast<u64<wrap>>(cfg[0:u64<wrap>])
+  %n16 = u64.shl<wrap>(%nl, 4:u64<wrap>)
+  %n = u64.add<wrap>(%n16, 16:u64<wrap>)
+  ; De la tabla, la forma y dónde está cada matriz. Dónde están las tablas de giro depende del contexto.
+  %h = theta_while(max = %n, init = 14695981039346656037:u64<wrap>) |%i, %a| {
+    %r = u64.and(%i, 15:u64<wrap>)
+    %gen = u64.lt(%i, 16:u64<wrap>)
+    %g1 = u64.lt(%r, 9:u64<wrap>)
+    %c1 = u64.ge(%r, 4:u64<wrap>)
+    %c2 = u64.lt(%r, 8:u64<wrap>)
+    %c3 = u64.eq(%r, 14:u64<wrap>)
+    %c4 = bool.and(%c1, %c2)
+    %c5 = bool.or(%c4, %c3)
+    %si = select(%gen, %g1, %c5)
+    %v = cast<u64<wrap>>(cfg[%i])
+    %b = call pr_une<>(%a, %v)
+    %d = select(%si, %b, %a)
+    yield (continue = true, next_acc = %d)
+  }
+  %b0 = f32.to_bits<wrap>(eps)
+  %b1 = cast<u64<wrap>>(%b0)
+  %h1 = call pr_une<>(%h, %b1)
+  %pesos = cast<u64<wrap>>(e[42:u64<wrap>])
+  %o1 = cast<u64<wrap>>(e[2:u64<wrap>])
+  %o2 = cast<u64<wrap>>(e[3:u64<wrap>])
+  %o3 = cast<u64<wrap>>(e[5:u64<wrap>])
+  %o4 = cast<u64<wrap>>(e[11:u64<wrap>])
+  %o5 = cast<u64<wrap>>(e[41:u64<wrap>])
+  %o6 = cast<u64<wrap>>(e[13:u64<wrap>])
+  %o7 = cast<u64<wrap>>(e[78:u64<wrap>])
+  %o8 = call pr_une<>(%o6, %o7)
+  %o9 = call pr_une<>(%o8, %o5)
+  %s0 = store<X>(x, 0:u64<wrap>, 1:u64<wrap>, sx)
+  %s1 = store<X>(x, 1:u64<wrap>, %h1, %s0)
+  %s2 = store<X>(x, 2:u64<wrap>, %pesos, %s1)
+  %s3 = store<X>(x, 3:u64<wrap>, %o1, %s2)
+  %s4 = store<X>(x, 4:u64<wrap>, %o2, %s3)
+  %s5 = store<X>(x, 5:u64<wrap>, %o3, %s4)
+  %s6 = store<X>(x, 6:u64<wrap>, %o4, %s5)
+  %s7 = store<X>(x, 7:u64<wrap>, %o9, %s6)
+  return (%s7)
+}
+
+; Si todos llevan lo mismo que el primero. `mal`: 0, o el mensaje de `sc_di`, más 1, y de quién es.
+fn sc_compara<N, E, C>(yo: u64<wrap>, eps: f32<ieee754>, fds: slice<N, shr, i32<wrap>>, e: slice<E, shr, u64<wrap>>, cfg: slice<C, shr, u64<wrap>>, w: st<world>) -> (mal: u64<wrap>, quien: u64<wrap>, w': st<world>)
+where disjoint(N, E, C)
+{
+  %n = slice.len(fds)
+  %n8 = u64.mul<wrap>(%n, 8:u64<wrap>)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  (%h, %sh0) = region.alloc<H>(%n8, u64<wrap>)
+  (%k0, %sk0) = region.alloc<K0>(%n1, u64<wrap>)
+  %sk1 = theta_while(max = %n1, init = %sk0) |%i, %s| {
+    %v = u64.mul<wrap>(%i, 8:u64<wrap>)
+    %s1 = store<K0>(%k0, %i, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%k, %tk) = region.freeze<K0 -> K>(%k0, %sk1)
+  %de = u64.mul<wrap>(yo, 8:u64<wrap>)
+  %mia = slice.sub(%h, %de, 8:u64<wrap>)
+  %sh1 = call sc_huella<E, C, H>(eps, e, cfg, %mia, %sh0)
+  (%e1, %sh2, %w2) = io.allgather(fds, yo, %h, %k, 60000000000:u64<wrap>, %sh1, w)
+  %va = u32.eq(%e1, 0:u32<wrap>)
+  %mira = select(%va, %n8, 0:u64<wrap>)
+  (%dif, %sh3) = theta_while(max = %mira, init = (%n8, %sh2)) |%i, (%d, %s)| {
+    %j = u64.and(%i, 7:u64<wrap>)
+    (%a, %s1) = load<H>(%h, %i, %s)
+    (%b, %s2) = load<H>(%h, %j, %s1)
+    %otro = u64.ne(%a, %b)
+    %d1 = select(%otro, %i, %d)
+    %igual = bool.not(%otro)
+    yield (continue = %igual, next_d = %d1, next_s = %s2)
+  }
+  %quien = u64.shr<wrap>(%dif, 3:u64<wrap>)
+  %cual = u64.and(%dif, 7:u64<wrap>)
+  %c0 = u64.eq(%cual, 0:u64<wrap>)
+  %c1 = u64.lt(%cual, 3:u64<wrap>)
+  %m1 = select(%c1, 8:u64<wrap>, 9:u64<wrap>)
+  %m2 = select(%c0, 7:u64<wrap>, %m1)
+  %iguales = u64.eq(%dif, %n8)
+  %m3 = select(%iguales, 0:u64<wrap>, %m2)
+  %mal = select(%va, %m3, 6:u64<wrap>)
+  %w3 = region.escape(H -> world, %sh3, %w2)
+  %w4 = region.escape(K -> world, %tk, %w3)
+  return (%mal, %quien, %w4)
+}
+
+; Se une a los demás, comprueba que todos llevan lo mismo y decide el reparto. `mal` y `quien`, como en `sc_compara`.
+fn sc_une<E, C, D, P, F, R, X>(yo: u64<wrap>, gpu: bool, mem: u64<wrap>, prueba: u64<wrap>, espera: u64<wrap>, eps: f32<ieee754>, sitios: u64<wrap>, zona: u64<wrap>, e: slice<E, shr, u64<wrap>>, cfg: slice<C, shr, u64<wrap>>, dirs: slice<D, shr, u32<wrap>>, ptos: slice<P, shr, u32<wrap>>, fds: slice<F, mut, i32<wrap>>, rep: slice<R, mut, u64<wrap>>, med: slice<X, mut, f64<ieee754>>, sf: st<F>, sr: st<R>, sx: st<X>, w: st<world>) -> (mal: u64<wrap>, quien: u64<wrap>, sf': st<F>, sr': st<R>, sx': st<X>, w': st<world>)
+where disjoint(E, C, D, P, F, R, X)
+{
+  %ns = u64.mul<wrap>(espera, 1000000000:u64<wrap>)
+  (%faltan, %sf1, %w1) = call nodos_une<D, P, F>(yo, dirs, ptos, fds, %ns, sf, w)
+  %juntos = u64.eq(%faltan, 0:u64<wrap>)
+  (%mal9, %qu9, %sf9, %sr9, %sx9, %w9) = gamma(%juntos, then = {
+    (%m4, %qu1, %w2, %sf2) = call sc_compara<F, E, C>(yo, eps, fds, e, cfg, %w1) lend(%sf1)
+    %ya = u64.eq(%m4, 0:u64<wrap>)
+    (%m9, %s9, %x9, %f9, %v9) = gamma(%ya, then = {
+      %que = u64.and(prueba, 192:u64<wrap>)
+      %obliga = u64.and(prueba, 63:u64<wrap>)
+      %ctx = cast<u64<wrap>>(cfg[13:u64<wrap>])
+      %vistas = u64.shr<wrap>(%ctx, 1:u64<wrap>)
+      ; Cada posición son claves y valores, y la zona de una conversación cuenta las dos.
+      %g0 = u64.mul<wrap>(sitios, zona)
+      %guarda = u64.shr<wrap>(%g0, 1:u64<wrap>)
+      (%e2, %s1, %x1, %v1, %f1) = call rm_decide<F, C, R, X>(yo, gpu, %que, %vistas, %guarda, %obliga, 1:u64<wrap>, mem, fds, cfg, rep, med, sr, sx, %w2) lend(%sf2)
+      %b = u32.eq(%e2, 0:u32<wrap>)
+      (%a, %s2) = load<R>(rep, 0:u64<wrap>, %s1)
+      %cabe = u64.ne(%a, 0:u64<wrap>)
+      %r1 = select(%cabe, 0:u64<wrap>, 10:u64<wrap>)
+      %r2 = select(%b, %r1, 6:u64<wrap>)
+      yield (%r2, %s2, %x1, %f1, %v1)
+    }, else = {
+      yield (%m4, sr, sx, %sf2, %w2)
+    })
+    yield (%m9, %qu1, %f9, %s9, %x9, %v9)
+  }, else = {
+    yield (5:u64<wrap>, %faltan, %sf1, sr, sx, %w1)
+  })
+  return (%mal9, %qu9, %sf9, %sr9, %sx9, %w9)
+}
+
+; Los trozos de pesos de este equipo, `n`, que apunta `gr_corta`, en su sitio. Las escalas y los ceros van a uno de 32.
+fn sc_pesos<O, Q, S, Z, Q1, S1, Z1>(n: u64<wrap>, tro: slice<O, shr, u64<wrap>>, pq: slice<Q, shr, u32<wrap>>, gp: slice<S, shr, f16<ieee754>>, gz: slice<Z, shr, f16<ieee754>>, q1: slice<Q1, mut, u32<wrap>>, s1: slice<S1, mut, f16<ieee754>>, z1: slice<Z1, mut, f16<ieee754>>, sq: st<Q1>, ss: st<S1>, sz: st<Z1>) -> (sq': st<Q1>, ss': st<S1>, sz': st<Z1>)
+where disjoint(O, Q, S, Z, Q1, S1, Z1)
+{
+  (%q9, %s9, %z9) = theta_while(max = n, init = (sq, ss, sz)) |%i, (%q, %s, %z)| {
+    %j = u64.mul<wrap>(%i, 3:u64<wrap>)
+    %de = call gl_lee<O>(tro, %j, 0:u64<wrap>)
+    %a = call gl_lee<O>(tro, %j, 1:u64<wrap>)
+    %c = call gl_lee<O>(tro, %j, 2:u64<wrap>)
+    %gd = u64.shr<wrap>(%de, 5:u64<wrap>)
+    %ga = u64.shr<wrap>(%a, 5:u64<wrap>)
+    %gc = u64.shr<wrap>(%c, 5:u64<wrap>)
+    %x = slice.sub(q1, %a, %c)
+    %y = slice.sub(s1, %ga, %gc)
+    %u = slice.sub(z1, %ga, %gc)
+    %o = slice.sub(pq, %de, %c)
+    %p = slice.sub(gp, %gd, %gc)
+    %r = slice.sub(gz, %gd, %gc)
+    %q2 = par_for<Q1>(out = (%x, %q)) |%k| {
+      %v = u32.add<wrap>(%o[%k], 0:u32<wrap>)
+      yield %v
+    }
+    %s2 = theta_while(max = %gc, init = %s) |%k, %t| {
+      %v = f16.to_bits<wrap>(%p[%k])
+      %f = f16.from_bits<ieee754>(%v)
+      %t1 = store<S1>(%y, %k, %f, %t)
+      yield (continue = true, next_acc = %t1)
+    }
+    %z2 = theta_while(max = %gc, init = %z) |%k, %t| {
+      %v = f16.to_bits<wrap>(%r[%k])
+      %f = f16.from_bits<ieee754>(%v)
+      %t1 = store<Z1>(%u, %k, %f, %t)
+      yield (continue = true, next_acc = %t1)
+    }
+    yield (continue = true, next_q = %q2, next_s = %s2, next_z = %z2)
+  }
+  return (%q9, %s9, %z9)
+}
+
+; La primera mesa lleva detrás la quinta, donde se ordena lo de cada equipo.
+fn gl_sitio<C, P>(que: u64<wrap>, cfg: slice<C, shr, u64<wrap>>, sitio: slice<P, mut, u64<wrap>>, sp: st<P>) -> (sp': st<P>)
+where disjoint(C, P)
+{
+  %sp1 = call antes_gl_sitio<C, P>(que, cfg, sitio, sp)
+  %l = slice.len(cfg)
+  %repartida = u64.gt(%l, 4112:u64<wrap>)
+  %sp9 = gamma(%repartida, then = {
+    %nf = cast<u64<wrap>>(cfg[11:u64<wrap>])
+    %nj = cast<u64<wrap>>(cfg[4116:u64<wrap>])
+    %q = call gr_quinta<C>(cfg, %nf, %nj)
+    (%m, %sp2) = load<P>(sitio, 12:u64<wrap>, %sp1)
+    %m1 = u64.add<wrap>(%m, 4095:u64<wrap>)
+    %m2 = u64.shr<wrap>(%m1, 12:u64<wrap>)
+    %m3 = u64.shl<wrap>(%m2, 12:u64<wrap>)
+    %m4 = u64.add<wrap>(%m3, %q)
+    %sp3 = store<P>(sitio, 12:u64<wrap>, %m4, %sp2)
+    yield %sp3
+  }, else = {
+    yield %sp1
+  })
+  return (%sp9)
+}
+
+; Con `--cpu`, `e` dice que hay GPU para que las pasadas pasen por `sg_en_gpu`; las copias no la usan.
+fn sg_mueve<MOV, KV>(n: u64<wrap>, gpu: bool, mov: slice<MOV, shr, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, skv: st<KV>, w: st<world>) -> (skv': st<KV>, w': st<world>)
+where disjoint(MOV, KV)
+{
+  (%cpu, %w1) = call sc_hay<>(1:u64<wrap>, w)
+  %no = bool.not(%cpu)
+  %g = bool.and(gpu, %no)
+  (%s1, %w2) = call antes_sg_mueve<MOV, KV>(n, %g, mov, kv, skv, %w1)
+  return (%s1, %w2)
+}
+
+; Los principios guardados no se reparten: entre varios equipos no se buscan.
+fn pr_carpeta<D, PF, E>(d: slice<D, shr, u8<wrap>>, pf: slice<PF, mut, u8<wrap>>, e: slice<E, mut, u64<wrap>>, spf: st<PF>, se: st<E>, w: st<world>) -> (mal: u64<wrap>, spf': st<PF>, se': st<E>, w': st<world>)
+where disjoint(D, PF, E)
+{
+  (%varios, %w1) = call sc_hay<>(0:u64<wrap>, w)
+  (%mal, %spf1, %se1, %w2) = gamma(%varios, then = {
+    yield (0:u64<wrap>, spf, se, %w1)
+  }, else = {
+    (%m, %p, %q, %v) = call antes_pr_carpeta<D, PF, E>(d, pf, e, spf, se, %w1)
+    yield (%m, %p, %q, %v)
+  })
+  return (%mal, %spf1, %se1, %w2)
+}
+
+; Entre varios equipos, los pesos se abren como con `--cpu`, sin contárselos a la GPU: cada uno le dará solo los suyos.
+fn sv_opciones<V, VI, E>(v: slice<V, shr, u8<wrap>>, vi: slice<VI, shr, u64<wrap>>, e: slice<E, mut, u64<wrap>>, se: st<E>, w: st<world>) -> (de: u64<wrap>, hasta: u64<wrap>, mal: u64<wrap>, se': st<E>, w': st<world>)
+where disjoint(V, E), disjoint(VI, E)
+{
+  (%de, %hasta, %mal, %se1, %w1) = call antes_sv_opciones<V, VI, E>(v, vi, e, se, w)
+  (%varios, %w2) = call sc_hay<>(0:u64<wrap>, %w1)
+  (%c, %se2) = load<E>(e, 8:u64<wrap>, %se1)
+  %c1 = select(%varios, 1:u64<wrap>, %c)
+  %se3 = store<E>(e, 8:u64<wrap>, %c1, %se2)
+  return (%de, %hasta, %mal, %se3, %w2)
+}
+
+; Las copias que hacen falta para que quepan las filas de una vuelta las hacen todos.
+fn hj_cabe<E, FIC, LIN, VEN, CAB, CAC, CAD, MOV, RES>(n: u64<wrap>, nl: u64<wrap>, vuelve: u64<wrap>, fila: u64<wrap>, e: slice<E, mut, u64<wrap>>, fic: slice<FIC, shr, u64<wrap>>, lin: slice<LIN, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, cad: slice<CAD, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, res: slice<RES, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, scad: st<CAD>, smov: st<MOV>, sres: st<RES>, w: st<world>) -> (se': st<E>, scac': st<CAC>, scad': st<CAD>, smov': st<MOV>, sres': st<RES>, w': st<world>)
+where disjoint(E, FIC, LIN, VEN, CAB, CAC, CAD, MOV, RES)
+{
+  (%se1, %scac1, %scad1, %smov1, %sres1, %w1) = call antes_hj_cabe<E, FIC, LIN, VEN, CAB, CAC, CAD, MOV, RES>(n, nl, vuelve, fila, e, fic, lin, ven, cabe, cac, cad, mov, res, se, scac, scad, smov, sres, w)
+  %l = slice.len(ven)
+  %repartida = u64.gt(%l, 256:u64<wrap>)
+  (%smov9, %sres9, %w9) = gamma(%repartida, then = {
+    (%cuantas, %sres2) = load<RES>(res, 0:u64<wrap>, %sres1)
+    (%mal, %sres3) = load<RES>(res, 1:u64<wrap>, %sres2)
+    %bien = u64.eq(%mal, 0:u64<wrap>)
+    %nm = select(%bien, %cuantas, 0:u64<wrap>)
+    (%smov2, %w2) = call sc_copias<VEN, MOV>(%nm, ven, mov, %smov1, %w1)
+    yield (%smov2, %sres3, %w2)
+  }, else = {
+    yield (%smov1, %sres1, %w1)
+  })
+  return (%se1, %scac1, %scad1, %smov9, %sres9, %w9)
+}
+
+; Una conversación que empieza como otra: sus copias, también en todos. `sg_como` no dice cuántas son, así que antes se
+; ponen a cero las dos por capa que caben.
+fn sg_como<E, CAC, CAB, VEN, MOV, CAD, KV>(j: u64<wrap>, k: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, cad: slice<CAD, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, se: st<E>, scac: st<CAC>, smov: st<MOV>, scad: st<CAD>, skv: st<KV>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, smov': st<MOV>, scad': st<CAD>, skv': st<KV>, w': st<world>)
+where disjoint(E, CAC, CAB, VEN, MOV, CAD, KV)
+{
+  %l = slice.len(ven)
+  %repartida = u64.gt(%l, 256:u64<wrap>)
+  (%nl, %se1) = load<E>(e, 40:u64<wrap>, se)
+  %nm0 = u64.add<wrap>(%nl, %nl)
+  %nm = select(%repartida, %nm0, 0:u64<wrap>)
+  %smov1 = theta_while(max = %nm, init = smov) |%i, %s| {
+    %j = u64.mul<wrap>(%i, 3:u64<wrap>)
+    %j2 = u64.add<wrap>(%j, 2:u64<wrap>)
+    %s1 = store<MOV>(mov, %j2, 0:u64<wrap>, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%mal, %se2, %scac1, %smov2, %scad1, %skv1, %w1) = call antes_sg_como<E, CAC, CAB, VEN, MOV, CAD, KV>(j, k, n, e, cac, cabe, ven, mov, cad, kv, %se1, scac, %smov1, scad, skv, w)
+  %bien = u64.eq(%mal, 0:u64<wrap>)
+  %toca = bool.and(%repartida, %bien)
+  (%smov9, %w9) = gamma(%toca, then = {
+    (%smov3, %w2) = call sc_copias<VEN, MOV>(%nm, ven, mov, %smov2, %w1)
+    yield (%smov3, %w2)
+  }, else = {
+    yield (%smov2, %w1)
+  })
+  return (%mal, %se2, %scac1, %smov9, %scad1, %skv1, %w9)
+}
+
+; La pasada. Repartida, siempre sale bien: si la tanda no vale se repite aquí, a la vez que en los demás, y si se pierde
+; un equipo el programa acaba, que sin sus pesos no puede seguir.
+fn sg_en_gpu<CFG, SIT, FI, CAD, CO, MI, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST>(nt: u64<wrap>, nj: u64<wrap>, que: u64<wrap>, i: u64<wrap>, de: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, mult: f32<ieee754>, topa: f32<ieee754>, fi: slice<FI, shr, u64<wrap>>, cad: slice<CAD, shr, u64<wrap>>, co: slice<CO, shr, u64<wrap>>, mi: slice<MI, shr, u64<wrap>>, pq: slice<PQ, shr, u32<wrap>>, pb: slice<PB, shr, u8<wrap>>, ps: slice<PS, shr, f32<ieee754>>, pz: slice<PZ, shr, u8<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, pv: slice<PV, shr, f32<ieee754>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, xq: slice<XQ, shr, u32<wrap>>, xs: slice<XS, shr, f16<ieee754>>, xz: slice<XZ, shr, f16<ieee754>>, kv: slice<KV, mut, f16<ieee754>>, h: slice<H, mut, f32<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>, lg: slice<LG, mut, f32<ieee754>>, mx: slice<MX, mut, f32<ieee754>>, gq: slice<GQ, mut, u32<wrap>>, ge: slice<GE, mut, f16<ieee754>>, gf: slice<GF, mut, f16<ieee754>>, est: slice<EST, mut, f32<ieee754>>, skv: st<KV>, sh: st<H>, st1: st<T1>, st2: st<T2>, st3: st<T3>, st4: st<T4>, slg: st<LG>, smx: st<MX>, sgq: st<GQ>, sge: st<GE>, sgf: st<GF>, sest: st<EST>, w: st<world>) -> (ok: bool, skv': st<KV>, sh': st<H>, st1': st<T1>, st2': st<T2>, st3': st<T3>, st4': st<T4>, slg': st<LG>, smx': st<MX>, sgq': st<GQ>, sge': st<GE>, sgf': st<GF>, sest': st<EST>, w': st<world>)
+where disjoint(CFG, SIT, FI, CAD, CO, MI, PQ, PS, PZ, MT, PV, GP, GZ, XQ, XS, XZ, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST), disjoint(PB, CFG), disjoint(PB, SIT), disjoint(PB, FI), disjoint(PB, CAD), disjoint(PB, CO), disjoint(PB, MI), disjoint(PB, PS), disjoint(PB, PZ), disjoint(PB, MT), disjoint(PB, PV), disjoint(PB, GP), disjoint(PB, GZ), disjoint(PB, XQ), disjoint(PB, XS), disjoint(PB, XZ), disjoint(PB, KV), disjoint(PB, H), disjoint(PB, T1), disjoint(PB, T2), disjoint(PB, T3), disjoint(PB, T4), disjoint(PB, LG), disjoint(PB, MX), disjoint(PB, GQ), disjoint(PB, GE), disjoint(PB, GF), disjoint(PB, EST), disjoint(PH, CFG), disjoint(PH, SIT), disjoint(PH, FI), disjoint(PH, CAD), disjoint(PH, CO), disjoint(PH, MI), disjoint(PH, PS), disjoint(PH, PZ), disjoint(PH, MT), disjoint(PH, PV), disjoint(PH, GP), disjoint(PH, GZ), disjoint(PH, XQ), disjoint(PH, XS), disjoint(PH, XZ), disjoint(PH, KV), disjoint(PH, H), disjoint(PH, T1), disjoint(PH, T2), disjoint(PH, T3), disjoint(PH, T4), disjoint(PH, LG), disjoint(PH, MX), disjoint(PH, GQ), disjoint(PH, GE), disjoint(PH, GF), disjoint(PH, EST), disjoint(PF, CFG), disjoint(PF, SIT), disjoint(PF, FI), disjoint(PF, CAD), disjoint(PF, CO), disjoint(PF, MI), disjoint(PF, PS), disjoint(PF, PZ), disjoint(PF, MT), disjoint(PF, PV), disjoint(PF, GP), disjoint(PF, GZ), disjoint(PF, XQ), disjoint(PF, XS), disjoint(PF, XZ), disjoint(PF, KV), disjoint(PF, H), disjoint(PF, T1), disjoint(PF, T2), disjoint(PF, T3), disjoint(PF, T4), disjoint(PF, LG), disjoint(PF, MX), disjoint(PF, GQ), disjoint(PF, GE), disjoint(PF, GF), disjoint(PF, EST)
+{
+  %l = slice.len(cfg)
+  %repartida = u64.gt(%l, 4112:u64<wrap>)
+  (%ok_9, %kv_9, %h_9, %t1_9, %t2_9, %t3_9, %t4_9, %lg_9, %mx_9, %gq_9, %ge_9, %gf_9, %est_9, %w_9) = gamma(%repartida, then = {
+    (%kv_1, %h_1, %t1_1, %t2_1, %t3_1, %t4_1, %lg_1, %mx_1, %gq_1, %ge_1, %gf_1, %est_1, %w_1) = call sc_pasa<CFG, SIT, FI, CAD, CO, MI, PQ, GP, GZ, PV, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST>(nt, nj, que, i, de, cfg, sitio, eps, qe, es, fi, cad, co, mi, pq, gp, gz, pv, kv, h, t1, t2, t3, t4, lg, mx, gq, ge, gf, est, skv, sh, st1, st2, st3, st4, slg, smx, sgq, sge, sgf, sest, w)
+    yield (true, %kv_1, %h_1, %t1_1, %t2_1, %t3_1, %t4_1, %lg_1, %mx_1, %gq_1, %ge_1, %gf_1, %est_1, %w_1)
+  }, else = {
+    (%ok_2, %kv_2, %h_2, %t1_2, %t2_2, %t3_2, %t4_2, %lg_2, %mx_2, %gq_2, %ge_2, %gf_2, %est_2, %w_2) = call antes_sg_en_gpu<CFG, SIT, FI, CAD, CO, MI, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ, KV, H, T1, T2, T3, T4, LG, MX, GQ, GE, GF, EST>(nt, nj, que, i, de, cfg, sitio, eps, qe, es, mult, topa, fi, cad, co, mi, pq, pb, ps, pz, ph, pf, mt, pv, gp, gz, xq, xs, xz, kv, h, t1, t2, t3, t4, lg, mx, gq, ge, gf, est, skv, sh, st1, st2, st3, st4, slg, smx, sgq, sge, sgf, sest, w)
+    yield (%ok_2, %kv_2, %h_2, %t1_2, %t2_2, %t3_2, %t4_2, %lg_2, %mx_2, %gq_2, %ge_2, %gf_2, %est_2, %w_2)
+  })
+  return (%ok_9, %kv_9, %h_9, %t1_9, %t2_9, %t3_9, %t4_9, %lg_9, %mx_9, %gq_9, %ge_9, %gf_9, %est_9, %w_9)
+}
+
+; Repartida, los logits los hace el primer equipo aparte: que no espere en t1 y t2 los trozos que elige la pasada de siempre.
+fn sg_entera<CFG>(cfg: slice<CFG, shr, u64<wrap>>) -> (si: bool)
+{
+  %l = slice.len(cfg)
+  %si = u64.le(%l, 4112:u64<wrap>)
+  return (%si)
+}
+
+fn sb_abre<BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(bd: slice<BD, shr, u8<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, mult: f32<ieee754>, topa: f32<ieee754>, plantilla: u64<wrap>, e: slice<E, mut, u64<wrap>>, fin: slice<FIN, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, cfg: slice<CFG, shr, u64<wrap>>, ven: slice<VEN, mut, u64<wrap>>, cabe: slice<CAB, mut, u64<wrap>>, pfs: slice<PFS, shr, u8<wrap>>, pq: slice<PQ, shr, u32<wrap>>, pb: slice<PB, shr, u8<wrap>>, ps: slice<PS, shr, f32<ieee754>>, pz: slice<PZ, shr, u8<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, pv: slice<PV, shr, f32<ieee754>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, xq: slice<XQ, shr, u32<wrap>>, xs: slice<XS, shr, f16<ieee754>>, xz: slice<XZ, shr, f16<ieee754>>, se: st<E>, sven: st<VEN>, scab: st<CAB>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, sven': st<VEN>, scab': st<CAB>, w': st<world>)
+where disjoint(BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PS, PZ, MT, PV, GP, GZ, XQ, XS, XZ), disjoint(PB, BD), disjoint(PB, E), disjoint(PB, FIN), disjoint(PB, B), disjoint(PB, T), disjoint(PB, M), disjoint(PB, CFG), disjoint(PB, VEN), disjoint(PB, CAB), disjoint(PB, PFS), disjoint(PB, PS), disjoint(PB, PZ), disjoint(PB, MT), disjoint(PB, PV), disjoint(PB, GP), disjoint(PB, GZ), disjoint(PB, XQ), disjoint(PB, XS), disjoint(PB, XZ), disjoint(PH, BD), disjoint(PH, E), disjoint(PH, FIN), disjoint(PH, B), disjoint(PH, T), disjoint(PH, M), disjoint(PH, CFG), disjoint(PH, VEN), disjoint(PH, CAB), disjoint(PH, PFS), disjoint(PH, PS), disjoint(PH, PZ), disjoint(PH, MT), disjoint(PH, PV), disjoint(PH, GP), disjoint(PH, GZ), disjoint(PH, XQ), disjoint(PH, XS), disjoint(PH, XZ), disjoint(PF, BD), disjoint(PF, E), disjoint(PF, FIN), disjoint(PF, B), disjoint(PF, T), disjoint(PF, M), disjoint(PF, CFG), disjoint(PF, VEN), disjoint(PF, CAB), disjoint(PF, PFS), disjoint(PF, PS), disjoint(PF, PZ), disjoint(PF, MT), disjoint(PF, PV), disjoint(PF, GP), disjoint(PF, GZ), disjoint(PF, XQ), disjoint(PF, XS), disjoint(PF, XZ)
+{
+  (%varios, %w1) = call sc_hay<>(0:u64<wrap>, w)
+  (%cod, %se1, %sven1, %scab1, %w9) = gamma(%varios, then = {
+    (%c, %a, %b, %d, %v) = call sc_abre<BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(bd, eps, qe, es, mult, topa, plantilla, e, fin, b, t, m, cfg, ven, cabe, pfs, pq, pb, ps, pz, ph, pf, mt, pv, gp, gz, xq, xs, xz, se, sven, scab, %w1)
+    yield (%c, %a, %b, %d, %v)
+  }, else = {
+    (%c, %a, %b, %d, %v) = call antes_sb_abre<BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(bd, eps, qe, es, mult, topa, plantilla, e, fin, b, t, m, cfg, ven, cabe, pfs, pq, pb, ps, pz, ph, pf, mt, pv, gp, gz, xq, xs, xz, se, sven, scab, %w1)
+    yield (%c, %a, %b, %d, %v)
+  })
+  return (%cod, %se1, %sven1, %scab1, %w9)
+}
+
+; Las direcciones de x[0..l), separadas por comas. `bien` es falso si alguna no lo es, o si son más de las que caben.
+fn sc_direcciones<X, D, P>(x: slice<X, shr, u8<wrap>>, l: u64<wrap>, d: slice<D, mut, u32<wrap>>, p: slice<P, mut, u32<wrap>>, sd: st<D>, sp: st<P>) -> (n: u64<wrap>, bien: bool, sd': st<D>, sp': st<P>)
+where disjoint(X, D, P)
+{
+  %max = slice.len(d)
+  (%n9, %de9, %b9, %sd9, %sp9) = theta_while(max = %max, init = (0:u64<wrap>, 0:u64<wrap>, true, sd, sp)) |%i, (%n, %de, %b, %s, %t)| {
+    %q = u64.lt(%de, l)
+    %sigue = bool.and(%q, %b)
+    (%n1, %de1, %b1, %s1, %t1) = gamma(%sigue, then = {
+      %a = call ht_hasta<X>(x, %de, l, 44:u64<wrap>)
+      (%dir, %pto, %si) = call nodos_lee<X>(x, %de, %a)
+      %s2 = store<D>(d, %i, %dir, %s)
+      %t2 = store<P>(p, %i, %pto, %t)
+      %n2 = u64.add<wrap>(%n, 1:u64<wrap>)
+      %de2 = u64.add<wrap>(%a, 1:u64<wrap>)
+      yield (%n2, %de2, %si, %s2, %t2)
+    }, else = {
+      yield (%n, %de, %b, %s, %t)
+    })
+    yield (continue = %sigue, next_n = %n1, next_de = %de1, next_b = %b1, next_s = %s1, next_t = %t1)
+  }
+  %todas = u64.ge(%de9, l)
+  %bien = bool.and(%b9, %todas)
+  return (%n9, %bien, %sd9, %sp9)
+}
+
+; Cuántas posiciones tiene la zona de cada conversación en las cachés: claves y valores de todas las capas, y lo que falte
+; para que en todos los equipos empiece donde empieza una página, que es donde se puede poner a la vista de la GPU.
+fn sc_mide_zona<C, CAB>(cfg: slice<C, shr, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>) -> (p: u64<wrap>)
+where disjoint(C, CAB)
+{
+  %nl = cast<u64<wrap>>(cfg[0:u64<wrap>])
+  %dh = cast<u64<wrap>>(cfg[5:u64<wrap>])
+  %suma = theta_while(max = %nl, init = 0:u64<wrap>) |%i, %s| {
+    %c = cast<u64<wrap>>(cabe[%i])
+    %c2 = u64.add<wrap>(%c, %c)
+    %s1 = u64.add<wrap>(%s, %c2)
+    yield (continue = true, next_acc = %s1)
+  }
+  %m = u64.sub<wrap>(0:u64<wrap>, %dh)
+  %pot = u64.and(%dh, %m)
+  %pot1 = u64.min(%pot, 32768:u64<wrap>)
+  %por = u64.div<wrap>(32768:u64<wrap>, %pot1)
+  %por1 = u64.sub<wrap>(%por, 1:u64<wrap>)
+  %a = u64.add<wrap>(%suma, %por1)
+  %b = u64.div<wrap>(%a, %por)
+  %p = u64.mul<wrap>(%b, %por)
+  return (%p)
+}
+
+; La tabla `cfg` con lo que hace falta para repartir detrás (arriba se dice qué es cada cosa).
+fn sc_tabla<C, F, L, R, X>(puesto: u64<wrap>, cpu: bool, njm: u64<wrap>, fila: u64<wrap>, cfg: slice<C, shr, u64<wrap>>, fds: slice<F, shr, i32<wrap>>, cl: slice<L, shr, u64<wrap>>, rep: slice<R, shr, u64<wrap>>, x: slice<X, mut, u64<wrap>>, sx: st<X>) -> (sx': st<X>)
+where disjoint(C, F, L, R, X)
+{
+  %m = slice.len(fds)
+  %nr = slice.len(rep)
+  %x1 = slice.sub(x, 0:u64<wrap>, 4112:u64<wrap>)
+  %x2 = slice.sub(x, 4192:u64<wrap>, 4112:u64<wrap>)
+  %x3 = slice.sub(x, 8304:u64<wrap>, %nr)
+  %s1 = call sc_copia<C, X>(cfg, 0:u64<wrap>, %x1, sx)
+  %s2 = call sc_copia<L, X>(cl, 0:u64<wrap>, %x2, %s1)
+  %s3 = call sc_copia<R, X>(rep, 0:u64<wrap>, %x3, %s2)
+  %c = select(cpu, 1:u64<wrap>, 0:u64<wrap>)
+  %s4 = store<X>(x, 4112:u64<wrap>, %m, %s3)
+  %s5 = store<X>(x, 4113:u64<wrap>, puesto, %s4)
+  %s6 = store<X>(x, 4114:u64<wrap>, %c, %s5)
+  %s7 = store<X>(x, 4115:u64<wrap>, %nr, %s6)
+  %s8 = store<X>(x, 4116:u64<wrap>, njm, %s7)
+  %s9 = store<X>(x, 4117:u64<wrap>, fila, %s8)
+  %s10 = call sc_apunta<F, X>(fds, 4128:u64<wrap>, x, %s9)
+  return (%s10)
+}
+
+; Los sockets, en `x` desde `de`.
+fn sc_apunta<F, X>(fds: slice<F, shr, i32<wrap>>, de: u64<wrap>, x: slice<X, mut, u64<wrap>>, sx: st<X>) -> (sx': st<X>)
+where disjoint(F, X)
+{
+  %m = slice.len(fds)
+  %s9 = theta_while(max = %m, init = sx) |%i, %s| {
+    %f = cast<i32<wrap>>(fds[%i])
+    %u = cast<u32<wrap>>(%f)
+    %v = cast<u64<wrap>>(%u)
+    %j = u64.add<wrap>(de, %i)
+    %s1 = store<X>(x, %j, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}
+
+; Cuántas palabras de `pq` son la matriz de salida.
+fn sc_cabeza<C>(cfg: slice<C, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %voc = cast<u64<wrap>>(cfg[7:u64<wrap>])
+  %a = u64.mul<wrap>(%dim, %voc)
+  %n = u64.shr<wrap>(%a, 3:u64<wrap>)
+  return (%n)
+}
+
+; Los MiB que ocupan aparte el borrador de la carpeta `bd` y la matriz de salida que necesita.
+fn sc_borrador<BD, C>(bd: slice<BD, shr, u8<wrap>>, cfg: slice<C, shr, u64<wrap>>, w: st<world>) -> (mib: u64<wrap>, w': st<world>)
+{
+  (%t, %st) = region.bytes<TX>("/preparado.pesos")
+  (%n, %w1) = call mo_mide<BD, TX>(bd, %t, w)
+  %no = u64.eq(%n, 18446744073709551615:u64<wrap>)
+  %n1 = select(%no, 0:u64<wrap>, %n)
+  %c = call sc_cabeza<C>(cfg)
+  ; Cuatro bytes por palabra, y por cada 32 cuatro más de escala y cero.
+  %c4 = u64.shl<wrap>(%c, 2:u64<wrap>)
+  %c5 = u64.shr<wrap>(%c, 3:u64<wrap>)
+  %a = u64.add<wrap>(%n1, %c4)
+  %b = u64.add<wrap>(%a, %c5)
+  %d = u64.add<wrap>(%b, 1048575:u64<wrap>)
+  %mib = u64.shr<wrap>(%d, 20:u64<wrap>)
+  %w2 = region.escape(TX -> world, %st, %w1)
+  return (%mib, %w2)
+}
+
+; Con el reparto decidido, la parte de los pesos de este equipo y, según su puesto, el servidor o su parte del cálculo.
+fn sc_monta<FA, RE, BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(puesto: u64<wrap>, cpu: bool, sitios: u64<wrap>, zona: u64<wrap>, fds: slice<FA, shr, i32<wrap>>, rep: slice<RE, shr, u64<wrap>>, bd: slice<BD, shr, u8<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, mult: f32<ieee754>, topa: f32<ieee754>, plantilla: u64<wrap>, e: slice<E, mut, u64<wrap>>, fin: slice<FIN, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, cfg: slice<CFG, shr, u64<wrap>>, ven: slice<VEN, mut, u64<wrap>>, cabe: slice<CAB, mut, u64<wrap>>, pfs: slice<PFS, shr, u8<wrap>>, pq: slice<PQ, shr, u32<wrap>>, pb: slice<PB, shr, u8<wrap>>, ps: slice<PS, shr, f32<ieee754>>, pz: slice<PZ, shr, u8<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, pv: slice<PV, shr, f32<ieee754>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, xq: slice<XQ, shr, u32<wrap>>, xs: slice<XS, shr, f16<ieee754>>, xz: slice<XZ, shr, f16<ieee754>>, se: st<E>, sven: st<VEN>, scab: st<CAB>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, sven': st<VEN>, scab': st<CAB>, w': st<world>)
+where disjoint(BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PS, PZ, MT, PV, GP, GZ, XQ, XS, XZ), disjoint(PB, BD), disjoint(PB, E), disjoint(PB, FIN), disjoint(PB, B), disjoint(PB, T), disjoint(PB, M), disjoint(PB, CFG), disjoint(PB, VEN), disjoint(PB, CAB), disjoint(PB, PFS), disjoint(PB, PS), disjoint(PB, PZ), disjoint(PB, MT), disjoint(PB, PV), disjoint(PB, GP), disjoint(PB, GZ), disjoint(PB, XQ), disjoint(PB, XS), disjoint(PB, XZ), disjoint(PH, BD), disjoint(PH, E), disjoint(PH, FIN), disjoint(PH, B), disjoint(PH, T), disjoint(PH, M), disjoint(PH, CFG), disjoint(PH, VEN), disjoint(PH, CAB), disjoint(PH, PFS), disjoint(PH, PS), disjoint(PH, PZ), disjoint(PH, MT), disjoint(PH, PV), disjoint(PH, GP), disjoint(PH, GZ), disjoint(PH, XQ), disjoint(PH, XS), disjoint(PH, XZ), disjoint(PF, BD), disjoint(PF, E), disjoint(PF, FIN), disjoint(PF, B), disjoint(PF, T), disjoint(PF, M), disjoint(PF, CFG), disjoint(PF, VEN), disjoint(PF, CAB), disjoint(PF, PFS), disjoint(PF, PS), disjoint(PF, PZ), disjoint(PF, MT), disjoint(PF, PV), disjoint(PF, GP), disjoint(PF, GZ), disjoint(PF, XQ), disjoint(PF, XS), disjoint(PF, XZ), disjoint(FA, RE), disjoint(FA, E), disjoint(FA, VEN), disjoint(FA, CAB), disjoint(FA, CFG), disjoint(FA, PV), disjoint(FA, PQ), disjoint(FA, GP), disjoint(FA, GZ), disjoint(RE, E), disjoint(RE, VEN), disjoint(RE, CAB), disjoint(RE, CFG), disjoint(RE, PV), disjoint(RE, PQ), disjoint(RE, GP), disjoint(RE, GZ)
+{
+  %gpu = bool.not(cpu)
+  %nl = cast<u64<wrap>>(cfg[0:u64<wrap>])
+  %dh = cast<u64<wrap>>(cfg[5:u64<wrap>])
+  %n8 = u64.shl<wrap>(%nl, 3:u64<wrap>)
+  %ntr0 = u64.add<wrap>(%n8, 1:u64<wrap>)
+  %ntr1 = u64.add<wrap>(%n8, 2:u64<wrap>)
+  %ntr3 = u64.mul<wrap>(%ntr1, 3:u64<wrap>)
+  (%cl0, %scl0) = region.alloc<CL0>(4112:u64<wrap>, u64<wrap>)
+  (%tr0, %str0) = region.alloc<TR0>(%ntr3, u64<wrap>)
+  (%van0, %scl1, %str1) = call gr_corta<CFG, RE, CL0, TR0>(cfg, rep, puesto, %cl0, %tr0, %scl0, %str0)
+  ; El borrador puntúa lo que propone con la matriz de salida del modelo: quien lo lleva la tiene además entera, al final.
+  (%hu, %se1) = load<E>(e, 13:u64<wrap>, se)
+  %prim = u64.eq(puesto, 0:u64<wrap>)
+  %bo1 = u64.ne(%hu, 0:u64<wrap>)
+  %m = slice.len(fds)
+  %solo = u64.eq(%m, 1:u64<wrap>)
+  %nosolo = bool.not(%solo)
+  %bo2 = bool.and(%bo1, %prim)
+  %bo3 = bool.and(%bo2, %nosolo)
+  %cab = call sc_cabeza<CFG>(cfg)
+  %qcab = cast<u64<wrap>>(cfg[8:u64<wrap>])
+  %ex0 = u64.mul<wrap>(%ntr0, 3:u64<wrap>)
+  %ex1 = u64.add<wrap>(%ex0, 1:u64<wrap>)
+  %ex2 = u64.add<wrap>(%ex0, 2:u64<wrap>)
+  %str2 = store<TR0>(%tr0, %ex0, %qcab, %str1)
+  %str3 = store<TR0>(%tr0, %ex1, %van0, %str2)
+  %str4 = store<TR0>(%tr0, %ex2, %cab, %str3)
+  %ntr = select(%bo3, %ntr1, %ntr0)
+  %mas = select(%bo3, %cab, 0:u64<wrap>)
+  %van = u64.add<wrap>(%van0, %mas)
+  %dsal = select(%bo3, %van0, %qcab)
+  (%cl, %tcl) = region.freeze<CL0 -> CLL>(%cl0, %scl1)
+  (%tro, %ttr) = region.freeze<TR0 -> TRO>(%tr0, %str4)
+  %gr = u64.shr<wrap>(%van, 5:u64<wrap>)
+  %npv = slice.len(pv)
+  (%q0, %sq0) = region.alloc<Q0>(%van, u32<wrap>)
+  (%s0, %ss0) = region.alloc<S0>(%gr, f16<ieee754>)
+  (%z0, %sz0) = region.alloc<Z0>(%gr, f16<ieee754>)
+  (%v0, %sv0) = region.alloc<V0>(%npv, f32<ieee754>)
+  (%sq1, %ss1, %sz1) = call sc_pesos<TRO, PQ, GP, GZ, Q0, S0, Z0>(%ntr, %tro, pq, gp, gz, %q0, %s0, %z0, %sq0, %ss0, %sz0)
+  %sv1 = theta_while(max = %npv, init = %sv0) |%i, %s| {
+    %b = f32.to_bits<wrap>(pv[%i])
+    %f = f32.from_bits<ieee754>(%b)
+    %s1 = store<V0>(%v0, %i, %f, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%sq2, %w1) = call rm_registrau<Q0>(%gpu, %q0, %sq1, w)
+  (%ss2, %w2) = call rm_registra16<S0>(%gpu, %s0, %ss1, %w1)
+  (%sz2, %w3) = call rm_registra16<Z0>(%gpu, %z0, %sz1, %w2)
+  (%sv2, %w4) = call rm_registra32<V0>(%gpu, %v0, %sv1, %w3)
+  (%q, %tq) = region.freeze<Q0 -> QQ>(%q0, %sq2)
+  (%s, %ts) = region.freeze<S0 -> SS>(%s0, %ss2)
+  (%z, %tz) = region.freeze<Z0 -> ZZ>(%z0, %sz2)
+  (%v, %tv) = region.freeze<V0 -> VV>(%v0, %sv2)
+  %km = cast<u64<wrap>>(%cl[4:u64<wrap>])
+  %km1 = u64.max(%km, 1:u64<wrap>)
+  %fila = u64.mul<wrap>(%km1, %dh)
+  (%tra, %se2) = load<E>(e, 78:u64<wrap>, %se1)
+  (%par, %se3) = load<E>(e, 2:u64<wrap>, %se2)
+  %njm = call sv_sitio<>(%hu, %tra, %par, 1:u64<wrap>)
+  %by0 = u64.mul<wrap>(%van, 4:u64<wrap>)
+  %by1 = u64.mul<wrap>(%gr, 4:u64<wrap>)
+  %by2 = u64.mul<wrap>(%npv, 4:u64<wrap>)
+  %by3 = u64.add<wrap>(%by0, %by1)
+  %by4 = u64.add<wrap>(%by3, %by2)
+  %mib0 = u64.add<wrap>(%by4, 1048575:u64<wrap>)
+  %mib = u64.shr<wrap>(%mib0, 20:u64<wrap>)
+  %ns = cast<u64<wrap>>(rep[2:u64<wrap>])
+  %nso = cast<u64<wrap>>(rep[3:u64<wrap>])
+  %us = u64.div<wrap>(%ns, 1000:u64<wrap>)
+  %uso = u64.div<wrap>(%nso, 1000:u64<wrap>)
+  %cabe1 = u64.ne(%nso, 0:u64<wrap>)
+  %cual0 = select(%cabe1, 12:u64<wrap>, 13:u64<wrap>)
+  %cual = select(%solo, 14:u64<wrap>, %cual0)
+  (%cod9, %se9, %sven9, %scab9, %w9) = gamma(%prim, then = {
+    %w5 = call sc_di<>(%cual, %m, %mib, %us, %uso, %w4)
+    %l = u64.mul<wrap>(zona, %fila)
+    %se4 = store<E>(e, 30:u64<wrap>, %l, %se3)
+    %se5 = store<E>(e, 39:u64<wrap>, %fila, %se4)
+    %se6 = store<E>(e, 43:u64<wrap>, 0:u64<wrap>, %se5)
+    %cp = select(cpu, 1:u64<wrap>, 0:u64<wrap>)
+    ; Repartido, `e` dice siempre que hay GPU: así cada pasada va por `sg_en_gpu`.
+    %e8 = select(%solo, %cp, 0:u64<wrap>)
+    %se7 = store<E>(e, 8:u64<wrap>, %e8, %se6)
+    (%c, %a, %b, %d, %u) = gamma(%solo, then = {
+      (%c1, %a1, %b1, %d1, %u1) = call antes_sb_abre<BD, E, FIN, B, T, M, CLL, VEN, CAB, PFS, QQ, PB, PS, PZ, PH, PF, MT, VV, SS, ZZ, XQ, XS, XZ>(bd, eps, qe, es, mult, topa, plantilla, e, fin, b, t, m, %cl, ven, cabe, pfs, %q, pb, ps, pz, ph, pf, mt, %v, %s, %z, xq, xs, xz, %se7, sven, scab, %w5)
+      yield (%c1, %a1, %b1, %d1, %u1)
+    }, else = {
+      %nr = slice.len(rep)
+      %nx = u64.add<wrap>(%nr, 8304:u64<wrap>)
+      (%x0, %sx0) = region.alloc<CX0>(%nx, u64<wrap>)
+      %sx1 = call sc_tabla<CFG, FA, CLL, RE, CX0>(puesto, cpu, %njm, %fila, cfg, fds, %cl, rep, %x0, %sx0)
+      %sx2 = store<CX0>(%x0, 8:u64<wrap>, %dsal, %sx1)
+      (%x, %tx) = region.freeze<CX0 -> CX>(%x0, %sx2)
+      %nv = u64.add<wrap>(%m, 259:u64<wrap>)
+      (%y, %sy0) = region.alloc<VX>(%nv, u64<wrap>)
+      (%sy1, %sven1) = theta_while(max = 256:u64<wrap>, init = (%sy0, sven)) |%i, (%s_, %t_)| {
+        (%o, %t1) = load<VEN>(ven, %i, %t_)
+        %s1 = store<VX>(%y, %i, %o, %s_)
+        yield (continue = true, next_s_ = %s1, next_t_ = %t1)
+      }
+      %sy2 = store<VX>(%y, 256:u64<wrap>, %m, %sy1)
+      %sy3 = store<VX>(%y, 257:u64<wrap>, puesto, %sy2)
+      %sy4 = store<VX>(%y, 258:u64<wrap>, %fila, %sy3)
+      %sy5 = call sc_apunta<FA, VX>(fds, 259:u64<wrap>, %y, %sy4)
+      (%c1, %a1, %b1, %d1, %u1) = call antes_sb_abre<BD, E, FIN, B, T, M, CX, VX, CAB, PFS, QQ, PB, PS, PZ, PH, PF, MT, VV, SS, ZZ, XQ, XS, XZ>(bd, eps, qe, es, mult, topa, plantilla, e, fin, b, t, m, %x, %y, cabe, pfs, %q, pb, ps, pz, ph, pf, mt, %v, %s, %z, xq, xs, xz, %se7, %sy5, scab, %w5)
+      %u2 = region.escape(CX -> world, %tx, %u1)
+      %u3 = region.escape(VX -> world, %b1, %u2)
+      yield (%c1, %a1, %sven1, %d1, %u3)
+    })
+    yield (%c, %a, %b, %d, %u)
+  }, else = {
+    %w5 = call sc_di<>(%cual, %m, %mib, %us, %uso, %w4)
+    (%c, %u) = call sc_sigue<FA, CFG, CLL, RE, QQ, SS, ZZ, VV>(%gpu, puesto, fds, eps, qe, es, sitios, zona, %fila, %njm, cfg, %cl, rep, %q, %s, %z, %v, %w5)
+    yield (%c, %se3, sven, scab, %u)
+  })
+  %y1 = region.escape(CLL -> world, %tcl, %w9)
+  %y2 = region.escape(TRO -> world, %ttr, %y1)
+  %y3 = region.escape(QQ -> world, %tq, %y2)
+  %y4 = region.escape(SS -> world, %ts, %y3)
+  %y5 = region.escape(ZZ -> world, %tz, %y4)
+  %y6 = region.escape(VV -> world, %tv, %y5)
+  return (%cod9, %se9, %sven9, %scab9, %y6)
+}
+
+; El arranque entre varios equipos: los une, decide el reparto y sigue cada uno con lo suyo.
+fn sc_abre<BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(bd: slice<BD, shr, u8<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, mult: f32<ieee754>, topa: f32<ieee754>, plantilla: u64<wrap>, e: slice<E, mut, u64<wrap>>, fin: slice<FIN, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, cfg: slice<CFG, shr, u64<wrap>>, ven: slice<VEN, mut, u64<wrap>>, cabe: slice<CAB, mut, u64<wrap>>, pfs: slice<PFS, shr, u8<wrap>>, pq: slice<PQ, shr, u32<wrap>>, pb: slice<PB, shr, u8<wrap>>, ps: slice<PS, shr, f32<ieee754>>, pz: slice<PZ, shr, u8<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, pv: slice<PV, shr, f32<ieee754>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, xq: slice<XQ, shr, u32<wrap>>, xs: slice<XS, shr, f16<ieee754>>, xz: slice<XZ, shr, f16<ieee754>>, se: st<E>, sven: st<VEN>, scab: st<CAB>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, sven': st<VEN>, scab': st<CAB>, w': st<world>)
+where disjoint(BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PS, PZ, MT, PV, GP, GZ, XQ, XS, XZ), disjoint(PB, BD), disjoint(PB, E), disjoint(PB, FIN), disjoint(PB, B), disjoint(PB, T), disjoint(PB, M), disjoint(PB, CFG), disjoint(PB, VEN), disjoint(PB, CAB), disjoint(PB, PFS), disjoint(PB, PS), disjoint(PB, PZ), disjoint(PB, MT), disjoint(PB, PV), disjoint(PB, GP), disjoint(PB, GZ), disjoint(PB, XQ), disjoint(PB, XS), disjoint(PB, XZ), disjoint(PH, BD), disjoint(PH, E), disjoint(PH, FIN), disjoint(PH, B), disjoint(PH, T), disjoint(PH, M), disjoint(PH, CFG), disjoint(PH, VEN), disjoint(PH, CAB), disjoint(PH, PFS), disjoint(PH, PS), disjoint(PH, PZ), disjoint(PH, MT), disjoint(PH, PV), disjoint(PH, GP), disjoint(PH, GZ), disjoint(PH, XQ), disjoint(PH, XS), disjoint(PH, XZ), disjoint(PF, BD), disjoint(PF, E), disjoint(PF, FIN), disjoint(PF, B), disjoint(PF, T), disjoint(PF, M), disjoint(PF, CFG), disjoint(PF, VEN), disjoint(PF, CAB), disjoint(PF, PFS), disjoint(PF, PS), disjoint(PF, PZ), disjoint(PF, MT), disjoint(PF, PV), disjoint(PF, GP), disjoint(PF, GZ), disjoint(PF, XQ), disjoint(PF, XS), disjoint(PF, XZ)
+{
+  (%no, %tno) = region.bytes<NO>("OSIR_EQUIPOSOSIR_PUESTOOSIR_MEMORIAOSIR_REPARTOOSIR_REPARTO_ESPERA")
+  %n0 = slice.sub(%no, 0:u64<wrap>, 12:u64<wrap>)
+  %n1 = slice.sub(%no, 12:u64<wrap>, 11:u64<wrap>)
+  %n2 = slice.sub(%no, 23:u64<wrap>, 12:u64<wrap>)
+  %n3 = slice.sub(%no, 35:u64<wrap>, 12:u64<wrap>)
+  %n4 = slice.sub(%no, 47:u64<wrap>, 19:u64<wrap>)
+  (%y, %sy) = region.alloc<YY>(2048:u64<wrap>, u8<wrap>)
+  (%l, %sy1, %w1) = call mo_entorno<NO, YY>(%n0, %y, %sy, w)
+  (%x, %tx) = region.freeze<YY -> XX>(%y, %sy1)
+  (%di0, %sdi0) = region.alloc<DI0>(64:u64<wrap>, u32<wrap>)
+  (%pu0, %spu0) = region.alloc<PU0>(64:u64<wrap>, u32<wrap>)
+  (%n, %bien, %sdi1, %spu1) = call sc_direcciones<XX, DI0, PU0>(%x, %l, %di0, %pu0, %sdi0, %spu0)
+  (%di1, %tdi) = region.freeze<DI0 -> DI>(%di0, %sdi1)
+  (%pu1, %tpu) = region.freeze<PU0 -> PU>(%pu0, %spu1)
+  %dirs = slice.sub(%di1, 0:u64<wrap>, %n)
+  %ptos = slice.sub(%pu1, 0:u64<wrap>, %n)
+  (%libre, %ram, %w2) = call mo_equipo<BD>(bd, %w1)
+  %ra1 = u64.shr<wrap>(%ram, 20:u64<wrap>)
+  %ra2 = u64.mul<wrap>(%ra1, 3:u64<wrap>)
+  %ra3 = u64.shr<wrap>(%ra2, 2:u64<wrap>)
+  (%yo, %w3) = call sc_numero<NO>(%n1, 0:u64<wrap>, %w2)
+  (%mem, %w4) = call sc_numero<NO>(%n2, %ra3, %w3)
+  (%prueba, %w5) = call sc_numero<NO>(%n3, 0:u64<wrap>, %w4)
+  (%espera, %w6) = call sc_numero<NO>(%n4, 600:u64<wrap>, %w5)
+  (%cpu, %w7) = call sc_hay<>(1:u64<wrap>, %w6)
+  %gpu = bool.not(%cpu)
+  %me1 = u64.lt(%mem, 1099511627776:u64<wrap>)
+  %bien1 = bool.and(%bien, %me1)
+  (%mal, %se1) = call sc_vale<E, CFG>(%bien1, %n, %yo, %cpu, e, cfg) lend(se)
+  %vale = u64.eq(%mal, 0:u64<wrap>)
+  (%cod9, %se9, %sven9, %scab9, %w9) = gamma(%vale, then = {
+    (%zona, %scab1) = call sc_mide_zona<CFG, CAB>(cfg, cabe) lend(scab)
+    (%si, %se2) = load<E>(e, 41:u64<wrap>, %se1)
+    %sitios = u64.add<wrap>(%si, 4:u64<wrap>)
+    %nr = call rp_mide<>(%n, 5:u64<wrap>)
+    (%fd0, %sfd0) = region.alloc<FD0>(%n, i32<wrap>)
+    (%re0, %sre0) = region.alloc<RE0>(%nr, u64<wrap>)
+    (%me, %sme0) = region.alloc<ME>(4:u64<wrap>, f64<ieee754>)
+    %otros = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %u00 = call sc_di<>(15:u64<wrap>, %otros, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %w7)
+    (%hu, %se2b) = load<E>(e, 13:u64<wrap>, %se2)
+    %bo1 = u64.ne(%hu, 0:u64<wrap>)
+    %bo2 = u64.eq(%yo, 0:u64<wrap>)
+    %bo = bool.and(%bo1, %bo2)
+    (%mem1, %u0) = gamma(%bo, then = {
+      (%mb, %ub) = call sc_borrador<BD, CFG>(bd, cfg, %u00)
+      ; 0 es sin límite.
+      %algo = u64.gt(%mem, %mb)
+      %q = u64.sub<wrap>(%mem, %mb)
+      %q1 = select(%algo, %q, 1:u64<wrap>)
+      %sinl = u64.eq(%mem, 0:u64<wrap>)
+      %q2 = select(%sinl, 0:u64<wrap>, %q1)
+      yield (%q2, %ub)
+    }, else = {
+      yield (%mem, %u00)
+    })
+    (%mal1, %quien, %sfd1, %sre1, %sme1, %u1, %se3) = call sc_une<E, CFG, DI, PU, FD0, RE0, ME>(%yo, %gpu, %mem1, %prueba, %espera, eps, %sitios, %zona, e, cfg, %dirs, %ptos, %fd0, %re0, %me, %sfd0, %sre0, %sme0, %u0) lend(%se2b)
+    (%fd, %tfd) = region.freeze<FD0 -> FD>(%fd0, %sfd1)
+    (%re, %tre) = region.freeze<RE0 -> RE>(%re0, %sre1)
+    %ya = u64.eq(%mal1, 0:u64<wrap>)
+    (%c8, %s8, %t8, %v8, %u8) = gamma(%ya, then = {
+      %m = cast<u64<wrap>>(%re[0:u64<wrap>])
+      (%fa0, %sfa0) = region.alloc<FA0>(%m, i32<wrap>)
+      (%puesto, %sfa1) = call rm_ayudan<FD, RE, FA0>(%yo, %fd, %re, %fa0, %sfa0)
+      (%fa, %tfa) = region.freeze<FA0 -> FA>(%fa0, %sfa1)
+      %sobra = u64.eq(%puesto, %n)
+      (%c7, %s7, %t7, %v7, %u7) = gamma(%sobra, then = {
+        %u2 = call sc_di<>(16:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %u1)
+        yield (0:u64<wrap>, %se3, sven, %scab1, %u2)
+      }, else = {
+        (%c6, %s6, %t6, %v6, %u6) = call sc_monta<FA, RE, BD, E, FIN, B, T, M, CFG, VEN, CAB, PFS, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ>(%puesto, %cpu, %sitios, %zona, %fa, %re, bd, eps, qe, es, mult, topa, plantilla, e, fin, b, t, m, cfg, ven, cabe, pfs, pq, pb, ps, pz, ph, pf, mt, pv, gp, gz, xq, xs, xz, %se3, sven, %scab1, %u1)
+        yield (%c6, %s6, %t6, %v6, %u6)
+      })
+      %u9 = region.escape(FA -> world, %tfa, %u7)
+      yield (%c7, %s7, %t7, %v7, %u9)
+    }, else = {
+      %cual = u64.sub<wrap>(%mal1, 1:u64<wrap>)
+      %u2 = call sc_di<>(%cual, %quien, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %u1)
+      yield (2:u64<wrap>, %se3, sven, %scab1, %u2)
+    })
+    %x1 = region.escape(FD -> world, %tfd, %u8)
+    %x2 = region.escape(RE -> world, %tre, %x1)
+    %x3 = region.escape(ME -> world, %sme1, %x2)
+    yield (%c8, %s8, %t8, %v8, %x3)
+  }, else = {
+    %cual = u64.sub<wrap>(%mal, 1:u64<wrap>)
+    %u2 = call sc_di<>(%cual, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %w7)
+    yield (2:u64<wrap>, %se1, sven, scab, %u2)
+  })
+  %y1 = region.escape(NO -> world, %tno, %w9)
+  %y2 = region.escape(XX -> world, %tx, %y1)
+  %y3 = region.escape(DI -> world, %tdi, %y2)
+  %y4 = region.escape(PU -> world, %tpu, %y3)
+  return (%cod9, %se9, %sven9, %scab9, %y4)
+}
+
+; Qué opción de aquí es x[a..z): 1 --equipos, 2 --puesto, 3 --memoria, 4 --cpu; 0, ninguna. `i`: dónde acaba su nombre.
+fn sc_opcion<V>(x: slice<V, shr, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, w: st<world>) -> (cual: u64<wrap>, i: u64<wrap>, w': st<world>)
+{
+  (%t, %st) = region.bytes<TX>("--equipos--puesto--memoria--cpu")
+  %i = call ht_hasta<V>(x, a, z, 61:u64<wrap>)
+  %t1 = slice.sub(%t, 0:u64<wrap>, 9:u64<wrap>)
+  %t2 = slice.sub(%t, 9:u64<wrap>, 8:u64<wrap>)
+  %t3 = slice.sub(%t, 17:u64<wrap>, 9:u64<wrap>)
+  %t4 = slice.sub(%t, 26:u64<wrap>, 5:u64<wrap>)
+  %b1 = call ht_es<V, TX>(x, a, %i, %t1)
+  %b2 = call ht_es<V, TX>(x, a, %i, %t2)
+  %b3 = call ht_es<V, TX>(x, a, %i, %t3)
+  %b4 = call ht_es<V, TX>(x, a, %i, %t4)
+  %r1 = select(%b4, 4:u64<wrap>, 0:u64<wrap>)
+  %r2 = select(%b3, 3:u64<wrap>, %r1)
+  %r3 = select(%b2, 2:u64<wrap>, %r2)
+  %cual = select(%b1, 1:u64<wrap>, %r3)
+  %w1 = region.escape(TX -> world, %st, w)
+  return (%cual, %i, %w1)
+}
+
+; Quita de los argumentos los de repartir y los deja en el entorno, de donde los lee `sc_abre`, y sigue como `osir-llm`.
+fn sc_empieza<V, VI>(argv: slice<V, shr, u8<wrap>>, argi: slice<VI, shr, u64<wrap>>, w: st<world>) -> (cod: u64<wrap>, w': st<world>)
+{
+  %nv = slice.len(argi)
+  %n = u64.sub<wrap>(%nv, 1:u64<wrap>)
+  (%ya, %w1) = call sc_hay<>(0:u64<wrap>, w)
+  (%varios, %w2) = theta_while(max = %n, init = (%ya, %w1)) |%k, (%b, %ww)| {
+    %a = call gl_lee<VI>(argi, %k, 0:u64<wrap>)
+    %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %z = call gl_lee<VI>(argi, %k1, 0:u64<wrap>)
+    (%c, %i, %v) = call sc_opcion<V>(argv, %a, %z, %ww)
+    %si = u64.eq(%c, 1:u64<wrap>)
+    %b1 = bool.or(%b, %si)
+    yield (continue = true, next_b = %b1, next_ww = %v)
+  }
+  (%cod, %w9) = gamma(%varios, then = {
+    %lt = slice.len(argv)
+    %lt4 = u64.shl<wrap>(%lt, 2:u64<wrap>)
+    %ne = u64.add<wrap>(%lt4, 128:u64<wrap>)
+    (%t, %st0) = region.alloc<TE>(%ne, u8<wrap>)
+    (%v, %sv0) = region.alloc<V0>(%lt, u8<wrap>)
+    (%vi, %svi0) = region.alloc<VI0>(%nv, u64<wrap>)
+    (%nom, %tn) = region.bytes<NO>("OSIR_EQUIPOS=OSIR_PUESTO=OSIR_MEMORIA=OSIR_REPARTO_CPU=1")
+    (%q9, %p9, %m9, %salta9, %st9, %sv9, %svi9, %w8) = theta_while(max = %n, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, false, %st0, %sv0, %svi0, %w2)) |%k, (%q, %p, %m, %salta, %st, %sv, %svi, %w0)| {
+      %a = call gl_lee<VI>(argi, %k, 0:u64<wrap>)
+      %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+      %z = call gl_lee<VI>(argi, %k1, 0:u64<wrap>)
+      (%c0, %i, %ww) = call sc_opcion<V>(argv, %a, %z, %w0)
+      %prim = u64.eq(%k, 0:u64<wrap>)
+      %c1 = select(%prim, 0:u64<wrap>, %c0)
+      (%q8, %p8, %m8, %salta8, %st8, %sv8, %svi8, %w7) = gamma(%salta, then = {
+        yield (%q, %p, %m, false, %st, %sv, %svi, %ww)
+      }, else = {
+        %suyo = u64.eq(%c1, 0:u64<wrap>)
+        (%q7, %p7, %m7, %salta7, %st7, %sv7, %svi7, %w6) = gamma(%suyo, then = {
+          %l = u64.sub<wrap>(%z, %a)
+          %x = slice.sub(argv, %a, %l)
+          (%p1, %sv1) = call ht_pon<V0, V>(%v, %p, %x, %sv)
+          %svi1 = store<VI0>(%vi, %m, %p, %svi)
+          %m1 = u64.add<wrap>(%m, 1:u64<wrap>)
+          yield (%q, %p1, %m1, false, %st, %sv1, %svi1, %ww)
+        }, else = {
+          ; El valor va detrás de un «=» o en el argumento siguiente.
+          %es4 = u64.eq(%c1, 4:u64<wrap>)
+          %junto = u64.lt(%i, %z)
+          %hay = u64.lt(%k1, %n)
+          %no1 = bool.not(%junto)
+          %no2 = bool.not(%es4)
+          %no3 = bool.and(%no1, %hay)
+          %otro = bool.and(%no3, %no2)
+          (%va, %vz) = gamma(%otro, then = {
+            %a1 = call gl_lee<VI>(argi, %k1, 0:u64<wrap>)
+            %k2 = u64.add<wrap>(%k1, 1:u64<wrap>)
+            %a2 = call gl_lee<VI>(argi, %k2, 0:u64<wrap>)
+            yield (%a1, %a2)
+          }, else = {
+            %i1 = u64.add<wrap>(%i, 1:u64<wrap>)
+            %i2 = u64.min(%i1, %z)
+            %i3 = select(%es4, %z, %i2)
+            yield (%i3, %z)
+          })
+          %e1 = u64.eq(%c1, 1:u64<wrap>)
+          %e2 = u64.eq(%c1, 2:u64<wrap>)
+          %e3 = u64.eq(%c1, 3:u64<wrap>)
+          %d3 = select(%e3, 25:u64<wrap>, 38:u64<wrap>)
+          %d2 = select(%e2, 13:u64<wrap>, %d3)
+          %d1 = select(%e1, 0:u64<wrap>, %d2)
+          %l3 = select(%e3, 13:u64<wrap>, 18:u64<wrap>)
+          %l2 = select(%e2, 12:u64<wrap>, %l3)
+          %l1 = select(%e1, 13:u64<wrap>, %l2)
+          %x1 = slice.sub(%nom, %d1, %l1)
+          %l4 = u64.sub<wrap>(%vz, %va)
+          %x2 = slice.sub(argv, %va, %l4)
+          (%q1, %st1) = call ht_pon<TE, NO>(%t, %q, %x1, %st)
+          (%q20, %st20) = call ht_pon<TE, V>(%t, %q1, %x2, %st1)
+          ; Sin valor no es lo mismo que sin la opción: que no parezca un número.
+          %st2 = store<TE>(%t, %q20, 45:u8<wrap>, %st20)
+          %vacio = u64.eq(%q20, %q1)
+          %falta = select(%vacio, 1:u64<wrap>, 0:u64<wrap>)
+          %q2 = u64.add<wrap>(%q20, %falta)
+          %st3 = store<TE>(%t, %q2, 0:u8<wrap>, %st2)
+          %q3 = u64.add<wrap>(%q2, 1:u64<wrap>)
+          %l5 = u64.sub<wrap>(%q3, %q)
+          %x3 = slice.sub(%t, %q, %l5)
+          (%r, %w2, %st4) = foreign.call "C" putenv<TE>(%x3, %ww) lend(%st3)
+          yield (%q3, %p, %m, %otro, %st4, %sv, %svi, %w2)
+        })
+        yield (%q7, %p7, %m7, %salta7, %st7, %sv7, %svi7, %w6)
+      })
+      yield (continue = true, next_q = %q8, next_p = %p8, next_m = %m8, next_salta = %salta8, next_st = %st8, next_sv = %sv8, next_svi = %svi8, next_w0 = %w7)
+    }
+    %svi10 = store<VI0>(%vi, %m9, %p9, %svi9)
+    ; Las cachés, seguidas: por páginas cada equipo tendría las suyas en otro sitio. Y medir si va mejor la CPU no vale aquí.
+    (%fi, %tfi) = region.bytes<FI>("OSIR_PAGINAS=0\0OSIR_AUTOMATICO=0\0")
+    %f1 = slice.sub(%fi, 0:u64<wrap>, 15:u64<wrap>)
+    %f2 = slice.sub(%fi, 15:u64<wrap>, 18:u64<wrap>)
+    (%r1, %x1, %tfi1) = foreign.call "C" putenv<FI>(%f1, %w8) lend(%tfi)
+    (%r2, %x2, %tfi2) = foreign.call "C" putenv<FI>(%f2, %x1) lend(%tfi1)
+    (%vv, %tv) = region.freeze<V0 -> VV>(%v, %sv9)
+    (%vvi, %tvi) = region.freeze<VI0 -> VVI>(%vi, %svi10)
+    %m10 = u64.add<wrap>(%m9, 1:u64<wrap>)
+    %z1 = slice.sub(%vv, 0:u64<wrap>, %p9)
+    %z2 = slice.sub(%vvi, 0:u64<wrap>, %m10)
+    (%c, %x3) = call mo_empieza<VV, VVI>(%z1, %z2, %x2)
+    %x4 = region.escape(FI -> world, %tfi2, %x3)
+    %x5 = region.escape(VV -> world, %tv, %x4)
+    %x6 = region.escape(VVI -> world, %tvi, %x5)
+    %x7 = region.escape(NO -> world, %tn, %x6)
+    %x8 = region.escape(TE -> world, %st9, %x7)
+    yield (%c, %x8)
+  }, else = {
+    (%c, %x3) = call mo_empieza<V, VI>(argv, argi, %w2)
+    yield (%c, %x3)
+  })
+  return (%cod, %w9)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  (%c, %w1) = call sc_empieza<A, A>(argv, argi, w)
+  %code = cast<u32<wrap>>(%c)
+  return (%code, sa, %w1)
+}

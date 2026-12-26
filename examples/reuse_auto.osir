@@ -1,0 +1,13 @@
+module example.reuse v1
+
+; Amortize workspace allocation only when this CPU benefits.
+schedule best { reuse(auto, rows(4096), bytes(2097152)) }
+pipeline run using best = graph(8) {
+    a = add(x,x)
+    b = mul(a,x)
+    c = sub(b,x)
+    d = add(c,x)
+    e = mul(d,x)
+    y = add(e,x)
+    output(y)
+}

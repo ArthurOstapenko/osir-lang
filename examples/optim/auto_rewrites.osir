@@ -1,0 +1,33 @@
+module example.auto_rewrites v1
+
+; Common expressions from a residual activation and a repeated normalization.
+pipeline shared = graph(32) {
+    logits = add(add(gelu(x),x),gelu(x))
+    y = add(softmax(logits),softmax(logits))
+    output(y)
+}
+
+; Distinct branches with redundant sign checks.
+pipeline signs = graph(8) {
+    a = relu(x) b = relu(neg(x))
+    c = relu(minimum(a,b))
+    y = add(c,relu(mul(x,x)))
+    output(y)
+}
+
+; The two normalizations agree only after removing the redundant ReLU.
+pipeline combined = graph(32) {
+    a = mul(x,x)
+    b = softmax(relu(a))
+    c = softmax(a)
+    y = add(b,c)
+    output(y)
+}
+
+; Equal widths alone cannot justify sharing.
+pipeline separate = graph(32) {
+    a = softmax(x)
+    b = softmax(neg(x))
+    y = add(a,b)
+    output(y)
+}

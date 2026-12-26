@@ -1,0 +1,603 @@
+module osir.texto.unicode v1
+
+; Lo que hace falta saber de cada carácter para partir un texto en tokens: si es letra, número, marca o blanco, y la forma NFC
+; (acentos juntos con su letra). Las tablas van en este fichero, como texto: las escribe scripts/genera_unicode.py. No editarlas.
+;
+; `uni_tablas` las despliega una vez en dos zonas del que llama:
+;   b, 2 x 1114112 bytes: por carácter, su clase y su clase de combinación (0 para casi todos). Clase: 1 letra, 2 número, 4 marca,
+;      8 blanco, 16 puede cambiar al normalizar, 32 se combina con el anterior, 64 mayúscula y 128 minúscula.
+;   nf, 16384 números: 8192 huecos para saber en qué dos se separa un carácter y otros 8192 para juntar dos.
+; Las clases son las de Unicode 16 y NFC, la de Unicode 15: las mismas que usa la biblioteca `tokenizers`, con la que se compara.
+; Usa json.osir.
+
+; El valor, de 0 a 63, de un carácter de las tablas.
+fn un_cifra<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (v: u64<wrap>)
+{
+  %c = cast<u64<wrap>>(x[p])
+  %v_1 = u64.ge(%c, 97:u64<wrap>)
+  %v_2 = u64.sub<wrap>(%c, 71:u64<wrap>)
+  %v_3 = u64.ge(%c, 65:u64<wrap>)
+  %v_4 = u64.sub<wrap>(%c, 65:u64<wrap>)
+  %v_5 = u64.ge(%c, 48:u64<wrap>)
+  %v_6 = u64.add<wrap>(%c, 4:u64<wrap>)
+  %v_7 = u64.eq(%c, 43:u64<wrap>)
+  %v_8 = select(%v_7, 62:u64<wrap>, 63:u64<wrap>)
+  %v_9 = select(%v_5, %v_6, %v_8)
+  %v_10 = select(%v_3, %v_4, %v_9)
+  %v = select(%v_1, %v_2, %v_10)
+  return (%v)
+}
+
+; Un número de las tablas desde p: cinco bits por carácter, los bajos primero, y 32 si sigue.
+fn un_num<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (v: u64<wrap>, q: u64<wrap>)
+{
+  (%v9, %q9) = theta_while(max = 5:u64<wrap>, init = (0:u64<wrap>, p)) |%i, (%v, %q)| {
+    ; Los saltos de línea no cuentan.
+    %r_1 = cast<u64<wrap>>(x[%q])
+    %r_2 = u64.lt(%r_1, 43:u64<wrap>)
+    %r_3 = select(%r_2, 1:u64<wrap>, 0:u64<wrap>)
+    %r = u64.add<wrap>(%q, %r_3)
+    %y = call un_cifra<X>(x, %r)
+    %v_1 = u64.ge(%y, 32:u64<wrap>)
+    %v_2 = u64.and(%y, 31:u64<wrap>)
+    %v_3 = u64.mul<wrap>(5:u64<wrap>, %i)
+    %v_4 = u64.shl<wrap>(%v_2, %v_3)
+    %v_5 = u64.or(%v, %v_4)
+    %v_6 = u64.add<wrap>(%r, 1:u64<wrap>)
+    yield (continue = %v_1, next_v = %v_5, next_q = %v_6)
+  }
+  return (%v9, %q9)
+}
+
+; Pone el bit `bit` en los tramos de caracteres que dice la tabla x: cuántos hay y, de cada uno, cuánto falta desde el anterior y cuánto mide.
+fn un_marca<X, B>(x: slice<X, shr, u8<wrap>>, bit: u64<wrap>, b: slice<B, mut, u8<wrap>>, sb: st<B>) -> (sb': st<B>)
+where disjoint(X, B)
+{
+  (%n, %q0) = call un_num<X>(x, 0:u64<wrap>)
+  (%p9, %q9, %b9) = theta_while(max = %n, init = (0:u64<wrap>, %q0, sb)) |%i, (%p, %q, %s)| {
+    (%hueco, %q1) = call un_num<X>(x, %q)
+    (%largo, %q2) = call un_num<X>(x, %q1)
+    %a = u64.add<wrap>(%p, %hueco)
+    %s1 = theta_while(max = %largo, init = %s) |%j, %ss| {
+      %v_1 = u64.add<wrap>(%a, %j)
+      (%v, %sa) = load<B>(b, %v_1, %ss)
+      %v8 = cast<u8<wrap>>(bit)
+      %y = u8.or(%v, %v8)
+      %sc_1 = u64.add<wrap>(%a, %j)
+      %sc = store<B>(b, %sc_1, %y, %sa)
+      yield (continue = true, next_acc = %sc)
+    }
+    %v_2 = u64.add<wrap>(%a, %largo)
+    yield (continue = true, next_p = %v_2, next_q = %q2, next_s = %s1)
+  }
+  return (%b9)
+}
+
+; La clase de combinación: igual, y además su valor.
+fn un_combina<X, B>(x: slice<X, shr, u8<wrap>>, b: slice<B, mut, u8<wrap>>, sb: st<B>) -> (sb': st<B>)
+where disjoint(X, B)
+{
+  (%n, %q0) = call un_num<X>(x, 0:u64<wrap>)
+  (%p9, %q9, %b9) = theta_while(max = %n, init = (0:u64<wrap>, %q0, sb)) |%i, (%p, %q, %s)| {
+    (%hueco, %q1) = call un_num<X>(x, %q)
+    (%largo, %q2) = call un_num<X>(x, %q1)
+    (%clase, %q3) = call un_num<X>(x, %q2)
+    %a = u64.add<wrap>(%p, %hueco)
+    %c8 = cast<u8<wrap>>(%clase)
+    %s1 = theta_while(max = %largo, init = %s) |%j, %ss| {
+      %sa_1 = u64.add<wrap>(%a, %j)
+      %sa_2 = u64.add<wrap>(%sa_1, 1114112:u64<wrap>)
+      %sa = store<B>(b, %sa_2, %c8, %ss)
+      %v_1 = u64.add<wrap>(%a, %j)
+      (%v, %sc) = load<B>(b, %v_1, %sa)
+      %y = u8.or(%v, 32:u8<wrap>)
+      %sd_1 = u64.add<wrap>(%a, %j)
+      %sd = store<B>(b, %sd_1, %y, %sc)
+      yield (continue = true, next_acc = %sd)
+    }
+    %v_2 = u64.add<wrap>(%a, %largo)
+    yield (continue = true, next_p = %v_2, next_q = %q3, next_s = %s1)
+  }
+  return (%b9)
+}
+
+; Un número de 0 a 8191 a partir de la clave k.
+fn un_hash(k: u64<wrap>) -> (h: u64<wrap>)
+{
+  %h_1 = u64.mul<wrap>(k, 11400714819323198485:u64<wrap>)
+  %h = u64.shr<wrap>(%h_1, 51:u64<wrap>)
+  return (%h)
+}
+
+; Guarda v en el primer hueco libre de los 8192 que hay desde `de`, empezando por el de la clave k.
+fn un_pon<F>(nf: slice<F, mut, u64<wrap>>, de: u64<wrap>, k: u64<wrap>, v: u64<wrap>, sf: st<F>) -> (sf': st<F>)
+{
+  %h = call un_hash(k)
+  (%j9, %s9) = theta_while(max = 8192:u64<wrap>, init = (%h, sf)) |%i, (%j, %s)| {
+    %v_1 = u64.add<wrap>(de, %j)
+    (%e, %s1) = load<F>(nf, %v_1, %s)
+    %lleno = u64.ne(%e, 0:u64<wrap>)
+    %v_2 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %v_3 = u64.and(%v_2, 8191:u64<wrap>)
+    %v_4 = select(%lleno, %v_3, %j)
+    yield (continue = %lleno, next_j = %v_4, next_s = %s1)
+  }
+  %s2_1 = u64.add<wrap>(de, %j9)
+  %s2 = store<F>(nf, %s2_1, v, %s9)
+  return (%s2)
+}
+
+; Las separaciones: de cada carácter, en qué dos se separa (el segundo, 0 si es uno solo) y si se vuelven a juntar.
+fn un_separa<X, F>(x: slice<X, shr, u8<wrap>>, nf: slice<F, mut, u64<wrap>>, sf: st<F>) -> (sf': st<F>)
+where disjoint(X, F)
+{
+  (%n, %q0) = call un_num<X>(x, 0:u64<wrap>)
+  (%c9, %a9, %q9, %f9) = theta_while(max = %n, init = (0:u64<wrap>, 0:u64<wrap>, %q0, sf)) |%i, (%c, %a, %q, %s)| {
+    ; Lo que avanza el carácter, y el doble de lo que se mueve el primero, más uno si es hacia atrás.
+    (%dc, %q1) = call un_num<X>(x, %q)
+    (%da, %q2) = call un_num<X>(x, %q1)
+    (%b2, %q3) = call un_num<X>(x, %q2)
+    %c1 = u64.add<wrap>(%c, %dc)
+    %a1_1 = u64.and(%da, 1:u64<wrap>)
+    %a1_2 = u64.eq(%a1_1, 1:u64<wrap>)
+    %a1_3 = u64.shr<wrap>(%da, 1:u64<wrap>)
+    %a1_4 = u64.sub<wrap>(%a, %a1_3)
+    %a1_5 = u64.shr<wrap>(%da, 1:u64<wrap>)
+    %a1_6 = u64.add<wrap>(%a, %a1_5)
+    %a1 = select(%a1_2, %a1_4, %a1_6)
+    %b = u64.shr<wrap>(%b2, 1:u64<wrap>)
+    %s1_1 = u64.shl<wrap>(%c1, 42:u64<wrap>)
+    %s1_2 = u64.shl<wrap>(%a1, 21:u64<wrap>)
+    %s1_3 = u64.or(%s1_1, %s1_2)
+    %s1_4 = u64.or(%s1_3, %b)
+    %s1 = call un_pon<F>(nf, 0:u64<wrap>, %c1, %s1_4, %s)
+    %junta_1 = u64.and(%b2, 1:u64<wrap>)
+    %junta = u64.eq(%junta_1, 1:u64<wrap>)
+    %s2 = gamma(%junta, then = {
+      %s3_1 = u64.shl<wrap>(%a1, 21:u64<wrap>)
+      %s3_2 = u64.or(%s3_1, %b)
+      %s3_3 = u64.shl<wrap>(%a1, 42:u64<wrap>)
+      %s3_4 = u64.shl<wrap>(%b, 21:u64<wrap>)
+      %s3_5 = u64.or(%s3_3, %s3_4)
+      %s3_6 = u64.or(%s3_5, %c1)
+      %s3 = call un_pon<F>(nf, 8192:u64<wrap>, %s3_2, %s3_6, %s1)
+      yield %s3
+    }, else = {
+      yield %s1
+    })
+    yield (continue = true, next_c = %c1, next_a = %a1, next_q = %q3, next_s = %s2)
+  }
+  return (%f9)
+}
+
+; Despliega las tablas. Las dos zonas llegan a cero.
+fn uni_tablas<B, F>(b: slice<B, mut, u8<wrap>>, nf: slice<F, mut, u64<wrap>>, sb: st<B>, sf: st<F>, w: st<world>) -> (sb': st<B>, sf': st<F>, w': st<world>)
+where disjoint(B, F)
+{
+  (%letras, %t1) = region.bytes<LET>("lVhCaGavBBKBEBFXBfBqOEMOFHBBBhEFBCCEBBGBBDBBBUBzCBrEImFBmBCBGpBnCbEEtBrBjBCBjDBBPCHCKDCBQBBed5CLBYhBJCEBFWEBJBDBXZHLFYBGRqB6B2BDBSBHKPQEICCCWBHBBDEDBQBNCBDOCKBIGECCWBHBCBCBCfEBBTDQJBDBWBHBCBFDBSBPCXBLICCCWBHBCBFDBeCBDPBRBBGDDBEDCBBBCDCDDDMWB0BIBDBXBQDBaDCBCCeBEIBDBXBKBFDBfCBCPCRJBDBpBCBQBFDIDYGFSDYBJBBCH6BwBBCMH6BCBBBFBYBBBKBCJBCFBBVEgBB/BIBkBbFzDrBUBQGEEDBDCHDENMBRmBBBFBCrBBtKBECHBBBECpBBEChBBECHBBBECPB5BBECjClBQQ2CCGDsTCRBaFrCGIHSNTOSONBDP0BjBBEBjC5CHFCiBBBFmCKfxBeCFLsBEa2BXJ1ByCB9CvBRI2BeNCKsBakBpBDKkBCLFrBCDpBEBGBCDBFgGgC2ICGCmBCGCIBBBBBBBfC1BBHBBDDBHDECGENFDBH0DBNBQNlDBEBCKBBDFGBBBBBBEBLCEFFEB0BC7zClHGEDCMmBBBFBC4BHBQXJHBHBHBHBHBHBHBHwCB1OCqBFFCE2CGDB6CBEFrBB+CRgBwBQgQguGgCt0VjCuBCtIDQKCUvBQfCmCxBJCnDCjCCCBBBIVQBDBEBXd0BOyB+BGDBBCLcKXZdHvBcBQFBKKFBpBXDBIUXDBDyBBBDCCFCBBBYDCLHDMGCGCGJHBHBrBBOGzDdk9KMXExBkoIuLCqDmBHMFFBBKBNBFBBBCBCBsDhBrLSgCC2BoBM0DFBnEkBaGaL5CDGCGCGCDjBMBaBTBCBPCOiB7DlMdDxBvBgBNUBIGmBKeCkBEIwB+ESkBEkBEoBI0BMLBPBHBCBLBPBHBCD0BM3JJWKIYGBqBBJlCGCBBsBBCDBCXKXJfhCTBCKWKamC4BGCgCBPEBDBdqBdDdjBIBcb2BKWKTNSuDpC3BzBNzBNkBmBcJX6HqBGCQD7BdKBIWqBSuBVbXM1B5BCCBNtBgBZakBdBCBIjBDBMwBOEVBBBjBSBZTC/BHBBBEBPBKHvBmBICCCWBHBCBFDBSBMFeKBBCBBmBBBZBBBsB1BSEUDewBUCBB4FvBpBEkBwBUB7BrBNBnCblBH5FsB0DgCfICBCIBCBYPBBB+CICnBQBBBcBKoBHBVBLuBTBSpCnGhBfJBlBRBxBewDHBCBmBVBZGBCBgBOBnKTPBBNBiB8DBvC6cmHkGsyChDPwhBRGZ78DFnS51Gei3B5RHfRvCReSwBQEfVFTwNtBzGgCgErCFBiCNgCCBBc4/FI2mBpBKn3IEBHBCBjJPBdDCBOEIsMkoCrDFNDJHKm7F1CBnCBCCBCCCEBMBBBHBhCBECIBHBcBEBFBBDHB0KCZBZBfBZBfBZBfBZBfBZBI05BfGGlI+ByEtBKHQBhKeSsBkPckHeCBvPHBEBCBPBlG7BkCHB0lBEBbBCBBCBBKBEBBBBGBEBBBBBBDBCBBCBBBBBBBBBBCBBCEBHBEBEBBBKBRFDBFBRkqEg3pBgB6hEG+GCi0FOxpHPuTitC+QivBr6EFgjE")
+  %b1 = call un_marca<LET, B>(%letras, 1:u64<wrap>, b, sb)
+  %w1 = region.escape(LET -> world, %t1, w)
+  (%numeros, %t2) = region.bytes<NUM>("wEwBK4DCFBCDhtBKmEKmGK8MK2DKEGsDK2DK2DKCGuDNzDKIHnDKoDHHTtDKgDK2DKmCUsIKmCKvWUxbDvHKGKWKsJKgELlFKGK2FK2CKmEKGK2gBBDGGKmGzBCF2W8BuCW2TeprBBpYBZJOD3KEqEKeIBPgBKnBPg7cK8FKgKG6EKmBKmGKWK2CK2MK24UKtPtBM5BRC1KbkBEdBIBmEFqGKudIZHnBJrCFWGgFCCQCuBgCJ0BCeDrCFoDIYIpBHqKGwBKGK2If+EKqBEwDHmEegEK8BKwEKHU7HK2KK2DK2LKmDKGUsCMkNT9CK2UK2CdjHKmCKmNKmDVrhBvDhmPKmpCK2CKmEKBHuQKmIX5yXKmuBUMUsDZ1iByBgqCKmNK2PK3HKsWJgEK3Y7BBDBEsCtBBPieNj3CK")
+  %b2 = call un_marca<NUM, B>(%numeros, 2:u64<wrap>, b, %b1)
+  %w2 = region.escape(NUM -> world, %t2, %w1)
+  (%marcas, %t3) = region.bytes<MAR>("hKgYwDzIHnItBBBBCBCBBoCLwBVQBlDHCGCCBEjBBeb7CL6BJJBYEBJBDBFrBD7BJqBYBhB2BDBSBHKCdD4BBBHCCCDJBKCaBCD4BBBFECCDDBeCDBLD4BBBIBDBDUCWGBD4BBBHCCCDHDKCeB7BFDDBEJBoBF3BBBHBDBEHCLCdD4BBBHBDBEHCLCPBME3BCBHBDBEJBKCdDmCBEGBBBISC9BBCHMIiDBCJLHpCCbBBBBBECxBUBCFLBkBJBkDUXEEDBDCHDENMBBKE/VDydEcDdCeCgCgBJBtBDBB1DCiBB2DMEM7GF5BKBdCBwBfxBFvBRmBJMDeN4BOwBU4EDBVEBGBCDmGgCwWhB+/CDtEBgDgBqRGpDC0udEBKgBCwCCwIBDBEBXFEBzCCyBSaSNBmBIZNsBEvBOkBBjCOMBICtBDyBBBDCCFCBBpBFFCsHIBCw5TBhXQQQteBiHB1EFm0BDBCFEoBDEBlFC9REhCF9JCvCEmCLxBE6DD1BPpBBCCKEtBLHB9BDkBOQCsBBMDwBOIEBC8CMGBCB9EMVE3BCBHCCCDJBKCCHDFjCJBBCBBEBFBBOCyCSXBxCUrHHCJbCyCRqDNlDPgIP1HGBCCEBBBCtEHCHDBcKoBHBEIBJLuBQ1MIBIyCWBO6DGDBBCBHBBiCFBCBF7KEJCBBwBHDFXBlnFBGPomLSguCF7BH4gBBB3BHExCBLCrlTChzEuBCX+QFDGIICHeE0ED79B3BEyBIBOBWFBPwqBHBRCHBCBFkDBgFH3LB9BE8PE+HCgXHtDH19lYwH")
+  %b3 = call un_marca<MAR, B>(%marcas, 4:u64<wrap>, b, %b2)
+  %w3 = region.escape(MAR -> world, %t3, %w2)
+  (%blancos, %t4) = region.bytes<BLA>("KJFSBkDBaB/uFB/rCLdCFBvBBg9DB")
+  %b4 = call un_marca<BLA, B>(%blancos, 8:u64<wrap>, b, %b3)
+  %w4 = region.escape(BLA -> world, %t4, %w3)
+  (%cambian, %t5) = region.bytes<CAM>("vDgYFBHCBBBBCGBHGECBCGBHGuBBJBIBrWDmXBbI+CBYBECBBzCBCBiBDCB/GBXCECgDBYB+DBrDBSCnDBYByDBEBPBjLBJBEBEBEBMBJBBCBBIBRBJBEBEBEBMB0DByJVyBbyrCB7hBBBBBBBBBBBBBB9BBCBKBBBHBHBHBHBCCJBBBBBCCkJBDC9PCx9BB8tBCljyBuICBBBCKBBBBCCDkCCqDjCBBBKNBFBBBCBCBJrrFBsDB2QBYB4KBJBCBxHBu9uBH2CG/xpC+Q")
+  %b5 = call un_marca<CAM, B>(%cambian, 16:u64<wrap>, b, %b4)
+  %w5 = region.escape(CAM -> world, %t5, %w4)
+  (%combinan, %t6) = region.bytes<COM>("tKgYVmHABoHAE8GABoHAB4GAF8GACqGAE8GACqGAL8GAFBAE8GAImHABwHABmHAD8GADmHAC8GBDmHAE8GABmHABoHAC8GABmHABpHACqHABpHACqHABpHANmHzIFmHpIB8GAEmHAB8GADmHAB+GAB8GAGmHAG8GACmHAB8GACmHAB+GABkHABmHABKABLABMABNABOABPABQABRABSACTABUABVABWBBXBBYABZBBmHAB8GBBSoCImHABeABfABgBwBBbABcABdABeABfABgBABhBABiBACmHAC8GAFmHAB8GACmHAB8GQBjBlDHmHCEmHAB8GABmHCCmHBB8GACmHAB8GjBBkBeBmHAB8GACmHAB8GACmHAD8GABmHAC8GABmHAB8GADmHAB8GABmHAB8GABmHAB8GABmHAB8GACmHgFHmHAB8GABmHiBEmHBJmHBDmHBFmHrBD8G4DOmHBB8GACmHAB8GACmHAB8GADmHAD8GABbABcABdADmHAB8GACmHAC8GAFmH8BBHQBJDBmHAB8GACmHnDBHQBJuDBHQBJuDBHQBJuDBHQBJ/DBJ/DBJHB0CAB7ClDBHQBJ/DBJ8DBJtDCnDABJNErDsDC2DOE6DsCC8GbB8GBB8GBB4G3BBhEABiEBBkEFEiECBiEBCmHABJBCmH+BB8GwDBHBCJyCB8GvWDmH0dBJfBJ9EBJKBmHrGBkHvEB+GABmHAB8G7GBmHAB8GnCBJUImHCB8GwBFmHAG8GACmHAB8G2DBHPBJmBBmHAB8GAHmH2BCJ6BBHLCJjCBH4EDmHBBBAF8GACmHAE8GABmHBHBEB8GGBmHDCmHmGCmHAB8GAHmHAB8GACmHABqHAB2GAB8GABqGAlBmHFBmHABpHAB8GABmHAB8GwWCmHACBAEmHADBACmHEBmHDCBABmHAB8GABmHACBAE8GABmH+/CDmHtEBJgDgBmHqRB6GABkHABoHAB+GACgHpDCI0udBmHEKmHgBCmHwCCmH0IBJ9FBJbSmH5BD8GlBBJ/CBHMBJvHBmHBCmHAB8GCCmHFCmHBBmH0BBJ2HBJw5TBahYHmHAH8GACmHteB8GiHB8G1EFmHy0BB8GBBmHoBBmHABBAB8GEBJlFBmHAB8G/qBBJ4BBJ5BBJABHlCDmHwBCJ+BBHsCBJJBHqDBJABHyFBHABJxCBHQBJYHmHDFmHtGBJDBH7DBJABH7HBJABH+DBJ2DBJABHzDBJzoBBJw1TFB7BHmHnrUBBmmFC4GADBDBiHAF4GII8GCFmHAC8GeEmH0EDmH7tDHmHBRmHCHmHBCmHBFmHllCH8GtDGmHABH")
+  %b7 = call un_combina<COM, B>(%combinan, b, %b5)
+  %w6 = region.escape(COM -> world, %t6, %w5)
+  (%separan, %t7) = region.bytes<SEP>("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04BABi7GABu8BABqTABgiHABwQABohMABz3hBABy7WAB/qXABhBABglUABk6BABmjDABooJABrvFABjrUABmzDAB4vQABrseAB86GAB2iCABq3JAByeABzlRABo+SAB5zUAB0+HAB55IAB+rPABp1DAB06LAB/1UAB2pCABmqPABw0GABimDABhvPABs/RABxyRAB14EABu+PABr0PABq8IABvrTAB2rBABgGABwrLABsmKABw4CABmmEAB6vDAB1tfAB6UABizCABy3CABytDAByjFAB4yEABmoOAB6rCAB6iCABuDABnjmBAB2iKABirCAB2+RAB9uYAB4xBABgHAB0pBAByoFABsiBABg0BABi0CAB0iCAB2nBABurHABxjFABqzFABuyBABnzgBAB4IAB0hBAB2gOAB0/LABweABj+VAB4SABs4BABmjEABgpIABzsEABjpSABqhEAB8uCABmdABkmBABs5JABuLABizFAB4KAB8+IABksCABkFABgNAB7okBABmiVABsgMABowCABv9aAB3lJABolBABoxFABiFAB01EABymCAB48DABonCAB0rHABg4FABixHABrwcABs6XABr6hBABkvKABwHAB80CAB2VAB62CABgVABkxBABqqCAB80NABjvjBABisIAB0kaAB7kjBAB8uGABitIABg0QAB/5XABybABmtDABg3FAB+vRAB7liBABseABslEAB86EAB2TAB0VAB6jCABiyDAB4dABu5EABs1EABkBAB2uEABsxCABn6hBAB23NAB7pNABm7OABwsBABk2IAByqIABo7CABwkBABxwbABojDAB6hKAB7xDABqFABkXABl9EABviBAB+rNABxpeABsnaAB5vYABnDAB+pGAB6iCABmgNABj1QABy5IAB1mDABuoUAB/uDABigHABlsGABxrVABn5GABgoCAD0pBAC0hHADtpKAB40QABg6BABknBABkCABOAB0CABu8OABxpNAB+vBACqlDACsuCADg0CABqMAEk/DABaAB4CAB4oCABttGABy9CABzwjBAByTABsGAB4XAB2BAB6GAB4kBAByGABkGABwdABwGAB47BABUABsiCABoNABsCABoGAB61BABmJAB+KABofABkvCABmKABwQAB4kBAB6LABufAB+mCAB6KABWABDABQABMABOABgDABCABkLABiEAB+TABojBABqBABwDABiTABmJABweAB4IABAAB8dAByrCABsIAB2WABwDAB0ZABqDAB8qBABkIAB2qDAB4RAB4DABt8bABynxHABttgHADl/ZAB+4BAB7EABxeABqcAB2DABuUABmDABmqBABxEABoEAByEABwnBAByFABiJABgBAB8QABsMAB06BABOABgJABoEAB2SABsHABtEABsIAB9CABkJABkEABgZABwFABsDABoQAB8RABmKABIAB2DABmiCABiEABuYAB0ZABhBABuFAB4PABgVAByjDABl3CAB0HAB2HABuUABqJABqDABkOABEAB2KABiBAByBABsFABVAB4YABqeAB+QAB2LABgOAByJAB0UABuMAB60BAB6JAB04BABwcABqEABgBABySAByDAB7CABsDABHABjBAB4EABiFAB8XABgjBAB0TABuSAB6NABsgCABuGABmHABqIABoCABYABgDAButBAB0oCAB8qkGABNABi5FABxj8HAB2nCABiCABghpIABuoFABmgRABh5vHAB2EAkCr7sCo7CCyBu7CLTi8CBAk8CBg26Di8CBAk8CBz36Du7CBAw7CBA47CBC47CBC47CBC47CBC47CBC47CBC47CCE47CBC47CBC47CBC47CBC47CCE47CCE47CBC47CCE47CBC47CCE47CBC47CBC47CBC47CBC47CBrBy7CBJ+7CBU+7CBS+7CsqFqrlE1roECE1roEPU1roEjE4IvyoEBCvyoE8QqhB9zpEBAv1pEvLkX1rqEBAhrqECA7rqE8H+P/6qEBC/6qEj9uB859Cq2oHBCq2oHBO82oHBA+2oHBAg3oHBAi3oHBAk3oH3C0Fq2oHBCq2oHBC82oHBC82oHBD+2oHBC+2oHgypC/3hGABLABSABiu5GABl84GAB8EABaABuEABwHAB+BAB8EABxBABjjOAB45oHAB7u6GABOABgBABmBABq65GABnmoHAB8qOABsCAB875GABp75GABaABxtBABguBABSAB0igJAB1+/IABcABpyOAB41OABWAB4CABKABl2OABk7OABEAB2BABsBABWABCABiBABkDABQABSAByBABUABEABAABAAB6q7GAB57sGABtqOABqBABo47GABx37GABMABqBABwJABtGABgBABgCAB0DABoFAB0BABmEABgBABiCABAABqBABkBABQABeABoVABhRABiRABtMABmCAB7mCABuuDABhSABsCAByBABlIABuKABDAB2HABwj+GABl/9GABKABeABoBABQABgEABs0+GABkEAB9v+GAB+CABYAB/EAB8IABx3RABcAB4gSABsDABAAB0o/GABrg/GABqBABeABYABqy/GABzx/GABOAB60BABjzBABjqSAB+tSABcABkFABnDABu1gHABjqgHABmqgHABxngHABHABiBABqGABCABn7SAB88SAB2CABqBAB4CABvgTABiy0HABvw0HABojTABGABGABoBABwsiJABppiJABmjiHABAABhzwGAB/tRABAAB3lTABi/8HABkyXABxnhIABSABxoTABurTABmDABUABkCABwIABv0TAB9BABw3TABgkjHAB7gjHABiIABIABEABFAB8CABoBABoCABdABWAB+CABoBABIAB0BABWABkEABoFABmCAB4HAB47jHAB/8jHABjEAB4GAB2BABiGAB6gkHAB/8jHAB7FAB5BAB33UAB2jVABqBAB+BABtCAB3gVABmuVAB6BAB8plHABvilHABqRAB/KABhzVABw3VABz4VABpCAB8qLABGAB22KABpGABihNABpteAB8zRABIABMAB6DABXABgnmHAB1n8HABirWABrHAB6MABmDABw+lHAB/9lHAB/GABqPABv3WABq6WABiGABuEAB8LAB2/lHABx8lHABnsXABywXABs4mHABn1mHABtwXABoyXAB6CAB2BABCABktnHABl4OAB++OAB5qnHAB8moHAB7/nHABcABtGAB+KABwCAByDABtDABwCABeABaABy5nHAB1+nHAB2PAB+DAB3zYABw5YABJAB0goHABxtoHABqXABg/nHABgDABx8nHABmHAB3BABHABroZABorZABmDABNABsDABwnqGABh+pGAB8xoHABvsoHAB+gpHABn4oHABaAB2BABw7pHABx4pHABqBABgqqHAB+NAB1pqHABiBAB/taAByvaAB7uaABAAB+4aABqBABqBABoBABqEAB/6aABygbABkxrHABxvrHABo1rHABlyrHAB+i2GAB/41GABi5sHABuBAB4IABxkoIABYAB4ubAB+/sHABDABuCAB0BABrhtHABCABAAB2CABjxbABk1bABr0bABgFABu4pIAB/8tHAB8DABgEABz+bABm0qIABhtuHABo0uHAB2CABtzuHAB4FAB5rcABixcABUABKAB6yvHAB2SABAABz7vHAB5ucABy6sIABr+vHABGABl6cAByltIAB96vHABljdABwkdABLAB6BABsoxHABnixHABlmdABssdAB2DABmEABjxdABovvIAB+BAB9uvIABg4vIAB/1xHABo8xHABz6xHABqGABWABqtyHAByEABnsyHABw0yHABxzyHAB+u5GAB143HAB6teABiFABxveABmzeABzoTABkvmIABcABliaABSAB354GABGAB05GABnzlBABsifABNABkBAB1+XAB8/XABEABUAByCABsl0HABvl0HABwDABsEAB0EAB1IAB0JAB0CABgHABpQABuHABEABgBAB0l0HABqTABtJAB16zIABs8fABEABmCABor3HABtm3HABw80HAB/80IABIABgl1IABiSABv21IABqugBABYABWABEABgEABjCABsIAB5CABuJABjFABmEAB2BAB/6gBAB0ghBABgCABxghBABumhBABGABog3HABh52HABOABzqhBABqshBAB/jqBABm/hJABwLABxq5IABSABy9hBAB6EAB6JAB2MABml4HAB7/3HABsBAB0FAB4FABw74HAB3y7BABzj9FABfABoDAB8u9FAB1g9FABoGAB0p7HAB2BABz16HAB6FABgCAB6h7HABnh7HAB6RAB+JABCAB5FAB6XAB4BABq+7HAB/m7HABt/lBABkimBABg87HABj5hJAB6tmBABjxcABi3cABki9HABqNAB56jJABQAB02mBAB0i+HABx1kJABo+kJAB3o+HABAAB8BAB64+HABpt+HAB/6mBABs/mBAB8HAB2BAB4DABhjnBABk2nJAB9hgIAB8SAB6LAB/ioBAB+BAB0noBABu2hIABt9pJAB6gqJAByQABmIABt9hIABr2oBABm6oBABKABOABUABOABqCABqsjIA")
+  %f1 = call un_separa<SEP, F>(%separan, nf, sf)
+  %w7 = region.escape(SEP -> world, %t7, %w6)
+  (%mayusculas, %t8) = region.bytes<MAY>("uUhCalDXBHhBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBDCBBBCBDCEBCBDDCBCBBBBBCBBCBBCBDBBBCDBHCBCBCBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBCCBBBDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBHCBCCBBEBBBBBBBBhJBBBDBIBGBBDBBBCBRBJjBBCDDBBBBBBBBBBBBBBBBBBBBBBBFBCBBCCzBwBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCmBp6CmBBBFByW2CzkCBGrBCDgKBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJIIGKIIIIGLBBBBBBBIIYIIIIIIFLFLEMFLFlIBEBDDCDCBDFGBBBBBBECEKCFB9BB8zCwBwBBBDCBBBBBBEBBCBIDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBIBBBEBtqeBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBTBBBBBBBBBBBBBBBBBBBBBBBBBBBnEBBBBBBBBBBBBBDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBKBBBBCBBBBBBBBEBBBCBBBDBBBBBBBBBBBBBBBBBBBBFBFBBBBBBBBBBBBBBBEBBBCDBFBBBBBBBYBr5ValmBoBoEkB8ELBPBHBCq3BzB9EW65CgBgsVgBgtZaaaaaaBBCCBCCCEBIaaaCBECIBHbCBEBFBBDHbaaaaaaaaaaaeZhBZhBZhBZhBZhBB1pEiB")
+  %b8 = call un_marca<MAY, B>(%mayusculas, 64:u64<wrap>, b, %b7)
+  %w8 = region.escape(MAY -> world, %t8, %w7)
+  (%minusculas, %t9) = region.bytes<MIN>("2UhDa6BBpBYBIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBDCBBBCBDCEBCBDDCBCBBBBBCBBCBBCBDBBBCCCDGBCBCBBBBBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBCCBBBDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBHCBCCBBEBBBBBBBBlCBbhGBBBDBDDSBbjBBCDDBBBBBBBBBBBBBBBBBBBBBBBFBBCBCCzBwBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCBBBBBBBBBBBBCBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBwBpBn6CrBCD4XGikCJBB1DsB/BNBiBmDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBJIGKIIIIGKIIIIOCIIIIIIFBCGBDDBCIECCIIKDBCyIBDCDBbBEBEBCCIEEB1BBr1CwBBBDCBBBBBBEBBCBGFBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBCHBBBEBMmBBBFBzoeBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBTBBBBBBBBBBBBBBBBBBBBBBBBBBBnEBBBBBBBBBBBBDBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBIBBBBCBBBBBBBBBEBBBCBBDBBBBBBBBBBBBBBBBBBBBFBFBBBBBBBBBBBBBBBEBBBCBDBBBBBBBBBBBaBDB1ZrBFJHwCg6THMFphBatmBoBoEkB7ELBPBHBCj4BzB9DW65CgBgsVgB6sZaaHBSaaaEBBBHBLaaaaaaaaaaaaaaaaaccZBGaZBGaZBGaZBGaZBGBB05BKBUGG3vCiB")
+  %b9 = call un_marca<MIN, B>(%minusculas, 128:u64<wrap>, b, %b8)
+  %w9 = region.escape(MIN -> world, %t9, %w8)
+  return (%b9, %f1, %w9)
+}
+
+; En qué se separa el carácter c: a y b, o a 0 si no se separa.
+fn un_partes<F>(nf: slice<F, shr, u64<wrap>>, c: u64<wrap>) -> (a: u64<wrap>, b: u64<wrap>)
+{
+  %h = call un_hash(c)
+  (%j9, %e9) = theta_while(max = 8192:u64<wrap>, init = (%h, 0:u64<wrap>)) |%i, (%j, %x)| {
+    %e = cast<u64<wrap>>(nf[%j])
+    %otro_1 = u64.ne(%e, 0:u64<wrap>)
+    %otro_2 = u64.shr<wrap>(%e, 42:u64<wrap>)
+    %otro_3 = u64.ne(%otro_2, c)
+    %otro = bool.and(%otro_1, %otro_3)
+    %v_1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %v_2 = u64.and(%v_1, 8191:u64<wrap>)
+    yield (continue = %otro, next_j = %v_2, next_x = %e)
+  }
+  %a_1 = u64.shr<wrap>(%e9, 21:u64<wrap>)
+  %a = u64.and(%a_1, 2097151:u64<wrap>)
+  %b = u64.and(%e9, 2097151:u64<wrap>)
+  return (%a, %b)
+}
+
+; El carácter que juntan a y b, o 0.
+fn un_junta<F>(nf: slice<F, shr, u64<wrap>>, a: u64<wrap>, b: u64<wrap>) -> (c: u64<wrap>)
+{
+  ; Las sílabas coreanas se juntan con una cuenta.
+  %l = u64.sub<wrap>(a, 4352:u64<wrap>)
+  %v = u64.sub<wrap>(b, 4449:u64<wrap>)
+  %s = u64.sub<wrap>(a, 44032:u64<wrap>)
+  %t = u64.sub<wrap>(b, 4519:u64<wrap>)
+  %lv_1 = u64.lt(%l, 19:u64<wrap>)
+  %lv_2 = u64.lt(%v, 21:u64<wrap>)
+  %lv = bool.and(%lv_1, %lv_2)
+  %lvt_1 = u64.lt(%s, 11172:u64<wrap>)
+  %lvt_2 = u64.rem<wrap>(%s, 28:u64<wrap>)
+  %lvt_3 = u64.eq(%lvt_2, 0:u64<wrap>)
+  %lvt_4 = bool.and(%lvt_1, %lvt_3)
+  %lvt_5 = u64.sub<wrap>(%t, 1:u64<wrap>)
+  %lvt_6 = u64.lt(%lvt_5, 27:u64<wrap>)
+  %lvt = bool.and(%lvt_4, %lvt_6)
+  %coreano = bool.or(%lv, %lvt)
+  %c = gamma(%coreano, then = {
+    %v_1 = u64.mul<wrap>(%l, 21:u64<wrap>)
+    %v_2 = u64.add<wrap>(%v_1, %v)
+    %v_3 = u64.mul<wrap>(%v_2, 28:u64<wrap>)
+    %v_4 = u64.add<wrap>(44032:u64<wrap>, %v_3)
+    %v_5 = u64.add<wrap>(a, %t)
+    %v_6 = select(%lv, %v_4, %v_5)
+    yield %v_6
+  }, else = {
+    %k_1 = u64.shl<wrap>(a, 21:u64<wrap>)
+    %k = u64.or(%k_1, b)
+    %h = call un_hash(%k)
+    (%j9, %e9) = theta_while(max = 8192:u64<wrap>, init = (%h, 0:u64<wrap>)) |%i, (%j, %x)| {
+      %e_1 = u64.add<wrap>(8192:u64<wrap>, %j)
+      %e = cast<u64<wrap>>(nf[%e_1])
+      %otro_1 = u64.ne(%e, 0:u64<wrap>)
+      %otro_2 = u64.shr<wrap>(%e, 21:u64<wrap>)
+      %otro_3 = u64.ne(%otro_2, %k)
+      %otro = bool.and(%otro_1, %otro_3)
+      %v_7 = u64.add<wrap>(%j, 1:u64<wrap>)
+      %v_8 = u64.and(%v_7, 8191:u64<wrap>)
+      yield (continue = %otro, next_j = %v_8, next_x = %e)
+    }
+    %v_9 = u64.and(%e9, 2097151:u64<wrap>)
+    yield %v_9
+  })
+  return (%c)
+}
+
+; El carácter que empieza en x[p], de un texto UTF-8 válido, y cuántos bytes ocupa. Necesita x[p..p + 4).
+fn uni_letra<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (c: u64<wrap>, k: u64<wrap>)
+{
+  %o = slice.sub(x, p, 4:u64<wrap>)
+  %d3 = cast<u64<wrap>>(%o[3:u64<wrap>])
+  %d0 = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %d1_1 = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %d1 = u64.and(%d1_1, 63:u64<wrap>)
+  %d2_1 = cast<u64<wrap>>(%o[2:u64<wrap>])
+  %d2 = u64.and(%d2_1, 63:u64<wrap>)
+  %c2_1 = u64.and(%d0, 31:u64<wrap>)
+  %c2_2 = u64.shl<wrap>(%c2_1, 6:u64<wrap>)
+  %c2 = u64.or(%c2_2, %d1)
+  %c3_1 = u64.and(%d0, 15:u64<wrap>)
+  %c3_2 = u64.shl<wrap>(%c3_1, 12:u64<wrap>)
+  %c3_3 = u64.shl<wrap>(%d1, 6:u64<wrap>)
+  %c3_4 = u64.or(%c3_2, %c3_3)
+  %c3 = u64.or(%c3_4, %d2)
+  %c4_1 = u64.and(%d0, 7:u64<wrap>)
+  %c4_2 = u64.shl<wrap>(%c4_1, 18:u64<wrap>)
+  %c4_3 = u64.shl<wrap>(%d1, 12:u64<wrap>)
+  %c4_4 = u64.or(%c4_2, %c4_3)
+  %c4_5 = u64.shl<wrap>(%d2, 6:u64<wrap>)
+  %c4_6 = u64.or(%c4_4, %c4_5)
+  %c4_7 = u64.and(%d3, 63:u64<wrap>)
+  %c4 = u64.or(%c4_6, %c4_7)
+  %c_1 = u64.lt(%d0, 128:u64<wrap>)
+  %c_2 = u64.lt(%d0, 224:u64<wrap>)
+  %c_3 = u64.lt(%d0, 240:u64<wrap>)
+  %c_4 = select(%c_3, %c3, %c4)
+  %c_5 = select(%c_2, %c2, %c_4)
+  %c = select(%c_1, %d0, %c_5)
+  %k_1 = u64.lt(%d0, 128:u64<wrap>)
+  %k_2 = u64.lt(%d0, 224:u64<wrap>)
+  %k_3 = u64.lt(%d0, 240:u64<wrap>)
+  %k_4 = select(%k_3, 3:u64<wrap>, 4:u64<wrap>)
+  %k_5 = select(%k_2, 2:u64<wrap>, %k_4)
+  %k = select(%k_1, 1:u64<wrap>, %k_5)
+  return (%c, %k)
+}
+
+; Escribe el carácter c en UTF-8 desde out[p]. Necesita out[p..p + 4).
+fn uni_pon<O>(out: slice<O, mut, u8<wrap>>, p: u64<wrap>, c: u64<wrap>, so: st<O>) -> (q: u64<wrap>, so': st<O>)
+{
+  %k_1 = u64.lt(c, 128:u64<wrap>)
+  %k_2 = u64.lt(c, 2048:u64<wrap>)
+  %k_3 = u64.lt(c, 65536:u64<wrap>)
+  %k_4 = select(%k_3, 3:u64<wrap>, 4:u64<wrap>)
+  %k_5 = select(%k_2, 2:u64<wrap>, %k_4)
+  %k = select(%k_1, 1:u64<wrap>, %k_5)
+  %u_1 = u64.and(c, 63:u64<wrap>)
+  %u = u64.or(128:u64<wrap>, %u_1)
+  %v_1 = u64.shr<wrap>(c, 6:u64<wrap>)
+  %v_2 = u64.and(%v_1, 63:u64<wrap>)
+  %v = u64.or(128:u64<wrap>, %v_2)
+  %z_1 = u64.shr<wrap>(c, 12:u64<wrap>)
+  %z_2 = u64.and(%z_1, 63:u64<wrap>)
+  %z = u64.or(128:u64<wrap>, %z_2)
+  %y0_1 = u64.eq(%k, 1:u64<wrap>)
+  %y0_2 = u64.eq(%k, 2:u64<wrap>)
+  %y0_3 = u64.shr<wrap>(c, 6:u64<wrap>)
+  %y0_4 = u64.or(192:u64<wrap>, %y0_3)
+  %y0_5 = u64.eq(%k, 3:u64<wrap>)
+  %y0_6 = u64.shr<wrap>(c, 12:u64<wrap>)
+  %y0_7 = u64.or(224:u64<wrap>, %y0_6)
+  %y0_8 = u64.shr<wrap>(c, 18:u64<wrap>)
+  %y0_9 = u64.or(240:u64<wrap>, %y0_8)
+  %y0_10 = select(%y0_5, %y0_7, %y0_9)
+  %y0_11 = select(%y0_2, %y0_4, %y0_10)
+  %y0 = select(%y0_1, c, %y0_11)
+  %y1_1 = u64.eq(%k, 2:u64<wrap>)
+  %y1_2 = u64.eq(%k, 3:u64<wrap>)
+  %y1_3 = select(%y1_2, %v, %z)
+  %y1 = select(%y1_1, %u, %y1_3)
+  %y2_1 = u64.eq(%k, 3:u64<wrap>)
+  %y2 = select(%y2_1, %u, %v)
+  %b0 = cast<u8<wrap>>(%y0)
+  %b1 = cast<u8<wrap>>(%y1)
+  %b2 = cast<u8<wrap>>(%y2)
+  %b3 = cast<u8<wrap>>(%u)
+  %s0 = store<O>(out, p, %b0, so)
+  %s1_1 = u64.add<wrap>(p, 1:u64<wrap>)
+  %s1 = store<O>(out, %s1_1, %b1, %s0)
+  %s2_1 = u64.add<wrap>(p, 2:u64<wrap>)
+  %s2 = store<O>(out, %s2_1, %b2, %s1)
+  %s3_1 = u64.add<wrap>(p, 3:u64<wrap>)
+  %s3 = store<O>(out, %s3_1, %b3, %s2)
+  %q = u64.add<wrap>(p, %k)
+  return (%q, %s3)
+}
+
+; Si x[p..n) ya está en NFC seguro: nada que pueda cambiar y las marcas en su orden. x tiene 8 bytes de margen detrás de n.
+fn uni_limpio<X, B>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>, b: slice<B, shr, u8<wrap>>) -> (si: bool)
+{
+  (%q9, %u9, %si) = theta_while(max = n, init = (p, 0:u64<wrap>, true)) |%i, (%q, %ult, %bien)| {
+    %dentro = u64.lt(%q, n)
+    (%sigue, %q1, %u1, %b1) = gamma(%dentro, then = {
+      %w = call js_u64<X>(x, %q)
+      %altos = u64.and(%w, 9259542123273814144:u64<wrap>)
+      %ascii = u64.eq(%altos, 0:u64<wrap>)
+      (%q2, %u2, %b2) = gamma(%ascii, then = {
+        %v_1 = u64.add<wrap>(%q, 8:u64<wrap>)
+        yield (%v_1, 0:u64<wrap>, true)
+      }, else = {
+        %z_1 = u64.ctz(%altos)
+        %z_2 = u64.shr<wrap>(%z_1, 3:u64<wrap>)
+        %z = u64.add<wrap>(%q, %z_2)
+        %fuera = u64.ge(%z, n)
+        (%q3, %u3, %b3) = gamma(%fuera, then = {
+          yield (%z, 0:u64<wrap>, true)
+        }, else = {
+          (%c, %k) = call uni_letra<X>(x, %z)
+          %f = cast<u64<wrap>>(b[%c])
+          %comb_1 = u64.and(%f, 32:u64<wrap>)
+          %comb = u64.ne(%comb_1, 0:u64<wrap>)
+          %cc = gamma(%comb, then = {
+            %v_2 = u64.add<wrap>(%c, 1114112:u64<wrap>)
+            %v_3 = cast<u64<wrap>>(b[%v_2])
+            yield %v_3
+          }, else = {
+            yield 0:u64<wrap>
+          })
+          ; Una marca detrás de algo que no lo es siempre está en orden.
+          %antes_1 = u64.eq(%z, %q)
+          %antes = select(%antes_1, %ult, 0:u64<wrap>)
+          %mal_1 = u64.and(%f, 16:u64<wrap>)
+          %mal_2 = u64.ne(%mal_1, 0:u64<wrap>)
+          %mal_3 = u64.ne(%cc, 0:u64<wrap>)
+          %mal_4 = u64.gt(%antes, %cc)
+          %mal_5 = bool.and(%mal_3, %mal_4)
+          %mal = bool.or(%mal_2, %mal_5)
+          %v_4 = u64.add<wrap>(%z, %k)
+          %v_5 = bool.not(%mal)
+          yield (%v_4, %cc, %v_5)
+        })
+        yield (%q3, %u3, %b3)
+      })
+      yield (%b2, %q2, %u2, %b2)
+    }, else = {
+      yield (false, %q, %ult, %bien)
+    })
+    yield (continue = %sigue, next_q = %q1, next_ult = %u1, next_bien = %b1)
+  }
+  return (%si)
+}
+
+; Añade a z el carácter c, con su clase de combinación en los bits altos, y lo sube hasta su sitio entre las marcas que lleva delante.
+fn un_mete<Z, B>(z: slice<Z, mut, u32<wrap>>, m: u64<wrap>, c: u64<wrap>, b: slice<B, shr, u8<wrap>>, sz: st<Z>) -> (sz': st<Z>)
+where disjoint(Z, B)
+{
+  %cc_1 = u64.add<wrap>(c, 1114112:u64<wrap>)
+  %cc = cast<u64<wrap>>(b[%cc_1])
+  %v_1 = u64.add<wrap>(m, 1:u64<wrap>)
+  (%j9, %z9) = theta_while(max = %v_1, init = (m, sz)) |%i, (%j, %s)| {
+    %puede_1 = u64.gt(%j, 0:u64<wrap>)
+    %puede_2 = u64.gt(%cc, 0:u64<wrap>)
+    %puede = bool.and(%puede_1, %puede_2)
+    (%sube, %s1) = gamma(%puede, then = {
+      %v_2 = u64.sub<wrap>(%j, 1:u64<wrap>)
+      (%a, %sa) = load<Z>(z, %v_2, %s)
+      %a64 = cast<u64<wrap>>(%a)
+      %mayor_1 = u64.shr<wrap>(%a64, 21:u64<wrap>)
+      %mayor = u64.gt(%mayor_1, %cc)
+      %sb = gamma(%mayor, then = {
+        %sc = store<Z>(z, %j, %a, %sa)
+        yield %sc
+      }, else = {
+        yield %sa
+      })
+      yield (%mayor, %sb)
+    }, else = {
+      yield (false, %s)
+    })
+    %v_3 = select(%sube, 1:u64<wrap>, 0:u64<wrap>)
+    %v_4 = u64.sub<wrap>(%j, %v_3)
+    yield (continue = %sube, next_j = %v_4, next_s = %s1)
+  }
+  %v_5 = u64.shl<wrap>(%cc, 21:u64<wrap>)
+  %v_6 = u64.or(%v_5, c)
+  %v = cast<u32<wrap>>(%v_6)
+  %z1 = store<Z>(z, %j9, %v, %z9)
+  return (%z1)
+}
+
+; Añade a z el carácter c separado del todo. `m1` es cuántos hay después.
+fn un_abre<Z, B, F>(z: slice<Z, mut, u32<wrap>>, m: u64<wrap>, c: u64<wrap>, b: slice<B, shr, u8<wrap>>, nf: slice<F, shr, u64<wrap>>, sz: st<Z>) -> (m1: u64<wrap>, sz': st<Z>)
+where disjoint(Z, B, F)
+{
+  %s = u64.sub<wrap>(c, 44032:u64<wrap>)
+  %coreano = u64.lt(%s, 11172:u64<wrap>)
+  (%m9, %z9) = gamma(%coreano, then = {
+    %t = u64.rem<wrap>(%s, 28:u64<wrap>)
+    %s1_1 = u64.div<wrap>(%s, 588:u64<wrap>)
+    %s1_2 = u64.add<wrap>(4352:u64<wrap>, %s1_1)
+    %s1 = call un_mete<Z, B>(z, m, %s1_2, b, sz)
+    %s2_1 = u64.add<wrap>(m, 1:u64<wrap>)
+    %s2_2 = u64.rem<wrap>(%s, 588:u64<wrap>)
+    %s2_3 = u64.div<wrap>(%s2_2, 28:u64<wrap>)
+    %s2_4 = u64.add<wrap>(4449:u64<wrap>, %s2_3)
+    %s2 = call un_mete<Z, B>(z, %s2_1, %s2_4, b, %s1)
+    %lleva = u64.gt(%t, 0:u64<wrap>)
+    %s3 = gamma(%lleva, then = {
+      %s4_1 = u64.add<wrap>(m, 2:u64<wrap>)
+      %s4_2 = u64.add<wrap>(4519:u64<wrap>, %t)
+      %s4 = call un_mete<Z, B>(z, %s4_1, %s4_2, b, %s2)
+      yield %s4
+    }, else = {
+      yield %s2
+    })
+    %v_1 = u64.add<wrap>(m, 2:u64<wrap>)
+    %v_2 = select(%lleva, 1:u64<wrap>, 0:u64<wrap>)
+    %v_3 = u64.add<wrap>(%v_1, %v_2)
+    yield (%v_3, %s3)
+  }, else = {
+    ; Como mucho cuatro partes: la primera se sigue abriendo y las demás esperan en `cola`, 21 bits cada una, la última que entró abajo.
+    (%x8, %c8, %n8) = theta_while(max = 4:u64<wrap>, init = (c, 0:u64<wrap>, 0:u64<wrap>)) |%i, (%x, %cola, %nc)| {
+      (%a, %d) = call un_partes<F>(nf, %x)
+      %hay = u64.gt(%a, 0:u64<wrap>)
+      %dos_1 = u64.gt(%d, 0:u64<wrap>)
+      %dos = bool.and(%hay, %dos_1)
+      %v_4 = select(%hay, %a, %x)
+      %v_5 = u64.shl<wrap>(%cola, 21:u64<wrap>)
+      %v_6 = u64.or(%v_5, %d)
+      %v_7 = select(%dos, %v_6, %cola)
+      %v_8 = select(%dos, 1:u64<wrap>, 0:u64<wrap>)
+      %v_9 = u64.add<wrap>(%nc, %v_8)
+      yield (continue = %hay, next_x = %v_4, next_cola = %v_7, next_nc = %v_9)
+    }
+    %s0 = call un_mete<Z, B>(z, m, %x8, b, sz)
+    %v_10 = u64.add<wrap>(m, 1:u64<wrap>)
+    (%m8, %s8, %c7) = theta_while(max = %n8, init = (%v_10, %s0, %c8)) |%i, (%mm, %s, %cola)| {
+      %s1_3 = u64.and(%cola, 2097151:u64<wrap>)
+      %s1 = call un_mete<Z, B>(z, %mm, %s1_3, b, %s)
+      %v_11 = u64.add<wrap>(%mm, 1:u64<wrap>)
+      %v_12 = u64.shr<wrap>(%cola, 21:u64<wrap>)
+      yield (continue = true, next_mm = %v_11, next_s = %s1, next_cola = %v_12)
+    }
+    yield (%m8, %s8)
+  })
+  return (%m9, %z9)
+}
+
+; La forma NFC de x[p..n) en `out`, que tiene sitio para 3 (n - p) + 8 bytes. Devuelve cuántos ha escrito.
+fn uni_nfc<X, B, F, O>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>, b: slice<B, shr, u8<wrap>>, nf: slice<F, shr, u64<wrap>>, out: slice<O, mut, u8<wrap>>, so: st<O>, w: st<world>) -> (m: u64<wrap>, so': st<O>, w': st<world>)
+where disjoint(X, B, F, O)
+{
+  %largo = u64.sub<wrap>(n, p)
+  %v_1 = u64.mul<wrap>(2:u64<wrap>, %largo)
+  %v_2 = u64.add<wrap>(%v_1, 8:u64<wrap>)
+  (%z, %z0) = region.alloc<Z>(%v_2, u32<wrap>)
+  ; Todo separado y en orden.
+  (%q9, %m9, %z9) = theta_while(max = %largo, init = (p, 0:u64<wrap>, %z0)) |%i, (%q, %m, %s)| {
+    %dentro = u64.lt(%q, n)
+    (%q1, %m1, %s1) = gamma(%dentro, then = {
+      (%c, %k) = call uni_letra<X>(x, %q)
+      (%m2, %s2) = call un_abre<Z, B, F>(%z, %m, %c, b, nf, %s)
+      %v_3 = u64.add<wrap>(%q, %k)
+      yield (%v_3, %m2, %s2)
+    }, else = {
+      yield (%q, %m, %s)
+    })
+    %v_4 = u64.lt(%q1, n)
+    yield (continue = %v_4, next_q = %q1, next_m = %m1, next_s = %s1)
+  }
+  ; Junta cada marca con la última letra base, si nada se lo impide: `ult` es la clase de lo que quedó entre las dos, 256 si es otra base.
+  (%k9, %base9, %u9, %zz) = theta_while(max = %m9, init = (0:u64<wrap>, 0:u64<wrap>, 256:u64<wrap>, %z9)) |%i, (%k, %base, %ult, %s)| {
+    (%e, %s1) = load<Z>(%z, %i, %s)
+    %e64 = cast<u64<wrap>>(%e)
+    %c = u64.and(%e64, 2097151:u64<wrap>)
+    %cc = u64.shr<wrap>(%e64, 21:u64<wrap>)
+    %libre_1 = u64.eq(%ult, 0:u64<wrap>)
+    %libre_2 = u64.lt(%ult, %cc)
+    %libre = bool.or(%libre_1, %libre_2)
+    %prueba_1 = u64.gt(%i, 0:u64<wrap>)
+    %prueba_2 = u64.lt(%ult, 256:u64<wrap>)
+    %prueba_3 = bool.and(%prueba_1, %prueba_2)
+    %prueba = bool.and(%prueba_3, %libre)
+    (%j, %s2) = gamma(%prueba, then = {
+      (%a, %sa) = load<Z>(%z, %base, %s1)
+      %a64 = cast<u64<wrap>>(%a)
+      %v_5 = u64.and(%a64, 2097151:u64<wrap>)
+      %v_6 = call un_junta<F>(nf, %v_5, %c)
+      yield (%v_6, %sa)
+    }, else = {
+      yield (0:u64<wrap>, %s1)
+    })
+    %junto = u64.gt(%j, 0:u64<wrap>)
+    %donde = select(%junto, %base, %k)
+    %v = select(%junto, %j, %e64)
+    %v32 = cast<u32<wrap>>(%v)
+    %s3 = store<Z>(%z, %donde, %v32, %s2)
+    %es_base = u64.eq(%cc, 0:u64<wrap>)
+    %ult1_1 = u64.lt(%ult, 256:u64<wrap>)
+    %ult1_2 = select(%ult1_1, %cc, 256:u64<wrap>)
+    %ult1_3 = select(%es_base, 0:u64<wrap>, %ult1_2)
+    %ult1 = select(%junto, %ult, %ult1_3)
+    %base1_1 = bool.not(%junto)
+    %base1_2 = bool.and(%es_base, %base1_1)
+    %base1 = select(%base1_2, %k, %base)
+    %v_7 = bool.not(%junto)
+    %v_8 = select(%v_7, 1:u64<wrap>, 0:u64<wrap>)
+    %v_9 = u64.add<wrap>(%k, %v_8)
+    yield (continue = true, next_k = %v_9, next_base = %base1, next_ult = %ult1, next_s = %s3)
+  }
+  (%o9, %so9, %z8) = theta_while(max = %k9, init = (0:u64<wrap>, so, %zz)) |%i, (%o, %s, %sz)| {
+    (%e, %sz1) = load<Z>(%z, %i, %sz)
+    %e64 = cast<u64<wrap>>(%e)
+    %v_10 = u64.and(%e64, 2097151:u64<wrap>)
+    (%o1, %s1) = call uni_pon<O>(out, %o, %v_10, %s)
+    yield (continue = true, next_o = %o1, next_s = %s1, next_sz = %sz1)
+  }
+  %w1 = region.escape(Z -> world, %z8, w)
+  return (%o9, %so9, %w1)
+}
+
+; Para llamarla desde fuera: las tablas ya desplegadas.
+fn uni_forma<X, B, F, O>(x: slice<X, shr, u8<wrap>>, n: u64<wrap>, b: slice<B, shr, u8<wrap>>, nf: slice<F, shr, u64<wrap>>, out: slice<O, mut, u8<wrap>>, so: st<O>, w: st<world>) -> (m: u64<wrap>, so': st<O>, w': st<world>)
+where disjoint(X, B, F, O)
+{
+  %si = call uni_limpio<X, B>(x, 0:u64<wrap>, n, b)
+  (%m, %so1, %w1) = gamma(%si, then = {
+    ; Nada que hacer: quien llama se queda con lo que tenía.
+    yield (18446744073709551615:u64<wrap>, so, w)
+  }, else = {
+    (%m1, %so2, %w2) = call uni_nfc<X, B, F, O>(x, 0:u64<wrap>, n, b, nf, out, so, w)
+    yield (%m1, %so2, %w2)
+  })
+  return (%m, %so1, %w1)
+}

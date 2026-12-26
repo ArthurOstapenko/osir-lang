@@ -1,0 +1,66 @@
+module texto_calibra v1
+
+; Banco para elegir las constantes autotune(...) de texto.osir en esta CPU:
+;   { cat calibra.osir; tail -n +2 texto.osir; } > t.osir
+;   osirc tune-cpu --constants --function=texto_banco t.osir -o texto.profile
+; y después osirc build-lib --cpu-profile=texto.profile. Vale para cualquier programa con esa biblioteca.
+; Busca en 256 KiB con coincidencias cada 6 a 1020 bytes de media, y con zonas densas y vacías a turnos.
+; Devuelve una suma de lo encontrado: un valor que cambie el resultado se descarta.
+fn texto_banco<>(w: st<world>) -> (suma: u64<wrap>, w': st<world>)
+{
+  (%x, %sx0) = region.alloc<X>(262144:u64<wrap>, u8<wrap>)
+  (%o, %so0) = region.alloc<O>(65536:u64<wrap>, u64<wrap>)
+  ; Media de los huecos entre cuatro en las zonas pares y en las impares, y pasadas.
+  (%huecos, %th) = region.bytes<H>("\x02\x02\x01\x03\x03\x02\x05\x05\x03\x0a\x0a\x03\x0f\x0f\x04\x19\x19\x04\x28\x28\x04\x3c\x3c\x04\x64\x64\x04\xff\xff\x04\x05\x64\x04\x0a\x28\x04")
+  (%suma, %azar, %sx1, %so1) = theta_while(max = 12:u64<wrap>, init = (0:u64<wrap>, 88172645463325252:u64<wrap>, %sx0, %so0)) |%c, (%s, %z, %sx, %so)| {
+    %c3 = u64.mul<wrap>(%c, 3:u64<wrap>)
+    %c4 = u64.add<wrap>(%c3, 1:u64<wrap>)
+    %c5 = u64.add<wrap>(%c3, 2:u64<wrap>)
+    %pares = cast<u64<wrap>>(%huecos[%c3])
+    %impares = cast<u64<wrap>>(%huecos[%c4])
+    %pasadas = cast<u64<wrap>>(%huecos[%c5])
+    (%p9, %z9, %sx2) = theta_while(max = 262144:u64<wrap>, init = (0:u64<wrap>, %z, %sx)) |%i, (%p, %a, %t)| {
+      %a1 = u64.shl<wrap>(%a, 13:u64<wrap>)
+      %a2 = u64.xor(%a, %a1)
+      %a3 = u64.shr<wrap>(%a2, 7:u64<wrap>)
+      %a4 = u64.xor(%a2, %a3)
+      %a5 = u64.shl<wrap>(%a4, 17:u64<wrap>)
+      %a6 = u64.xor(%a4, %a5)
+      %zona = u64.shr<wrap>(%p, 11:u64<wrap>)
+      %bit = u64.and(%zona, 1:u64<wrap>)
+      %par = u64.eq(%bit, 0:u64<wrap>)
+      %cuarto = select(%par, %pares, %impares)
+      ; Uniforme entre 1 y dos veces la media.
+      %tope = u64.shl<wrap>(%cuarto, 3:u64<wrap>)
+      %alto = u64.shr<wrap>(%a6, 40:u64<wrap>)
+      %escala = u64.mul<wrap>(%alto, %tope)
+      %hueco = u64.shr<wrap>(%escala, 24:u64<wrap>)
+      %p1 = u64.add<wrap>(%p, %hueco)
+      %dentro = u64.lt(%p1, 262144:u64<wrap>)
+      %t1 = gamma(%dentro, then = {
+        %u = store<X>(%x, %p1, 10:u8<wrap>, %t)
+        yield %u
+      }, else = {
+        yield %t
+      })
+      %p2 = u64.add<wrap>(%p1, 1:u64<wrap>)
+      yield (continue = %dentro, next_p = %p2, next_a = %a6, next_t = %t1)
+    }
+    (%n9, %sx3, %so2) = theta_while(max = %pasadas, init = (0:u64<wrap>, %sx2, %so)) |%i, (%n, %t, %v)| {
+      (%n1, %t1, %v1) = call texto_posiciones<X, O>(%x, 10:u8<wrap>, %o, %t, %v)
+      yield (continue = true, next_n = %n1, next_t = %t1, next_v = %v1)
+    }
+    ; Suma lo encontrado y lo borra para la siguiente.
+    (%s9, %sx4, %so3) = theta_while(max = %n9, init = (%s, %sx3, %so2)) |%i, (%s, %t, %v)| {
+      (%p, %v1) = load<O>(%o, %i, %v)
+      %t1 = store<X>(%x, %p, 0:u8<wrap>, %t)
+      %s1 = u64.add<wrap>(%s, %p)
+      yield (continue = true, next_s = %s1, next_t = %t1, next_v = %v1)
+    }
+    yield (continue = true, next_s = %s9, next_z = %z9, next_sx = %sx4, next_so = %so3)
+  }
+  %w1 = region.escape(H -> world, %th, w)
+  %w2 = region.escape(X -> world, %sx1, %w1)
+  %w3 = region.escape(O -> world, %so1, %w2)
+  return (%suma, %w3)
+}

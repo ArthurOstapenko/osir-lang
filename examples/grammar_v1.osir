@@ -1,0 +1,45 @@
+module example.grammar v1
+
+type Point = record<repr_c> { x: f32<ieee754>, y: f32<ieee754> }
+type Pair = record<repr_c> { first: Point, second: Point }
+
+fn first_x<R>(points: slice<R, shr, Pair>) -> (x: f32<ieee754>)
+where len(points) > 0
+{
+  %x = points[0:u64<wrap>].first.x
+  %result = contract<guarded>(
+    pred = f32.is_finite<ieee754>(%x),
+    fast = { yield %x },
+    fallback = { yield 0.0:f32<ieee754> }
+  )
+  return (%result)
+}
+
+fn sample<A>(data: slice<A, shr, Pair>) -> (x: f32<ieee754>)
+where len(data) >= 1
+{
+  %x = call first_x<A>(data)
+  return (%x)
+}
+
+schedule buffered {
+  pipeline(read, compute, write)
+  double_buffer(output)
+  stream(input, 4096)
+  double_buffer(input)
+}
+
+; The scalar ABI order is first.x, first.y, second.x, second.y.
+fn span_y(pair: Pair) -> (f32<ieee754>) {
+  %a = pair.first.y
+  %b = pair.second.y
+  %d = f32.sub<ieee754>(%b, %a)
+  return (%d)
+}
+
+fn first_span_y<R>(points: slice<R, shr, Pair>) -> (f32<ieee754>)
+where len(points) > 0
+{
+  %d = call span_y(points[0:u64<wrap>])
+  return (%d)
+}

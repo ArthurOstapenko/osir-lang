@@ -1,0 +1,20 @@
+module example.gpu_variant v1
+
+; Etiqueta cada fila con la política disponible. El host elige en cada llamada.
+fn gpu_policy<R, Q>(x: slice<R, shr, u32<wrap>>, y: slice<Q, mut, u32<wrap>>, s: st<R>, t: st<Q>) -> (s': st<R>, t': st<Q>)
+where disjoint(R, Q), len(x) == len(y)
+{
+  (%a, %b) = variant(when ((env.gpu > 0:u64<wrap> & env.gpu_unified == 1:u64<wrap>) & (env.gpu_memory_bytes >= 4096:u64<wrap> & env.gpu_free_bytes >= 4096:u64<wrap>)) => {
+    (%c, %d) = par_map<R, Q>(in = (x, s), out = (y, t)) |%i, %v| {
+      %tag = u32.or(%v, 2147483648:u32<wrap>)
+      yield %tag
+    }
+    yield (%c, %d)
+  }, else => {
+    (%e, %f) = par_map<R, Q>(in = (x, s), out = (y, t)) |%i, %v| {
+      yield %v
+    }
+    yield (%e, %f)
+  } | select = per_call)
+  return (%a, %b)
+}

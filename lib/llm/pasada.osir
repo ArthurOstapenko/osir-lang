@@ -1,0 +1,468 @@
+module osir.llm.pasada v1
+
+; La atención de una pasada: cada lote de 16 consultas que ven las mismas claves hace las puntuaciones, el exponencial y la suma de los
+; valores de un trozo de `c` posiciones leyendo las claves y los valores una vez. Lleva el máximo de lo visto, y cuando sube, encoge lo
+; sumado. Con `mma(auto)`, en una GPU de NVIDIA cada lote es de un warp y los dos productos son de sus núcleos tensor (docs/44).
+;
+; Lo que deja cada trozo es una fila de 132 números: los 128 de la suma, sin dividir, el máximo de las puntuaciones, la suma de los
+; exponenciales y dos de relleno. Las filas van por trozo, cabeza de claves y lote: T = ((ci·nkv + kv)·lotes + lote)·16 + τ. Los lotes
+; que leen lo mismo van seguidos. Un trozo que una fila no tiene deja el máximo en −1e38 y las sumas a cero, y al juntarlos no cuenta.
+;
+; La consulta y las probabilidades van en f16: es un redondeo que decide quien llama a estas funciones, no el compilador. Los productos
+; son de f16 por f16, exactos en f32, y su suma se puede reordenar.
+
+; El exponencial, con la instrucción que tenga la máquina.
+fn pasada_exp(x: f32<ieee754>) -> (y: f32<ieee754>) {
+  %a = cast<f32<approx(eps=0.00001)>>(x)
+  %b = f32.exp<approx(eps=0.00001)>(%a)
+  %y = cast<f32<ieee754>>(%b)
+  return (%y)
+}
+
+; `filas` posiciones seguidas de una conversación, y 16 cabezas por cada una de claves: el lote es una fila. La primera ve `l` posiciones
+; desde el principio de `k` y `v`, y cada una de las siguientes una más, hasta `ventana`. Sus trozos empiezan donde empieza lo que ve: da lo
+; mismo sola que acompañada. La consulta es q[cabeza, fila, 128], con `paso` filas en cada cabeza.
+fn llm_pasada_filas<RK, RV, RQ, RT>(
+  k: slice<RK, shr, f16<ieee754>>,
+  v: slice<RV, shr, f16<ieee754>>,
+  q: slice<RQ, shr, f32<ieee754>>,
+  t: slice<RT, mut, f32<ieee754>>,
+  escala: f32<ieee754>,
+  l: u64<wrap>,
+  ventana: u64<wrap>,
+  filas: u64<wrap>,
+  paso: u64<wrap>,
+  nkv: u64<wrap>,
+  c: u64<wrap>,
+  st0: st<RT>
+) -> (st1: st<RT>)
+where disjoint(RK, RT), disjoint(RV, RT), disjoint(RQ, RT)
+{
+  %s1 = par_for<RT>(out = (t, st0)) |%e| {
+    %fila = u64.div<wrap>(%e, 132:u64<wrap>)
+    %i = u64.rem<wrap>(%e, 132:u64<wrap>)
+    %lote = u64.div<wrap>(%fila, 16:u64<wrap>)
+    %tau = u64.rem<wrap>(%fila, 16:u64<wrap>)
+    %fi = u64.rem<wrap>(%lote, filas)
+    %r1 = u64.div<wrap>(%lote, filas)
+    %kv = u64.rem<wrap>(%r1, nkv)
+    %ci = u64.div<wrap>(%r1, nkv)
+    %cb = u64.shl<wrap>(%kv, 4:u64<wrap>)
+    %cab = u64.add<wrap>(%cb, %tau)
+    %qc = u64.mul<wrap>(%cab, paso)
+    %qf = u64.add<wrap>(%qc, %fi)
+    %qb = u64.shl<wrap>(%qf, 7:u64<wrap>)
+    %vi = u64.min(%i, 127:u64<wrap>)
+    %lf = u64.add<wrap>(l, %fi)
+    %ve = u64.min(%lf, ventana)
+    %de = u64.sub<sat>(%lf, ventana)
+    %j0 = u64.mul<wrap>(%ci, c)
+    %jc = u64.add<wrap>(%de, %j0)
+    %quedan = u64.sub<sat>(%ve, %j0)
+    %vis = u64.min(%quedan, c)
+    %v15 = u64.add<wrap>(%vis, 15:u64<wrap>)
+    %nb = u64.shr<wrap>(%v15, 4:u64<wrap>)
+    (%mx, %den, %acc) = theta_while(max = %nb, init = (-100000000000000000000000000000000000000.0:f32<ieee754>, 0.0:f32<ieee754>, 0.0:f32<ieee754>)) |%b, (%mx0, %den0, %acc0)| {
+      %b16 = u64.shl<wrap>(%b, 4:u64<wrap>)
+      %falta = u64.sub<sat>(%vis, %b16)
+      %hasta = u64.min(%falta, 16:u64<wrap>)
+      %jb = u64.add<wrap>(%jc, %b16)
+      %alto = fold<max, f32<ieee754>>(0..%hasta, init = %mx0) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %vs = select(true, %v0, 0.0:f32<ieee754>)
+        yield %vs
+      }
+      %baja = f32.sub<ieee754>(%mx0, %alto)
+      %f = call pasada_exp(%baja)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..%hasta, init = 0.0:f32<reassoc(ulp=4)>) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %vs = select(true, %v0, 0.0:f32<ieee754>)
+        %dif = f32.sub<ieee754>(%vs, %alto)
+        %ex = call pasada_exp(%dif)
+        %ph = cast<f16<ieee754>>(%ex)
+        %pf = cast<f32<reassoc(ulp=4)>>(%ph)
+        yield %pf
+      }
+      %sf = cast<f32<ieee754>>(%suma)
+      %den1 = f32.mul<ieee754>(%den0, %f)
+      %den2 = f32.add<ieee754>(%den1, %sf)
+      %acc1 = f32.mul<ieee754>(%acc0, %f)
+      %acc2 = cast<f32<approx(eps=0.0001)>>(%acc1)
+      %acc3 = fold<+, f32<approx(eps=0.0001)>>(0..%hasta, init = %acc2) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %vs = select(true, %v0, 0.0:f32<ieee754>)
+        %dif = f32.sub<ieee754>(%vs, %alto)
+        %ex = call pasada_exp(%dif)
+        %ph = cast<f16<ieee754>>(%ex)
+        %va = u64.add<wrap>(%kb, %vi)
+        %pf = cast<f32<approx(eps=0.0001)>>(%ph)
+        %vf = cast<f32<approx(eps=0.0001)>>(v[%va])
+        %x = f32.mul<approx(eps=0.0001)>(%pf, %vf)
+        yield %x
+      }
+      %acc4 = cast<f32<ieee754>>(%acc3)
+      yield (continue = true, next_mx0 = %alto, next_den0 = %den2, next_acc0 = %acc4)
+    }
+    %de_suma = u64.lt(%i, 128:u64<wrap>)
+    %de_mx = u64.eq(%i, 128:u64<wrap>)
+    %de_den = u64.eq(%i, 129:u64<wrap>)
+    %y0 = select(%de_den, %den, 0.0:f32<ieee754>)
+    %y1 = select(%de_mx, %mx, %y0)
+    %y = select(%de_suma, %acc, %y1)
+    yield %y
+  }
+  return (%s1)
+}
+
+; `nt` tokens que ven las mismas `l` posiciones, menos las que no les tocan: el token t está en la posición t + p0, y ve la j si
+; j + izq > t + p0 y j < t + p0 + der. El lote son 4 cabezas de las mismas claves por 4 tokens: con `nt` que no sea múltiplo de 4, los
+; que faltan se calculan con lo que haya detrás en `q`, que tiene que estar, y no se usan.
+fn llm_pasada_bloque<RK, RV, RQ, RT>(
+  k: slice<RK, shr, f16<ieee754>>,
+  v: slice<RV, shr, f16<ieee754>>,
+  q: slice<RQ, shr, f32<ieee754>>,
+  t: slice<RT, mut, f32<ieee754>>,
+  escala: f32<ieee754>,
+  l: u64<wrap>,
+  nt: u64<wrap>,
+  p0: u64<wrap>,
+  izq: u64<wrap>,
+  der: u64<wrap>,
+  nkv: u64<wrap>,
+  c: u64<wrap>,
+  st0: st<RT>
+) -> (st1: st<RT>)
+where disjoint(RK, RT), disjoint(RV, RT), disjoint(RQ, RT)
+{
+  %t3 = u64.add<wrap>(nt, 3:u64<wrap>)
+  %de4 = u64.shr<wrap>(%t3, 2:u64<wrap>)
+  %s1 = par_for<RT>(out = (t, st0)) |%e| {
+    %fila = u64.div<wrap>(%e, 132:u64<wrap>)
+    %i = u64.rem<wrap>(%e, 132:u64<wrap>)
+    %lote = u64.div<wrap>(%fila, 16:u64<wrap>)
+    %tau = u64.rem<wrap>(%fila, 16:u64<wrap>)
+    %r1 = u64.div<wrap>(%lote, %de4)
+    %t4 = u64.rem<wrap>(%lote, %de4)
+    %kv = u64.rem<wrap>(%r1, nkv)
+    %ci = u64.div<wrap>(%r1, nkv)
+    %ta = u64.and(%tau, 3:u64<wrap>)
+    %tb = u64.shl<wrap>(%t4, 2:u64<wrap>)
+    %tk = u64.add<wrap>(%tb, %ta)
+    %ha = u64.shr<wrap>(%tau, 2:u64<wrap>)
+    %hb = u64.shl<wrap>(%kv, 2:u64<wrap>)
+    %cab = u64.add<wrap>(%hb, %ha)
+    %qc = u64.mul<wrap>(%cab, nt)
+    %qf = u64.add<wrap>(%qc, %tk)
+    %tp = u64.add<wrap>(%tk, p0)
+    %td = u64.add<wrap>(%tp, der)
+    %qb = u64.shl<wrap>(%qf, 7:u64<wrap>)
+    %vi = u64.min(%i, 127:u64<wrap>)
+    %jc = u64.mul<wrap>(%ci, c)
+    %quedan = u64.sub<sat>(l, %jc)
+    %vis = u64.min(%quedan, c)
+    %v15 = u64.add<wrap>(%vis, 15:u64<wrap>)
+    %nb = u64.shr<wrap>(%v15, 4:u64<wrap>)
+    (%mx, %den, %acc) = theta_while(max = %nb, init = (-100000000000000000000000000000000000000.0:f32<ieee754>, 0.0:f32<ieee754>, 0.0:f32<ieee754>)) |%b, (%mx0, %den0, %acc0)| {
+      %b16 = u64.shl<wrap>(%b, 4:u64<wrap>)
+      %falta = u64.sub<sat>(%vis, %b16)
+      %hasta = u64.min(%falta, 16:u64<wrap>)
+      %jb = u64.add<wrap>(%jc, %b16)
+      %alto = fold<max, f32<ieee754>>(0..%hasta, init = %mx0) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %ji = u64.add<wrap>(%j1, izq)
+        %tarde = u64.lt(%tp, %ji)
+        %pronto = u64.lt(%j1, %td)
+        %visto = bool.and(%tarde, %pronto)
+        %vs = select(%visto, %v0, -100000000000000000000000000000000000000.0:f32<ieee754>)
+        yield %vs
+      }
+      %baja = f32.sub<ieee754>(%mx0, %alto)
+      %f = call pasada_exp(%baja)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..%hasta, init = 0.0:f32<reassoc(ulp=4)>) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %ji = u64.add<wrap>(%j1, izq)
+        %tarde = u64.lt(%tp, %ji)
+        %pronto = u64.lt(%j1, %td)
+        %visto = bool.and(%tarde, %pronto)
+        %vs = select(%visto, %v0, -100000000000000000000000000000000000000.0:f32<ieee754>)
+        %dif = f32.sub<ieee754>(%vs, %alto)
+        %ex = call pasada_exp(%dif)
+        %ph = cast<f16<ieee754>>(%ex)
+        %pf = cast<f32<reassoc(ulp=4)>>(%ph)
+        yield %pf
+      }
+      %sf = cast<f32<ieee754>>(%suma)
+      %den1 = f32.mul<ieee754>(%den0, %f)
+      %den2 = f32.add<ieee754>(%den1, %sf)
+      %acc1 = f32.mul<ieee754>(%acc0, %f)
+      %acc2 = cast<f32<approx(eps=0.0001)>>(%acc1)
+      %acc3 = fold<+, f32<approx(eps=0.0001)>>(0..%hasta, init = %acc2) |%o| {
+        %j1 = u64.add<wrap>(%jb, %o)
+        %jr = u64.mul<wrap>(%j1, nkv)
+        %jk = u64.add<wrap>(%jr, %kv)
+        %kb = u64.shl<wrap>(%jk, 7:u64<wrap>)
+        %s = fold<+, f32<approx(eps=0.0001)>>(0..128, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+          %qi = u64.add<wrap>(%qb, %d)
+          %ki = u64.add<wrap>(%kb, %d)
+          %qe = f32.mul<ieee754>(q[%qi], escala)
+          %qh = cast<f16<ieee754>>(%qe)
+          %qf = cast<f32<approx(eps=0.0001)>>(%qh)
+          %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+          %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+          yield %p
+        }
+        %v0 = cast<f32<ieee754>>(%s)
+        %ji = u64.add<wrap>(%j1, izq)
+        %tarde = u64.lt(%tp, %ji)
+        %pronto = u64.lt(%j1, %td)
+        %visto = bool.and(%tarde, %pronto)
+        %vs = select(%visto, %v0, -100000000000000000000000000000000000000.0:f32<ieee754>)
+        %dif = f32.sub<ieee754>(%vs, %alto)
+        %ex = call pasada_exp(%dif)
+        %ph = cast<f16<ieee754>>(%ex)
+        %va = u64.add<wrap>(%kb, %vi)
+        %pf = cast<f32<approx(eps=0.0001)>>(%ph)
+        %vf = cast<f32<approx(eps=0.0001)>>(v[%va])
+        %x = f32.mul<approx(eps=0.0001)>(%pf, %vf)
+        yield %x
+      }
+      %acc4 = cast<f32<ieee754>>(%acc3)
+      yield (continue = true, next_mx0 = %alto, next_den0 = %den2, next_acc0 = %acc4)
+    }
+    %de_suma = u64.lt(%i, 128:u64<wrap>)
+    %de_mx = u64.eq(%i, 128:u64<wrap>)
+    %de_den = u64.eq(%i, 129:u64<wrap>)
+    %y0 = select(%de_den, %den, 0.0:f32<ieee754>)
+    %y1 = select(%de_mx, %mx, %y0)
+    %y = select(%de_suma, %acc, %y1)
+    yield %y
+  }
+  return (%s1)
+}
+
+; Junta los trozos: y[t, h, i] = Σ_ci e_ci · suma[ci, …, i] / Σ_ci e_ci · den[ci, …], con e_ci = exp(mx[ci, …] − M) y M el mayor de los
+; máximos. Cada lote de los anteriores lleva 16/tg cabezas por tg tokens: tg = 1 en `llm_pasada_filas` y 4 en `llm_pasada_bloque`.
+fn llm_pasada_junta<RT, RY>(
+  t: slice<RT, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nkv: u64<wrap>,
+  lotes: u64<wrap>,
+  tg: u64<wrap>,
+  nc: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RT, RY)
+{
+  %hg = u64.div<wrap>(16:u64<wrap>, tg)
+  %por_trozo = u64.mul<wrap>(nkv, lotes)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %th = u64.div<wrap>(%e, 128:u64<wrap>)
+    %i = u64.rem<wrap>(%e, 128:u64<wrap>)
+    %tk = u64.div<wrap>(%th, nh)
+    %h = u64.rem<wrap>(%th, nh)
+    %kv = u64.div<wrap>(%h, %hg)
+    %hr = u64.rem<wrap>(%h, %hg)
+    %lt = u64.div<wrap>(%tk, tg)
+    %tr = u64.rem<wrap>(%tk, tg)
+    %l0 = u64.mul<wrap>(%kv, lotes)
+    %l1 = u64.add<wrap>(%l0, %lt)
+    %a0 = u64.mul<wrap>(%hr, tg)
+    %tau = u64.add<wrap>(%a0, %tr)
+    %mx = fold<max, f32<ieee754>>(0..nc, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %m0 = f32.max<ieee754>(t[%mi], -100000000000000000000000000000000000000.0:f32<ieee754>)
+      yield %m0
+    }
+    %den = fold<+, f32<ieee754>>(0..nc, init = 0.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %d = f32.sub<ieee754>(t[%mi], %mx)
+      %f = call pasada_exp(%d)
+      %xi = u64.add<wrap>(%b, 129:u64<wrap>)
+      %x = f32.mul<ieee754>(%f, t[%xi])
+      yield %x
+    }
+    %num = fold<+, f32<ieee754>>(0..nc, init = 0.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %d = f32.sub<ieee754>(t[%mi], %mx)
+      %f = call pasada_exp(%d)
+      %xi = u64.add<wrap>(%b, %i)
+      %x = f32.mul<ieee754>(%f, t[%xi])
+      yield %x
+    }
+    %r = f32.div<ieee754>(%num, %den)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Lo mismo, por la sigmoide de la puerta de cada token, que está cada `salto` elementos.
+fn llm_pasada_junta_puerta<RT, RG, RY>(
+  t: slice<RT, shr, f32<ieee754>>,
+  g: slice<RG, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nkv: u64<wrap>,
+  lotes: u64<wrap>,
+  tg: u64<wrap>,
+  nc: u64<wrap>,
+  salto: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RT, RY), disjoint(RG, RY)
+{
+  %hg = u64.div<wrap>(16:u64<wrap>, tg)
+  %por_trozo = u64.mul<wrap>(nkv, lotes)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %th = u64.div<wrap>(%e, 128:u64<wrap>)
+    %i = u64.rem<wrap>(%e, 128:u64<wrap>)
+    %tk = u64.div<wrap>(%th, nh)
+    %h = u64.rem<wrap>(%th, nh)
+    %kv = u64.div<wrap>(%h, %hg)
+    %hr = u64.rem<wrap>(%h, %hg)
+    %lt = u64.div<wrap>(%tk, tg)
+    %tr = u64.rem<wrap>(%tk, tg)
+    %l0 = u64.mul<wrap>(%kv, lotes)
+    %l1 = u64.add<wrap>(%l0, %lt)
+    %a0 = u64.mul<wrap>(%hr, tg)
+    %tau = u64.add<wrap>(%a0, %tr)
+    %mx = fold<max, f32<ieee754>>(0..nc, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %m0 = f32.max<ieee754>(t[%mi], -100000000000000000000000000000000000000.0:f32<ieee754>)
+      yield %m0
+    }
+    %den = fold<+, f32<ieee754>>(0..nc, init = 0.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %d = f32.sub<ieee754>(t[%mi], %mx)
+      %f = call pasada_exp(%d)
+      %xi = u64.add<wrap>(%b, 129:u64<wrap>)
+      %x = f32.mul<ieee754>(%f, t[%xi])
+      yield %x
+    }
+    %num = fold<+, f32<ieee754>>(0..nc, init = 0.0:f32<ieee754>) |%ci| {
+      %c0 = u64.mul<wrap>(%ci, %por_trozo)
+      %c1 = u64.add<wrap>(%c0, %l1)
+      %c2 = u64.shl<wrap>(%c1, 4:u64<wrap>)
+      %fila = u64.add<wrap>(%c2, %tau)
+      %b = u64.mul<wrap>(%fila, 132:u64<wrap>)
+      %mi = u64.add<wrap>(%b, 128:u64<wrap>)
+      %d = f32.sub<ieee754>(t[%mi], %mx)
+      %f = call pasada_exp(%d)
+      %xi = u64.add<wrap>(%b, %i)
+      %x = f32.mul<ieee754>(%f, t[%xi])
+      yield %x
+    }
+    %r = f32.div<ieee754>(%num, %den)
+    %gt = u64.mul<wrap>(%tk, salto)
+    %gh = u64.shl<wrap>(%h, 7:u64<wrap>)
+    %g0 = u64.add<wrap>(%gt, %gh)
+    %gi = u64.add<wrap>(%g0, %i)
+    %gn = f32.neg<ieee754>(g[%gi])
+    %ge = call pasada_exp(%gn)
+    %g1 = f32.add<ieee754>(1.0:f32<ieee754>, %ge)
+    %rg = f32.div<ieee754>(%r, %g1)
+    yield %rg
+  }
+  return (%s1)
+}
+
+schedule pasada { mma(auto) }
+optimize llm_pasada_filas using pasada
+optimize llm_pasada_bloque using pasada
+optimize llm_pasada_junta using pasada
+optimize llm_pasada_junta_puerta using pasada

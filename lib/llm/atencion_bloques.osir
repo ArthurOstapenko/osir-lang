@@ -1,0 +1,329 @@
+module osir.llm.atencion_bloques v1
+
+; La atención de Qwen3.5 en la CPU, para muchos tokens seguidos: las puntuaciones y los valores son productos de matrices, uno por grupo de claves, con la
+; caché pasada a f32. Lo que va entre la matriz de entrada y la de salida, que están en otro sitio (docs/50). La caché es la de `q35_pasada`, que no
+; pasa por aquí.
+
+; Normaliza, escala y rota las cabezas de `n` tokens, desde f16. Sale como `q35_norm_rope_filas`: por grupos de `grp` cabezas, y dentro, por tokens.
+fn q35_norma_rota_f16<RX, RW, RY>(x: slice<RX, shr, f16<ieee754>>, w: slice<RW, shr, f32<ieee754>>, cs: slice<RW, shr, f32<ieee754>>, sn: slice<RW, shr, f32<ieee754>>, y: slice<RY, mut, f32<ieee754>>,
+  n: u64<wrap>, por: u64<wrap>, grp: u64<wrap>, d: u64<wrap>, stride: u64<wrap>, salto: u64<wrap>, rot: u64<wrap>, eps: f32<ieee754>, sy: st<RY>) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RW, RY)
+{
+  %pg = u64.mul<wrap>(n, grp)
+  %m = u64.shr<wrap>(rot, 1:u64<wrap>)
+  %nb = u64.mul<wrap>(n, por)
+  %df = cast<f32<ieee754>>(d)
+  %w1 = slice.sub(w, 0:u64<wrap>, %m)
+  %w2 = slice.sub(w, %m, %m)
+  %lr = u64.sub<wrap>(d, rot)
+  %w3 = slice.sub(w, rot, %lr)
+  %s1 = par_blocks<RY -> B>(count = %nb, out = ((y, sy, d))) |%e, (%yb, %a)| {
+    %kv = u64.div<wrap>(%e, %pg)
+    %e0 = u64.mul<wrap>(%kv, %pg)
+    %de = u64.sub<wrap>(%e, %e0)
+    %t = u64.div<wrap>(%de, grp)
+    %t0 = u64.mul<wrap>(%t, grp)
+    %hg = u64.sub<wrap>(%de, %t0)
+    %h0 = u64.mul<wrap>(%kv, grp)
+    %h = u64.add<wrap>(%h0, %hg)
+    %xt = u64.mul<wrap>(%t, salto)
+    %xh = u64.mul<wrap>(%h, stride)
+    %p1 = u64.add<wrap>(%xt, %xh)
+    %fila = slice.sub(x, %p1, d)
+    %p2 = u64.add<wrap>(%p1, %m)
+    %p3 = u64.add<wrap>(%p1, rot)
+    %x1 = slice.sub(x, %p1, %m)
+    %x2 = slice.sub(x, %p2, %m)
+    %x3 = slice.sub(x, %p3, %lr)
+    %c0 = u64.mul<wrap>(%t, %m)
+    %co = slice.sub(cs, %c0, %m)
+    %si = slice.sub(sn, %c0, %m)
+    %ss = fold<+, f32<reassoc(ulp=4)>>(0..d, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %v0 = cast<f32<ieee754>>(%fila[%i])
+      %v = cast<f32<reassoc(ulp=4)>>(%v0)
+      %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+      yield %sq
+    }
+    %su = cast<f32<ieee754>>(%ss)
+    %me = f32.div<ieee754>(%su, %df)
+    %me1 = f32.add<ieee754>(%me, eps)
+    %rt = f32.sqrt<ieee754>(%me1)
+    %r = f32.div<ieee754>(1.0:f32<ieee754>, %rt)
+    %y1 = slice.sub(%yb, 0:u64<wrap>, %m)
+    %y2 = slice.sub(%yb, %m, %m)
+    %y3 = slice.sub(%yb, rot, %lr)
+    %a1 = par_for<B>(out = (%y1, %a)) |%j| {
+      %u = cast<f32<ieee754>>(%x1[%j])
+      %v = cast<f32<ieee754>>(%x2[%j])
+      %u0 = f32.mul<ieee754>(%u, %r)
+      %u1 = f32.mul<ieee754>(%u0, %w1[%j])
+      %v0 = f32.mul<ieee754>(%v, %r)
+      %v1 = f32.mul<ieee754>(%v0, %w2[%j])
+      %p = f32.mul<ieee754>(%u1, %co[%j])
+      %q = f32.mul<ieee754>(%v1, %si[%j])
+      %z = f32.sub<ieee754>(%p, %q)
+      yield %z
+    }
+    %a2 = par_for<B>(out = (%y2, %a1)) |%j| {
+      %u = cast<f32<ieee754>>(%x1[%j])
+      %v = cast<f32<ieee754>>(%x2[%j])
+      %u0 = f32.mul<ieee754>(%u, %r)
+      %u1 = f32.mul<ieee754>(%u0, %w1[%j])
+      %v0 = f32.mul<ieee754>(%v, %r)
+      %v1 = f32.mul<ieee754>(%v0, %w2[%j])
+      %p = f32.mul<ieee754>(%v1, %co[%j])
+      %q = f32.mul<ieee754>(%u1, %si[%j])
+      %z = f32.add<ieee754>(%p, %q)
+      yield %z
+    }
+    %a3 = par_for<B>(out = (%y3, %a2)) |%j| {
+      %u = cast<f32<ieee754>>(%x3[%j])
+      %u0 = f32.mul<ieee754>(%u, %r)
+      %z = f32.mul<ieee754>(%u0, %w3[%j])
+      yield %z
+    }
+    yield %a3
+  }
+  return (%s1)
+}
+
+; Las `c` primeras columnas de cada fila, tal cual.
+fn q35_filas_f16_f16<RX, RY>(x: slice<RX, shr, f16<ieee754>>, y: slice<RY, mut, f16<ieee754>>, n: u64<wrap>, c: u64<wrap>, salto: u64<wrap>, sy: st<RY>) -> (sy': st<RY>)
+where disjoint(RX, RY)
+{
+  %s1 = par_blocks<RY -> B>(count = n, out = ((y, sy, c))) |%t, (%yb, %a)| {
+    %p0 = u64.mul<wrap>(%t, salto)
+    %x0 = slice.sub(x, %p0, c)
+    %a1 = par_for<B>(out = (%yb, %a)) |%j| {
+      yield %x0[%j]
+    }
+    yield %a1
+  }
+  return (%s1)
+}
+
+; La caché en f32 y por grupos: y[g, s, i] = x[s, g, i].
+fn q35_cache_grupos<RX, RY>(x: slice<RX, shr, f16<ieee754>>, y: slice<RY, mut, f32<ieee754>>, l: u64<wrap>, hkv: u64<wrap>, dh: u64<wrap>, sy: st<RY>) -> (sy': st<RY>)
+where disjoint(RX, RY)
+{
+  %nb = u64.mul<wrap>(l, hkv)
+  %s1 = par_blocks<RY -> B>(count = %nb, out = ((y, sy, dh))) |%e, (%yb, %a)| {
+    %g = u64.div<wrap>(%e, l)
+    %g0 = u64.mul<wrap>(%g, l)
+    %s = u64.sub<wrap>(%e, %g0)
+    %p0 = u64.mul<wrap>(%s, hkv)
+    %p1 = u64.add<wrap>(%p0, %g)
+    %p2 = u64.mul<wrap>(%p1, dh)
+    %x0 = slice.sub(x, %p2, dh)
+    %a1 = par_for<B>(out = (%yb, %a)) |%j| {
+      %v = cast<f32<ieee754>>(%x0[%j])
+      yield %v
+    }
+    yield %a1
+  }
+  return (%s1)
+}
+
+; s[g, t, i] = Σ_j q[g, t, j] · k[g, i, j], con `pg` filas por grupo y `l` claves.
+fn q35_puntua_grupos<RQ, RK, RS>(q: slice<RQ, shr, f32<ieee754>>, k: slice<RK, shr, f32<ieee754>>, s: slice<RS, mut, f32<ieee754>>, pg: u64<wrap>, l: u64<wrap>, dh: u64<wrap>, ss: st<RS>) -> (ss': st<RS>)
+where disjoint(RQ, RS), disjoint(RK, RS)
+{
+  %s1 = par_for<RS>(out = (s, ss)) |%e| {
+    %pl = u64.mul<wrap>(pg, l)
+    %g = u64.div<wrap>(%e, %pl)
+    %g0 = u64.mul<wrap>(%g, %pl)
+    %r = u64.sub<wrap>(%e, %g0)
+    %t = u64.div<wrap>(%r, l)
+    %t0 = u64.mul<wrap>(%t, l)
+    %i = u64.sub<wrap>(%r, %t0)
+    %pd = u64.mul<wrap>(pg, dh)
+    %q0 = u64.mul<wrap>(%g, %pd)
+    %q1 = u64.mul<wrap>(%t, dh)
+    %q2 = u64.add<wrap>(%q0, %q1)
+    %ld = u64.mul<wrap>(l, dh)
+    %k0 = u64.mul<wrap>(%g, %ld)
+    %k1 = u64.mul<wrap>(%i, dh)
+    %k2 = u64.add<wrap>(%k0, %k1)
+    %f = fold<+, f32<reassoc(ulp=4)>>(0..dh, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %iq = u64.add<wrap>(%q2, %j)
+      %ik = u64.add<wrap>(%k2, %j)
+      %a = cast<f32<reassoc(ulp=4)>>(q[%iq])
+      %b = cast<f32<reassoc(ulp=4)>>(k[%ik])
+      %p = f32.mul<reassoc(ulp=4)>(%a, %b)
+      yield %p
+    }
+    %v = cast<f32<ieee754>>(%f)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Las exponenciales del softmax de cada fila sobre las claves que ve (l0 más su token), y ceros en las demás. Falta dividir por su suma
+; (`q35_puerta_grupos`).
+fn q35_exp_grupos<RS, RP>(s: slice<RS, shr, f32<ieee754>>, p: slice<RP, mut, f32<ieee754>>, nht: u64<wrap>, pg: u64<wrap>, grp: u64<wrap>, l0: u64<wrap>, l: u64<wrap>, escala: f32<ieee754>, sp: st<RP>) -> (sp': st<RP>)
+where disjoint(RS, RP)
+{
+  %s1 = par_blocks<RP -> B>(count = nht, out = ((p, sp, l))) |%e, (%pb, %a)| {
+    %g = u64.div<wrap>(%e, pg)
+    %g0 = u64.mul<wrap>(%g, pg)
+    %d = u64.sub<wrap>(%e, %g0)
+    %t = u64.div<wrap>(%d, grp)
+    %ve = u64.add<wrap>(l0, %t)
+    %no = u64.sub<wrap>(l, %ve)
+    %p0 = u64.mul<wrap>(%e, l)
+    %fila = slice.sub(s, %p0, %ve)
+    %mx = fold<max, f32<ieee754>>(0..%ve, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%i| {
+      yield %fila[%i]
+    }
+    %si = slice.sub(%pb, 0:u64<wrap>, %ve)
+    %nop = slice.sub(%pb, %ve, %no)
+    %a1 = par_for<B>(out = (%si, %a)) |%i| {
+      %x = f32.sub<ieee754>(%fila[%i], %mx)
+      %y = f32.mul<ieee754>(%x, escala)
+      %v = call llm_expf<>(%y)
+      yield %v
+    }
+    %a4 = par_for<B>(out = (%nop, %a1)) |%i| {
+      yield 0.0:f32<ieee754>
+    }
+    yield %a4
+  }
+  return (%s1)
+}
+
+; o[g, t, j] = Σ_i p[g, t, i] · v[g, i, j].
+fn q35_valores_grupos<RP, RV, RO>(p: slice<RP, shr, f32<ieee754>>, v: slice<RV, shr, f32<ieee754>>, o: slice<RO, mut, f32<ieee754>>, pg: u64<wrap>, l: u64<wrap>, dh: u64<wrap>, so: st<RO>) -> (so': st<RO>)
+where disjoint(RP, RO), disjoint(RV, RO)
+{
+  %s1 = par_for<RO>(out = (o, so)) |%e| {
+    %pd = u64.mul<wrap>(pg, dh)
+    %g = u64.div<wrap>(%e, %pd)
+    %g0 = u64.mul<wrap>(%g, %pd)
+    %r = u64.sub<wrap>(%e, %g0)
+    %t = u64.div<wrap>(%r, dh)
+    %t0 = u64.mul<wrap>(%t, dh)
+    %j = u64.sub<wrap>(%r, %t0)
+    %pl = u64.mul<wrap>(pg, l)
+    %p0 = u64.mul<wrap>(%g, %pl)
+    %p1 = u64.mul<wrap>(%t, l)
+    %p2 = u64.add<wrap>(%p0, %p1)
+    %ld = u64.mul<wrap>(l, dh)
+    %v0 = u64.mul<wrap>(%g, %ld)
+    %v2 = u64.add<wrap>(%v0, %j)
+    %f = fold<+, f32<reassoc(ulp=4)>>(0..l, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %ip = u64.add<wrap>(%p2, %i)
+      %v1 = u64.mul<wrap>(%i, dh)
+      %iv = u64.add<wrap>(%v1, %v2)
+      %a = cast<f32<reassoc(ulp=4)>>(p[%ip])
+      %b = cast<f32<reassoc(ulp=4)>>(v[%iv])
+      %x = f32.mul<reassoc(ulp=4)>(%a, %b)
+      yield %x
+    }
+    %z = cast<f32<ieee754>>(%f)
+    yield %z
+  }
+  return (%s1)
+}
+
+; y[t, h, i] = o[...] entre la suma de su fila de `p` y por la sigmoide de su puerta, a f16. `x` empieza en la puerta de la primera cabeza.
+fn q35_puerta_grupos<RO, RP, RX, RY>(o: slice<RO, shr, f32<ieee754>>, p: slice<RP, shr, f32<ieee754>>, x: slice<RX, shr, f16<ieee754>>, y: slice<RY, mut, f16<ieee754>>, n: u64<wrap>, nh: u64<wrap>, grp: u64<wrap>, dh: u64<wrap>, l: u64<wrap>, salto: u64<wrap>, sy: st<RY>) -> (sy': st<RY>)
+where disjoint(RO, RY), disjoint(RP, RY), disjoint(RX, RY)
+{
+  %nb = u64.mul<wrap>(n, nh)
+  %pg = u64.mul<wrap>(n, grp)
+  %dh2 = u64.add<wrap>(dh, dh)
+  %s1 = par_blocks<RY -> B>(count = %nb, out = ((y, sy, dh))) |%e, (%yb, %a)| {
+    %t = u64.div<wrap>(%e, nh)
+    %t0 = u64.mul<wrap>(%t, nh)
+    %h = u64.sub<wrap>(%e, %t0)
+    %g = u64.div<wrap>(%h, grp)
+    %h0 = u64.mul<wrap>(%g, grp)
+    %hg = u64.sub<wrap>(%h, %h0)
+    %o0 = u64.mul<wrap>(%g, %pg)
+    %o1 = u64.mul<wrap>(%t, grp)
+    %o2 = u64.add<wrap>(%o0, %o1)
+    %o3 = u64.add<wrap>(%o2, %hg)
+    %o4 = u64.mul<wrap>(%o3, dh)
+    %fila = slice.sub(o, %o4, dh)
+    %q0 = u64.mul<wrap>(%o3, l)
+    %pf = slice.sub(p, %q0, l)
+    %su = fold<+, f32<reassoc(ulp=4)>>(0..l, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %v = cast<f32<reassoc(ulp=4)>>(%pf[%i])
+      yield %v
+    }
+    %sf = cast<f32<ieee754>>(%su)
+    %x0 = u64.mul<wrap>(%t, salto)
+    %x1 = u64.mul<wrap>(%h, %dh2)
+    %x2 = u64.add<wrap>(%x0, %x1)
+    %pu = slice.sub(x, %x2, dh)
+    %a1 = par_for<B>(out = (%yb, %a)) |%i| {
+      %q = cast<f32<ieee754>>(%pu[%i])
+      %nq = f32.sub<ieee754>(0.0:f32<ieee754>, %q)
+      %ex = call llm_expf<>(%nq)
+      %d1 = f32.add<ieee754>(%ex, 1.0:f32<ieee754>)
+      %de = f32.mul<ieee754>(%d1, %sf)
+      %z = f32.div<ieee754>(%fila[%i], %de)
+      %v = cast<f16<ieee754>>(%z)
+      yield %v
+    }
+    yield %a1
+  }
+  return (%s1)
+}
+
+; `n` tokens seguidos de una conversación desde la posición `pos`. `re`: n × (2·nh·dh + 2·hkv·dh); `og`: n × nh·dh; `qn` y `kn`: los pesos de las normas; `cs` y
+; `sn`: los de la rotación desde `pos`; `kc` y `vc`: la caché de esta capa, desde la posición 0. Con l = pos + n, en `a` caben n·nh·(l + dh) números; en
+; `b`, n·nh·(l + dh); en `c`, 2·l·hkv·dh.
+fn q35_atencion_cpu<RX, RW, RK, RO, A, B, C>(re: slice<RX, shr, f16<ieee754>>, qn: slice<RW, shr, f32<ieee754>>, kn: slice<RW, shr, f32<ieee754>>, cs: slice<RW, shr, f32<ieee754>>, sn: slice<RW, shr, f32<ieee754>>,
+  kc: slice<RK, mut, f16<ieee754>>, vc: slice<RK, mut, f16<ieee754>>, og: slice<RO, mut, f16<ieee754>>, a: slice<A, mut, f32<ieee754>>, b: slice<B, mut, f32<ieee754>>, c: slice<C, mut, f32<ieee754>>,
+  n: u64<wrap>, pos: u64<wrap>, nh: u64<wrap>, hkv: u64<wrap>, dh: u64<wrap>, rot: u64<wrap>, eps: f32<ieee754>, escala: f32<ieee754>, sk: st<RK>, so: st<RO>, sa: st<A>, sb: st<B>, sc: st<C>
+) -> (sk': st<RK>, so': st<RO>, sa': st<A>, sb': st<B>, sc': st<C>)
+where disjoint(RX, RW, RK, RO, A, B, C)
+{
+  %hd = u64.mul<wrap>(nh, dh)
+  %hd2 = u64.add<wrap>(%hd, %hd)
+  %kd = u64.mul<wrap>(hkv, dh)
+  %pv = u64.add<wrap>(%hd2, %kd)
+  %nr = u64.add<wrap>(%pv, %kd)
+  %dh2 = u64.add<wrap>(dh, dh)
+  %grp = u64.div<wrap>(nh, hkv)
+  %pg = u64.mul<wrap>(n, %grp)
+  %nht = u64.mul<wrap>(n, nh)
+  %l = u64.add<wrap>(pos, n)
+  %l0 = u64.add<wrap>(pos, 1:u64<wrap>)
+  %ns = u64.mul<wrap>(%nht, %l)
+  %no = u64.mul<wrap>(n, %hd)
+  %nk = u64.mul<wrap>(n, %kd)
+  %lk = u64.mul<wrap>(%l, %kd)
+  %p0 = u64.mul<wrap>(pos, %kd)
+  %lre = slice.len(re)
+  %lek = u64.sub<wrap>(%lre, %hd2)
+  %lev = u64.sub<wrap>(%lre, %pv)
+  %leg = u64.sub<wrap>(%lre, dh)
+  %rk = slice.sub(re, %hd2, %lek)
+  %rv = slice.sub(re, %pv, %lev)
+  %rg = slice.sub(re, dh, %leg)
+  %kes = slice.sub(kc, %p0, %nk)
+  %ves = slice.sub(vc, %p0, %nk)
+  %kt = slice.sub(kc, 0:u64<wrap>, %lk)
+  %vt = slice.sub(vc, 0:u64<wrap>, %lk)
+  %s = slice.sub(a, 0:u64<wrap>, %ns)
+  %o = slice.sub(a, %ns, %no)
+  %p = slice.sub(b, 0:u64<wrap>, %ns)
+  %q = slice.sub(b, %ns, %no)
+  %k1 = slice.sub(c, 0:u64<wrap>, %nk)
+  %kf = slice.sub(c, 0:u64<wrap>, %lk)
+  %vf = slice.sub(c, %lk, %lk)
+  %og1 = slice.sub(og, 0:u64<wrap>, %no)
+  %b1 = call q35_norma_rota_f16<RX, RW, B>(re, qn, cs, sn, %q, n, nh, %grp, dh, %dh2, %nr, rot, eps, sb)
+  %c1 = call q35_norma_rota_f16<RX, RW, C>(%rk, kn, cs, sn, %k1, n, hkv, hkv, dh, dh, %nr, rot, eps, sc)
+  (%sk1, %c2) = call q35_to_f16<C, RK>(%k1, %kes, sk) lend(%c1)
+  %sk2 = call q35_filas_f16_f16<RX, RK>(%rv, %ves, n, %kd, %nr, %sk1)
+  (%c3, %sk3) = call q35_cache_grupos<RK, C>(%kt, %kf, %l, hkv, dh, %c2) lend(%sk2)
+  (%c4, %sk4) = call q35_cache_grupos<RK, C>(%vt, %vf, %l, hkv, dh, %c3) lend(%sk3)
+  (%a1, %b2, %c5) = call q35_puntua_grupos<B, C, A>(%q, %kf, %s, %pg, %l, dh, sa) lend(%b1, %c4)
+  (%b3, %a2) = call q35_exp_grupos<A, B>(%s, %p, %nht, %pg, %grp, %l0, %l, escala, %b2) lend(%a1)
+  (%a3, %b4, %c6) = call q35_valores_grupos<B, C, A>(%p, %vf, %o, %pg, %l, dh, %a2) lend(%b3, %c5)
+  (%so1, %a4, %b5) = call q35_puerta_grupos<A, B, RX, RO>(%o, %p, %rg, %og1, n, nh, %grp, dh, %l, %nr, so) lend(%a3, %b4)
+  return (%sk4, %so1, %a4, %b5, %c6)
+}

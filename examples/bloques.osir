@@ -1,0 +1,92 @@
+module ejemplo.bloques v1
+
+; Pasa la entrada estándar a mayúsculas (como `tr a-z A-Z` con LC_ALL=C), leyendo,
+; calculando y escribiendo a la vez con `io.stream` (spec/io.md §3.4):
+;   osirc build-exe --threads=8 examples/bloques.osir -o build/bloques
+;
+; `alimenta` y `recoge` corren a la vez, cada una en su hilo. Para una suma de todo el
+; contenido haría falta una cuarta función, `ordena`: `cli_c_sum` en lib/compress/lz4_cli.osir.
+;
+; Cada puesto lleva su número de bytes en las 8 primeras posiciones y los datos detrás.
+
+; Lee el bloque siguiente. st: u64[2] = [posición, error].
+fn alimenta<S, E>(slot: slice<S, mut, u8<wrap>>, fd: i32<wrap>, st: slice<E, mut, u64<wrap>>, se: st<E>, ss: st<S>, w: st<world>)
+  -> (go: bool, se': st<E>, ss': st<S>, w': st<world>)
+where disjoint(S, E)
+{
+  (%h, %datos, %sh, %sd) = region.split<S -> H, D>(slot, 8:u64<wrap>, ss)
+  (%pos, %se1) = load<E>(st, 0:u64<wrap>, se)
+  (%n, %err, %sd1, %w1) = io.read(fd, %datos, %pos, %sd, w)
+  (%largo, %sv) = region.view<H -> V, u64<wrap>>(%h, %sh)
+  %sv1 = store<V>(%largo, 0:u64<wrap>, %n, %sv)
+  %sh1 = region.unview<V -> H>(%sv1)
+  %ss1 = region.join<H, D -> S>(%sh1, %sd1)
+  %sig = u64.add<wrap>(%pos, %n)
+  %e = cast<u64<wrap>>(%err)
+  %se2 = store<E>(st, 0:u64<wrap>, %sig, %se1)
+  %se3 = store<E>(st, 1:u64<wrap>, %e, %se2)
+  %hay = u64.gt(%n, 0:u64<wrap>)
+  return (%hay, %se3, %ss1, %w1)
+}
+
+; Un bloque: corre en paralelo con los demás y solo ve su puesto.
+fn trabaja<S>(slot: slice<S, mut, u8<wrap>>, ss: st<S>, w: st<world>) -> (ss': st<S>, w': st<world>)
+{
+  (%h, %datos, %sh, %sd) = region.split<S -> H, D>(slot, 8:u64<wrap>, ss)
+  (%largo, %sv) = region.view<H -> V, u64<wrap>>(%h, %sh)
+  (%n, %sv1) = load<V>(%largo, 0:u64<wrap>, %sv)
+  %sh1 = region.unview<V -> H>(%sv1)
+  %sd1 = theta_while(max = %n, init = %sd) |%k, %s| {
+    (%c, %s1) = load<D>(%datos, %k, %s)
+    %d = u8.sub<wrap>(%c, 97:u8<wrap>)
+    %letra = u8.lt(%d, 26:u8<wrap>)
+    %m = u8.sub<wrap>(%c, 32:u8<wrap>)
+    %r = select(%letra, %m, %c)
+    %s2 = store<D>(%datos, %k, %r, %s1)
+    yield (continue = true, next_acc = %s2)
+  }
+  %ss1 = region.join<H, D -> S>(%sh1, %sd1)
+  return (%ss1, w)
+}
+
+; Escribe en el orden de lectura. Si falla, para.
+fn recoge<S, R>(slot: slice<S, mut, u8<wrap>>, fd: i32<wrap>, res: slice<R, mut, u32<wrap>>, sr: st<R>, ss: st<S>, w: st<world>)
+  -> (go: bool, sr': st<R>, ss': st<S>, w': st<world>)
+where disjoint(S, R)
+{
+  (%h, %datos, %sh, %sd) = region.split<S -> H, D>(slot, 8:u64<wrap>, ss)
+  (%largo, %sv) = region.view<H -> V, u64<wrap>>(%h, %sh)
+  (%n, %sv1) = load<V>(%largo, 0:u64<wrap>, %sv)
+  %sh1 = region.unview<V -> H>(%sv1)
+  (%lleno, %resto, %sl, %sq) = region.split<D -> L, Q>(%datos, %n, %sd)
+  (%k, %err, %sl1, %w1) = io.write(fd, %lleno, %sl, w)
+  %sd1 = region.join<L, Q -> D>(%sl1, %sq)
+  %ss1 = region.join<H, D -> S>(%sh1, %sd1)
+  %sr1 = store<R>(res, 0:u64<wrap>, %err, sr)
+  %bien = u32.eq(%err, 0:u32<wrap>)
+  return (%bien, %sr1, %ss1, %w1)
+}
+
+; 8 bloques en vuelo de 1 MiB, más los 8 bytes de su longitud. Con 2 sería un doble búfer. Vale el
+; primer valor de cada lista; `osirc optimize` elige entre todos con la carga que se le dé
+; (examples/optimiza/bloques.json, spec/optimize.md).
+template programa(PUESTOS, BYTES) {
+fn result<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  (%st, %se) = region.alloc<E>(2:u64<wrap>, u64<wrap>)
+  (%res, %sr) = region.alloc<R>(1:u64<wrap>, u32<wrap>)
+  (%se1, %sr1, %w1) = io.stream<alimenta, trabaja, recoge>(PUESTOS:u64<wrap>, BYTES:u64<wrap>,
+    0:i32<wrap>, %st, %se,
+    1:i32<wrap>, %res, %sr, w)
+  (%e1, %se2) = load<E>(%st, 1:u64<wrap>, %se1)
+  (%e2, %sr2) = load<R>(%res, 0:u64<wrap>, %sr1)
+  %e2x = cast<u64<wrap>>(%e2)
+  %e = u64.or(%e1, %e2x)
+  %bien = u64.eq(%e, 0:u64<wrap>)
+  %code = select(%bien, 0:u32<wrap>, 1:u32<wrap>)
+  %w2 = region.escape(E -> world, %se2, %w1)
+  %w3 = region.escape(R -> world, %sr2, %w2)
+  return (%code, sa, %w3)
+}
+}
+specialize main = programa(autotune(8, 2, 4, 16), autotune(1048584, 65544, 262152, 4194312))

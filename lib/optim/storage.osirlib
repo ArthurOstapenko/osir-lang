@@ -1,0 +1,5 @@
+schedule block_layout { layout(auto) }
+schedule block_dictionary { compress(auto) }
+schedule block_storage { layout(auto) compress(auto) }
+schedule block_retained { reuse(compressed) }
+schedule block_with_input { reuse(compressed,4194304,with_input) }

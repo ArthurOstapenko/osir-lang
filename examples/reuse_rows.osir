@@ -1,0 +1,14 @@
+module example.reuse_rows v1
+
+; Both branches consume a before they merge. Preserve the order of rows.
+schedule compact { reuse(scalars) }
+pipeline selected using compact = graph(8) {
+    a = add(x,x)
+    b = mul(a,x)
+    c = sub(b,x)
+    d = add(c,a)
+    e = mul(d,x)
+    y = add(e,x)
+    gather(y,rows)
+    require_selected(a)
+}

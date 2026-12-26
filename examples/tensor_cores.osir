@@ -1,0 +1,42 @@
+module example.tensor_cores v1
+
+; Parecido de cada consulta con cada elemento de un índice de vectores f16: `y[t·n + o]` es el producto escalar de la consulta
+; `t` y el elemento `o`. El error admitido en cada producto deja sumar en el orden que haga falta.
+fn scores<RQ, RI, RY>(
+  queries: slice<RQ, shr, f16<ieee754>>,
+  items: slice<RI, shr, f16<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  dim: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RQ, RY), disjoint(RI, RY)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tn = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tn)
+    %qb = u64.mul<wrap>(%t, dim)
+    %ib = u64.mul<wrap>(%o, dim)
+    %dot = fold<+, f32<approx(eps=0.0001)>>(0..dim, init = 0.0:f32<approx(eps=0.0001)>) |%d| {
+      %qi = u64.add<wrap>(%qb, %d)
+      %ii = u64.add<wrap>(%ib, %d)
+      %q = cast<f32<approx(eps=0.0001)>>(queries[%qi])
+      %i = cast<f32<approx(eps=0.0001)>>(items[%ii])
+      %p = f32.mul<approx(eps=0.0001)>(%q, %i)
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%dot)
+    yield %r
+  }
+  return (%s1)
+}
+
+; En una GPU de NVIDIA, por teselas con sus núcleos tensor: de 16 elementos por 8 consultas si hay pocas, y de 64 por 16 desde
+; 24. En la GPU de un Mac usa sus matrices de 8 × 8, con las formas que elige el compilador. En la CPU no cambia nada. `mma(auto)`
+; deja elegirlas siempre al compilador.
+schedule tiles {
+  mma(1, 16, 8, 1, 4)
+  mma(24, 64, 16, 4, 2)
+}
+optimize scores using tiles

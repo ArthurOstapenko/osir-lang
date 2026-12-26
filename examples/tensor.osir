@@ -1,0 +1,26 @@
+module example.tensor v1
+tensor linear = contract_tensor(specialize(3, 4), f32)
+tensor packed = contract_tensor(specialize(3, 4), frozen prepare(tile=2), demand(rows), fuse(bias, relu))
+tensor half_weights = contract_tensor(specialize(3, 4), f16)
+tensor brain = contract_tensor(specialize(3, 4), bf16)
+tensor int8_weights = contract_tensor(specialize(3, 4), quantized<i8>)
+tensor int4_weights = contract_tensor(specialize(256, 4), quantized<q4g>)
+tensor sparse_weights = contract_tensor(specialize(3, 4), sparse<csr>)
+
+fn room<R>(x: slice<R, shr, f32<ieee754>>, used: u64<wrap>) -> (u64<sat>) {
+    (%capacity, %remaining) = slice.slack(x, used)
+    return (%remaining)
+}
+
+fn read_ahead<R>(x: slice<R, shr, f32<ieee754>>, i: u64<wrap>) -> (f32<ieee754>) {
+    hint.prefetch(x, 16)
+    return (x[i])
+}
+
+tensor int4_a8 = contract_tensor(specialize(256, 4), quantized<q4g_a8>)
+tensor projection = contract_tensor(specialize(64, 32), frozen prepare(tile=16))
+
+tensor up = contract_tensor(specialize(3, 4), frozen prepare(tile=2), fuse(bias, relu))
+tensor down = contract_tensor(specialize(4, 2), f32)
+tensor ffn = chain(up, down, demand(rows))
+tensor signed_dot = contract_tensor(specialize(64, 32), quantized<i8_i8>)

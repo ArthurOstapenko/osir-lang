@@ -1,0 +1,500 @@
+module osir.llm.vuelta v1
+
+; La vuelta del servidor: qué filas entran, sitio en las cachés con ventana, copias de principios
+; comunes y qué queda de cada conversación después, con la vuelta atrás de lo que se rechaza.
+; La referencia es Python: `varias.reparte`, `varias.coloca` y `Motor.vuelta` de engine/sirve.py, y
+; `_haz_sitio` y `copia_de` de engine/lote_gpu.py y engine/dflash_gpu.py. Usa el `q35_copy` de
+; qwen35.osir. Plan: docs/41.
+;
+; `ficha`, 16 números por conversación, los pone quien llama:
+;   0 su posición, 1 cuántos tokens suyos se conocen (los de entrada y los escritos), 2 cuántos puede
+;   escribir, 3 cuántos lleva, 4 no pasar de esa posición (0, sin límite), 5 turno: lee antes la de menor,
+;   6 top-k, 7 bits: 1 penaliza lo escrito, 2 su borrador da repartos, 4 elige al azar, 8 cuántos le
+;   proponen, 9 dónde empiezan en `prop`, 10 su hueco: su fila de `tok`, de `vis` y de `eos`, 11 cuántos tokens
+;   la acaban, 12 cuántos lleva en `vis`, 13 hasta dónde sabe el borrador, 14 si la caché se acaba.
+; Una conversación con menos tokens leídos que conocidos lee; si los lee todos, elige.
+;
+; `va`, 4 por conversación, lo deja `vu_antes`: 0 cuántos tokens suyos lee, 1 su primera fila, 2 cuál es
+; de las que eligen, desde 1 (0, no elige), 3 cuántas filas lleva.
+; `queda`, 8 por conversación, lo deja `vu_despues`: 0 su posición, 1 por qué acaba (0 sigue, 1 un token
+; que la acaba, 2 ya no puede escribir más, 3 sus logits no valen), 2 cuántos de los elegidos valen, 3 cuántos
+; números al azar gastó, 4 cuántos tokens lleva en `vis`, 5 la primera fila que le falta por ver al borrador y 6
+; cuántas.
+
+; El token `j` de los `n` de una fila de una tabla.
+fn vu_esta<E>(eos: slice<E, shr, u32<wrap>>, de: u64<wrap>, n: u64<wrap>, t: u32<wrap>) -> (si: bool)
+{
+  %c = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    %j = u64.add<wrap>(de, %i)
+    %e = u32.eq(eos[%j], t)
+    %u = select(%e, 1:u64<wrap>, 0:u64<wrap>)
+    yield %u
+  }
+  %r = u64.gt(%c, 0:u64<wrap>)
+  return (%r)
+}
+
+; Reparte las `lote` filas: una para cada conversación, las de lo que le proponen a cada una y las que
+; sobran para leer, primero la de menor turno. Deja en `fil` (conversación, posición) de cada fila y, detrás,
+; otra vez las que piden logits; en `ent`, sus tokens; en `con`, qué filas piden logits; en `pide` y `rea`, lo
+; que pide `el_elige` (elige.osir) por cada conversación que elige; y en `lin`, por conversación, desde qué
+; posición escribe y cuántas. `res`: 0 filas, 1 logits, 2 cuántas eligen, 3 números al azar que hacen falta, 4
+; qué falla (1, no caben en el contexto; 2, no caben en `lote`).
+fn vu_antes<F, K, O, R, V, L, E, C, D, G, N, S>(nc: u64<wrap>, lote: u64<wrap>, ctx: u64<wrap>,
+  ficha: slice<F, shr, u64<wrap>>, tok: slice<K, shr, u32<wrap>>, prop: slice<O, shr, u32<wrap>>, real: slice<R, shr, f64<ieee754>>,
+  va: slice<V, mut, u64<wrap>>, fil: slice<L, mut, u64<wrap>>, ent: slice<E, mut, u32<wrap>>, con: slice<C, mut, u64<wrap>>, pide: slice<D, mut, u64<wrap>>, rea: slice<G, mut, f64<ieee754>>, lin: slice<N, mut, u64<wrap>>, res: slice<S, mut, u64<wrap>>,
+  sv: st<V>, sl: st<L>, se: st<E>, sc: st<C>, sd: st<D>, sg: st<G>, sn: st<N>, ss: st<S>)
+  -> (sv': st<V>, sl': st<L>, se': st<E>, sc': st<C>, sd': st<D>, sg': st<G>, sn': st<N>, ss': st<S>)
+where disjoint(F, K, O, R, V, L, E, C, D, G, N, S)
+{
+  %props = fold<+, u64<wrap>>(0:u64<wrap>..nc, init = 0:u64<wrap>) |%c| {
+    %i0 = u64.shl<wrap>(%c, 4:u64<wrap>)
+    %i = u64.add<wrap>(%i0, 8:u64<wrap>)
+    yield ficha[%i]
+  }
+  %fijas = u64.add<wrap>(nc, %props)
+  %cabe = u64.le(%fijas, lote)
+  %sobran = u64.sub<wrap>(lote, %fijas)
+  %vueltas = select(%cabe, nc, 0:u64<wrap>)
+  %mal0 = select(%cabe, 0:u64<wrap>, 2:u64<wrap>)
+  (%b9, %t9, %j9, %f9, %l9, %a9, %mal9, %v9, %li9, %e9, %c9, %d9, %g9, %n9) = theta_while(max = %vueltas, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %sobran, 0:u64<wrap>, %mal0, sv, sl, se, sc, sd, sg, sn))
+    |%k, (%cota, %nt, %nj, %nf, %libres, %oa, %mal, %xv, %xl, %xe, %xc, %xd, %xg, %xn)| {
+    ; La siguiente por turno y, a igualdad, por su orden.
+    %clave = fold<min, u64<wrap>>(0:u64<wrap>..nc, init = 18446744073709551615:u64<wrap>) |%c| {
+      %i0 = u64.shl<wrap>(%c, 4:u64<wrap>)
+      %i = u64.add<wrap>(%i0, 5:u64<wrap>)
+      %t0 = u64.shl<wrap>(ficha[%i], 10:u64<wrap>)
+      %t = u64.or(%t0, %c)
+      %e = u64.ge(%t, %cota)
+      %r = select(%e, %t, 18446744073709551615:u64<wrap>)
+      yield %r
+    }
+    %c = u64.and(%clave, 1023:u64<wrap>)
+    %cota2 = u64.add<wrap>(%clave, 1:u64<wrap>)
+    %c0 = u64.shl<wrap>(%c, 4:u64<wrap>)
+    %mia = slice.sub(ficha, %c0, 16:u64<wrap>)
+    %pos = cast<u64<wrap>>(%mia[0:u64<wrap>])
+    %con_n = cast<u64<wrap>>(%mia[1:u64<wrap>])
+    %para = cast<u64<wrap>>(%mia[4:u64<wrap>])
+    %que = cast<u64<wrap>>(%mia[7:u64<wrap>])
+    %np = cast<u64<wrap>>(%mia[8:u64<wrap>])
+    %op = cast<u64<wrap>>(%mia[9:u64<wrap>])
+    %hueco = cast<u64<wrap>>(%mia[10:u64<wrap>])
+    %faltan = u64.sub<wrap>(%con_n, %pos)
+    %l1 = u64.add<wrap>(%libres, 1:u64<wrap>)
+    %m0 = u64.min(%faltan, %l1)
+    %hayp = u64.gt(%para, 0:u64<wrap>)
+    %hasta = u64.max(%para, %pos)
+    %r0 = u64.sub<wrap>(%hasta, %pos)
+    %m1 = u64.min(%m0, %r0)
+    %m = select(%hayp, %m1, %m0)
+    %libres2 = u64.sub<wrap>(%l1, %m)
+    %acaba = u64.eq(%m, %faltan)
+    %ex = select(%acaba, %np, 0:u64<wrap>)
+    %filas = u64.add<wrap>(%m, %ex)
+    %fin = u64.add<wrap>(%pos, %filas)
+    %dentro = u64.le(%fin, ctx)
+    %pon = select(%dentro, %filas, 0:u64<wrap>)
+    %mal2 = select(%dentro, %mal, 1:u64<wrap>)
+    %t0 = u64.mul<wrap>(%hueco, ctx)
+    %t1 = u64.add<wrap>(%t0, %pos)
+    (%yl, %ye) = theta_while(max = %pon, init = (%xl, %xe)) |%j, (%zl, %ze)| {
+      %f = u64.add<wrap>(%nt, %j)
+      %f0 = u64.shl<wrap>(%f, 1:u64<wrap>)
+      %f1 = u64.add<wrap>(%f0, 1:u64<wrap>)
+      %pj = u64.add<wrap>(%pos, %j)
+      %z1 = store<L>(fil, %f0, %c, %zl)
+      %z2 = store<L>(fil, %f1, %pj, %z1)
+      %suyo = u64.lt(%j, %m)
+      %tk = gamma(%suyo, then = {
+        %i = u64.add<wrap>(%t1, %j)
+        yield tok[%i]
+      }, else = {
+        %i0 = u64.add<wrap>(%op, %j)
+        %i = u64.sub<wrap>(%i0, %m)
+        yield prop[%i]
+      })
+      %z3 = store<E>(ent, %f, %tk, %ze)
+      yield (continue = true, next_zl = %z2, next_ze = %z3)
+    }
+    %n0 = u64.shl<wrap>(%c, 1:u64<wrap>)
+    %n1 = u64.add<wrap>(%n0, 1:u64<wrap>)
+    %yn1 = store<N>(lin, %n0, %pos, %xn)
+    %yn2 = store<N>(lin, %n1, %filas, %yn1)
+    ; Lo que pide `el_elige`.
+    (%nj2, %nf2, %oa2, %cual, %yc, %yd, %yg) = gamma(%acaba, then = {
+      %nl = u64.add<wrap>(%np, 1:u64<wrap>)
+      %u0 = u64.add<wrap>(%nt, %m)
+      %u = u64.sub<wrap>(%u0, 1:u64<wrap>)
+      %sc1 = theta_while(max = %nl, init = %xc) |%j, %z| {
+        %i = u64.add<wrap>(%nj, %j)
+        %w = u64.add<wrap>(%u, %j)
+        %z1 = store<C>(con, %i, %w, %z)
+        yield (continue = true, next_acc = %z1)
+      }
+      %p0 = u64.mul<wrap>(%nf, 12:u64<wrap>)
+      %mp = slice.sub(pide, %p0, 12:u64<wrap>)
+      %b1 = u64.and(%que, 1:u64<wrap>)
+      %b2a = u64.shr<wrap>(%que, 1:u64<wrap>)
+      %b2 = u64.and(%b2a, 1:u64<wrap>)
+      %b4 = u64.and(%que, 4:u64<wrap>)
+      %azul = u64.ne(%b4, 0:u64<wrap>)
+      %d0 = store<D>(%mp, 0:u64<wrap>, %nj, %xd)
+      %d1 = store<D>(%mp, 1:u64<wrap>, %np, %d0)
+      %d2 = store<D>(%mp, 2:u64<wrap>, %op, %d1)
+      %d3 = store<D>(%mp, 3:u64<wrap>, %mia[6:u64<wrap>], %d2)
+      %d4 = store<D>(%mp, 4:u64<wrap>, %mia[12:u64<wrap>], %d3)
+      %d5 = store<D>(%mp, 5:u64<wrap>, %t0, %d4)
+      %d6 = store<D>(%mp, 6:u64<wrap>, %oa, %d5)
+      %d7 = store<D>(%mp, 7:u64<wrap>, %nj, %d6)
+      %d8 = store<D>(%mp, 8:u64<wrap>, %b1, %d7)
+      %d9 = store<D>(%mp, 9:u64<wrap>, %b2, %d8)
+      %g0 = u64.mul<wrap>(%nf, 3:u64<wrap>)
+      %h0 = u64.mul<wrap>(%c, 3:u64<wrap>)
+      %mr = slice.sub(rea, %g0, 3:u64<wrap>)
+      %hr = slice.sub(real, %h0, 3:u64<wrap>)
+      %e0 = store<G>(%mr, 0:u64<wrap>, %hr[0:u64<wrap>], %xg)
+      %e1 = store<G>(%mr, 1:u64<wrap>, %hr[1:u64<wrap>], %e0)
+      %e2 = store<G>(%mr, 2:u64<wrap>, %hr[2:u64<wrap>], %e1)
+      %nj1 = u64.add<wrap>(%nj, %nl)
+      %nf1 = u64.add<wrap>(%nf, 1:u64<wrap>)
+      %oa1 = u64.add<wrap>(%oa, %nl)
+      %oa3 = select(%azul, %oa1, %oa)
+      yield (%nj1, %nf1, %oa3, %nf1, %sc1, %d9, %e2)
+    }, else = {
+      yield (%nj, %nf, %oa, 0:u64<wrap>, %xc, %xd, %xg)
+    })
+    %v0 = u64.shl<wrap>(%c, 2:u64<wrap>)
+    %mv = slice.sub(va, %v0, 4:u64<wrap>)
+    %w0 = store<V>(%mv, 0:u64<wrap>, %m, %xv)
+    %w1 = store<V>(%mv, 1:u64<wrap>, %nt, %w0)
+    %w2 = store<V>(%mv, 2:u64<wrap>, %cual, %w1)
+    %w3 = store<V>(%mv, 3:u64<wrap>, %filas, %w2)
+    %nt2 = u64.add<wrap>(%nt, %filas)
+    yield (continue = %dentro, next_cota = %cota2, next_nt = %nt2, next_nj = %nj2, next_nf = %nf2, next_libres = %libres2, next_oa = %oa2, next_mal = %mal2,
+      next_xv = %w3, next_xl = %yl, next_xe = %ye, next_xc = %yc, next_xd = %yd, next_xg = %yg, next_xn = %yn2)
+  }
+  ; Las filas con logits, otra vez, para la última capa.
+  (%l8, %c8) = theta_while(max = %j9, init = (%li9, %c9)) |%j, (%zl, %zc)| {
+    (%f, %zc1) = load<C>(con, %j, %zc)
+    %f0 = u64.shl<wrap>(%f, 1:u64<wrap>)
+    %f1 = u64.add<wrap>(%f0, 1:u64<wrap>)
+    %g = u64.add<wrap>(%t9, %j)
+    %g0 = u64.shl<wrap>(%g, 1:u64<wrap>)
+    %g1 = u64.add<wrap>(%g0, 1:u64<wrap>)
+    (%a, %z1) = load<L>(fil, %f0, %zl)
+    (%b, %z2) = load<L>(fil, %f1, %z1)
+    %z3 = store<L>(fil, %g0, %a, %z2)
+    %z4 = store<L>(fil, %g1, %b, %z3)
+    yield (continue = true, next_zl = %z4, next_zc = %zc1)
+  }
+  %r0 = store<S>(res, 0:u64<wrap>, %t9, ss)
+  %r1 = store<S>(res, 1:u64<wrap>, %j9, %r0)
+  %r2 = store<S>(res, 2:u64<wrap>, %f9, %r1)
+  %r3 = store<S>(res, 3:u64<wrap>, %a9, %r2)
+  %r4 = store<S>(res, 4:u64<wrap>, %mal9, %r3)
+  return (%v9, %l8, %e9, %c8, %d9, %g9, %n9, %r4)
+}
+
+; Qué queda de cada conversación tras elegir: `ele` y `sale`, lo que dejó `el_elige`. Los tokens nuevos
+; que valen se añaden a los suyos de `tok`: hasta uno que la acaba, que no se añade, o hasta que ya no pueda escribir más.
+; Lo que propuso el borrador y no vale se olvida: la posición vuelve atrás.
+fn vu_despues<F, V, I, G, A, E, K, Q>(nc: u64<wrap>, ctx: u64<wrap>, neos: u64<wrap>,
+  ficha: slice<F, shr, u64<wrap>>, va: slice<V, shr, u64<wrap>>, pide: slice<I, shr, u64<wrap>>, ele: slice<G, shr, u64<wrap>>, sale: slice<A, shr, u32<wrap>>, eos: slice<E, shr, u32<wrap>>,
+  tok: slice<K, mut, u32<wrap>>, queda: slice<Q, mut, u64<wrap>>, sk: st<K>, sq: st<Q>) -> (sk': st<K>, sq': st<Q>)
+where disjoint(F, V, I, G, A, E, K, Q)
+{
+  (%k9, %q9) = theta_while(max = nc, init = (sk, sq)) |%c, (%xk, %xq)| {
+    %c0 = u64.shl<wrap>(%c, 4:u64<wrap>)
+    %mia = slice.sub(ficha, %c0, 16:u64<wrap>)
+    %v0 = u64.shl<wrap>(%c, 2:u64<wrap>)
+    %mv = slice.sub(va, %v0, 4:u64<wrap>)
+    %pos = cast<u64<wrap>>(%mia[0:u64<wrap>])
+    %con_n = cast<u64<wrap>>(%mia[1:u64<wrap>])
+    %lim = cast<u64<wrap>>(%mia[2:u64<wrap>])
+    %esc = cast<u64<wrap>>(%mia[3:u64<wrap>])
+    %hueco = cast<u64<wrap>>(%mia[10:u64<wrap>])
+    %ne = cast<u64<wrap>>(%mia[11:u64<wrap>])
+    %nv = cast<u64<wrap>>(%mia[12:u64<wrap>])
+    %sabe = cast<u64<wrap>>(%mia[13:u64<wrap>])
+    %m = cast<u64<wrap>>(%mv[0:u64<wrap>])
+    %fila = cast<u64<wrap>>(%mv[1:u64<wrap>])
+    %cual = cast<u64<wrap>>(%mv[2:u64<wrap>])
+    %leido = u64.add<wrap>(%pos, %m)
+    %elige = u64.gt(%cual, 0:u64<wrap>)
+    (%pos2, %motivo, %valen, %gasta, %nv2, %yk) = gamma(%elige, then = {
+      %f = u64.sub<wrap>(%cual, 1:u64<wrap>)
+      %e0 = u64.shl<wrap>(%f, 2:u64<wrap>)
+      %me = slice.sub(ele, %e0, 4:u64<wrap>)
+      %nuevos = cast<u64<wrap>>(%me[0:u64<wrap>])
+      %mal = u64.ne(%me[3:u64<wrap>], 0:u64<wrap>)
+      %p0 = u64.mul<wrap>(%f, 12:u64<wrap>)
+      %p7 = u64.add<wrap>(%p0, 7:u64<wrap>)
+      %os = cast<u64<wrap>>(pide[%p7])
+      %eo = u64.mul<wrap>(%hueco, neos)
+      %t0 = u64.mul<wrap>(%hueco, ctx)
+      %t1 = u64.add<wrap>(%t0, %con_n)
+      (%vale, %por, %zk) = theta_while(max = %nuevos, init = (0:u64<wrap>, 0:u64<wrap>, %xk)) |%i, (%vv, %pp, %s)| {
+        %j = u64.add<wrap>(%os, %i)
+        %t = cast<u32<wrap>>(sale[%j])
+        %es = call vu_esta<E>(eos, %eo, %ne, %t)
+        %v1 = u64.add<wrap>(%i, 1:u64<wrap>)
+        %s2 = gamma(%es, then = {
+          yield %s
+        }, else = {
+          %h = u64.add<wrap>(%t1, %i)
+          %s1 = store<K>(tok, %h, %t, %s)
+          yield %s1
+        })
+        %e1 = u64.add<wrap>(%esc, %v1)
+        %llega = u64.ge(%e1, %lim)
+        %m2 = select(%llega, 2:u64<wrap>, 0:u64<wrap>)
+        %m1 = select(%es, 1:u64<wrap>, %m2)
+        %sigue = u64.eq(%m1, 0:u64<wrap>)
+        yield (continue = %sigue, next_vv = %v1, next_pp = %m1, next_s = %s2)
+      }
+      ; Lo leído, sin el último de los elegidos, que se leerá en la vuelta siguiente.
+      %a = u64.add<wrap>(%leido, %vale)
+      %b = u64.sub<wrap>(%a, 1:u64<wrap>)
+      %por2 = select(%mal, 3:u64<wrap>, %por)
+      %g = cast<u64<wrap>>(%me[1:u64<wrap>])
+      %w = cast<u64<wrap>>(%me[2:u64<wrap>])
+      yield (%b, %por2, %vale, %g, %w, %zk)
+    }, else = {
+      yield (%leido, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %nv, %xk)
+    })
+    %de = u64.max(%sabe, %pos)
+    %hay = u64.gt(%pos2, %de)
+    %cu = u64.sub<wrap>(%pos2, %de)
+    %cuantas = select(%hay, %cu, 0:u64<wrap>)
+    %o0 = u64.add<wrap>(%fila, %de)
+    %ofila = u64.sub<wrap>(%o0, %pos)
+    %q0 = u64.shl<wrap>(%c, 3:u64<wrap>)
+    %mq = slice.sub(queda, %q0, 8:u64<wrap>)
+    %w0 = store<Q>(%mq, 0:u64<wrap>, %pos2, %xq)
+    %w1 = store<Q>(%mq, 1:u64<wrap>, %motivo, %w0)
+    %w2 = store<Q>(%mq, 2:u64<wrap>, %valen, %w1)
+    %w3 = store<Q>(%mq, 3:u64<wrap>, %gasta, %w2)
+    %w4 = store<Q>(%mq, 4:u64<wrap>, %nv2, %w3)
+    %w5 = store<Q>(%mq, 5:u64<wrap>, %ofila, %w4)
+    %w6 = store<Q>(%mq, 6:u64<wrap>, %cuantas, %w5)
+    yield (continue = true, next_xk = %yk, next_xq = %w6)
+  }
+  return (%k9, %q9)
+}
+
+; Que quepan en las cachés las posiciones de `lin`, (desde, cuántas) por conversación. `cac`, por conversación
+; y capa: dónde estaría en la memoria la posición 0 de las claves y de los valores, y la primera que guarda.
+; `cabe`: cuántas posiciones caben, por conversación y capa. `ven`: la ventana de cada capa (0, sin ella). Donde
+; no quepan, lo que se ve desde ahí, con `vuelve` posiciones más y desde un múltiplo de `trozo`, pasa al
+; principio: `cac` queda como si ya estuviera y `mov` dice qué hay que copiar (`vu_mueve`). `fila`: cuánto mide una
+; posición. Con `mira`, comprueba que aún está lo que se ve. `res`: 0 cuántas copias, 1 qué falla (1, ya no está; 2,
+; no caben).
+fn vu_cabe<N, W, B, C, M, S>(nc: u64<wrap>, nl: u64<wrap>, vuelve: u64<wrap>, trozo: u64<wrap>, fila: u64<wrap>, mira: bool,
+  lin: slice<N, shr, u64<wrap>>, ven: slice<W, shr, u64<wrap>>, cabe: slice<B, shr, u64<wrap>>, cac: slice<C, mut, u64<wrap>>, mov: slice<M, mut, u64<wrap>>, res: slice<S, mut, u64<wrap>>,
+  sc: st<C>, sm: st<M>, ss: st<S>) -> (sc': st<C>, sm': st<M>, ss': st<S>)
+where disjoint(N, W, B, C, M, S)
+{
+  %tot = u64.mul<wrap>(nc, nl)
+  (%n9, %f9, %c9, %m9) = theta_while(max = %tot, init = (0:u64<wrap>, 0:u64<wrap>, sc, sm)) |%i, (%nm, %mal, %xc, %xm)| {
+    %c = u64.div<wrap>(%i, nl)
+    %l = u64.rem<wrap>(%i, nl)
+    %n0 = u64.shl<wrap>(%c, 1:u64<wrap>)
+    %n1 = u64.add<wrap>(%n0, 1:u64<wrap>)
+    %pos = cast<u64<wrap>>(lin[%n0])
+    %n = cast<u64<wrap>>(lin[%n1])
+    %w = cast<u64<wrap>>(ven[%l])
+    %cap = cast<u64<wrap>>(cabe[%i])
+    %t0 = u64.mul<wrap>(%i, 3:u64<wrap>)
+    %t1 = u64.add<wrap>(%t0, 1:u64<wrap>)
+    %t2 = u64.add<wrap>(%t0, 2:u64<wrap>)
+    (%k0, %x1) = load<C>(cac, %t0, %xc)
+    (%v0, %x2) = load<C>(cac, %t1, %x1)
+    (%base, %x3) = load<C>(cac, %t2, %x2)
+    %p1 = u64.add<wrap>(%pos, 1:u64<wrap>)
+    %bw = u64.add<wrap>(%base, %w)
+    %va = u64.eq(%n, 0:u64<wrap>)
+    ; Lo que se ve desde `pos` empieza en pos + 1 - w.
+    %olvida0 = u64.lt(%p1, %bw)
+    %olvida1 = u64.gt(%base, 0:u64<wrap>)
+    %olvida2 = bool.and(%olvida0, %olvida1)
+    %olvida = bool.and(%olvida2, mira)
+    %fin = u64.add<wrap>(%pos, %n)
+    %ocupa = u64.sub<wrap>(%fin, %base)
+    %entra = u64.le(%ocupa, %cap)
+    %nada = bool.or(%entra, %va)
+    (%nm2, %mal2, %y3, %ym) = gamma(%nada, then = {
+      yield (%nm, 0:u64<wrap>, %x3, %xm)
+    }, else = {
+      %wv = u64.add<wrap>(%w, vuelve)
+      %ma = u64.max(%p1, %wv)
+      %d = u64.sub<wrap>(%ma, %wv)
+      %q = u64.div<wrap>(%d, trozo)
+      %nb = u64.mul<wrap>(%q, trozo)
+      %oc = u64.sub<wrap>(%fin, %nb)
+      %e1 = u64.gt(%oc, %cap)
+      %dos = u64.shl<wrap>(%nb, 1:u64<wrap>)
+      %pb = u64.add<wrap>(%pos, %base)
+      %pisa = u64.lt(%dos, %pb)
+      %hay = u64.gt(%pos, %nb)
+      %e2 = bool.and(%pisa, %hay)
+      %e3 = u64.eq(%w, 0:u64<wrap>)
+      %e4 = bool.or(%e1, %e2)
+      %falla = bool.or(%e4, %e3)
+      (%a, %b, %s3, %s4) = gamma(%falla, then = {
+        yield (%nm, 2:u64<wrap>, %x3, %xm)
+      }, else = {
+        %cu = u64.sub<wrap>(%pos, %nb)
+        %largo0 = u64.mul<wrap>(%cu, fila)
+        %largo = select(%hay, %largo0, 0:u64<wrap>)
+        %de = u64.mul<wrap>(%nb, fila)
+        %a = u64.mul<wrap>(%base, fila)
+        %atras = u64.sub<wrap>(%a, %de)
+        %kd = u64.add<wrap>(%k0, %de)
+        %ka = u64.add<wrap>(%k0, %a)
+        %vd = u64.add<wrap>(%v0, %de)
+        %vaa = u64.add<wrap>(%v0, %a)
+        %m1 = call vu_apunta<M>(mov, %nm, %kd, %ka, %largo, %xm)
+        %nm1 = u64.add<wrap>(%nm, 1:u64<wrap>)
+        %m2 = call vu_apunta<M>(mov, %nm1, %vd, %vaa, %largo, %m1)
+        %nm3 = u64.add<wrap>(%nm, 2:u64<wrap>)
+        %k1 = u64.add<wrap>(%k0, %atras)
+        %v1 = u64.add<wrap>(%v0, %atras)
+        %z1 = store<C>(cac, %t0, %k1, %x3)
+        %z2 = store<C>(cac, %t1, %v1, %z1)
+        %z3 = store<C>(cac, %t2, %nb, %z2)
+        yield (%nm3, 0:u64<wrap>, %z3, %m2)
+      })
+      yield (%a, %b, %s3, %s4)
+    })
+    %no_va = bool.not(%va)
+    %olv = bool.and(%olvida, %no_va)
+    %mal3 = select(%olv, 1:u64<wrap>, %mal2)
+    %sigue = u64.eq(%mal3, 0:u64<wrap>)
+    yield (continue = %sigue, next_nm = %nm2, next_mal = %mal3, next_xc = %y3, next_xm = %ym)
+  }
+  %r0 = store<S>(res, 0:u64<wrap>, %n9, ss)
+  %r1 = store<S>(res, 1:u64<wrap>, %f9, %r0)
+  return (%c9, %m9, %r1)
+}
+
+; Una copia: de dónde, a dónde y cuánto.
+fn vu_apunta<M>(mov: slice<M, mut, u64<wrap>>, i: u64<wrap>, de: u64<wrap>, a: u64<wrap>, n: u64<wrap>, sm: st<M>) -> (sm': st<M>)
+{
+  %m0 = u64.mul<wrap>(i, 3:u64<wrap>)
+  %m1 = u64.add<wrap>(%m0, 1:u64<wrap>)
+  %m2 = u64.add<wrap>(%m0, 2:u64<wrap>)
+  %s1 = store<M>(mov, %m0, de, sm)
+  %s2 = store<M>(mov, %m1, a, %s1)
+  %s3 = store<M>(mov, %m2, n, %s2)
+  return (%s3)
+}
+
+; Una conversación recién abierta, `cac`, como otra que ha leído `pos` posiciones, `otra`: qué hay que copiar.
+; Lo demás, como en `vu_cabe`, de una conversación. Falla con 1 si le falta el principio y en la nueva cabe entero, o si
+; ya no está lo que se ve desde `pos`, y con 2 si no cabe.
+fn vu_prefijo<O, W, B, C, M, S>(nl: u64<wrap>, pos: u64<wrap>, ctx: u64<wrap>, fila: u64<wrap>, mira: bool,
+  otra: slice<O, shr, u64<wrap>>, ven: slice<W, shr, u64<wrap>>, cabe: slice<B, shr, u64<wrap>>, cac: slice<C, mut, u64<wrap>>, mov: slice<M, mut, u64<wrap>>, res: slice<S, mut, u64<wrap>>,
+  sc: st<C>, sm: st<M>, ss: st<S>) -> (sc': st<C>, sm': st<M>, ss': st<S>)
+where disjoint(O, W, B, C, M, S)
+{
+  (%n9, %f9, %c9, %m9) = theta_while(max = nl, init = (0:u64<wrap>, 0:u64<wrap>, sc, sm)) |%l, (%nm, %mal, %xc, %xm)| {
+    %t0 = u64.mul<wrap>(%l, 3:u64<wrap>)
+    %t1 = u64.add<wrap>(%t0, 1:u64<wrap>)
+    %t2 = u64.add<wrap>(%t0, 2:u64<wrap>)
+    %ok = cast<u64<wrap>>(otra[%t0])
+    %ov = cast<u64<wrap>>(otra[%t1])
+    %ob = cast<u64<wrap>>(otra[%t2])
+    %w = cast<u64<wrap>>(ven[%l])
+    %cap = cast<u64<wrap>>(cabe[%l])
+    (%k0, %x1) = load<C>(cac, %t0, %xc)
+    (%v0, %x2) = load<C>(cac, %t1, %x1)
+    (%b0, %x3) = load<C>(cac, %t2, %x2)
+    %hayb = u64.gt(%ob, 0:u64<wrap>)
+    %entera = u64.ge(%cap, ctx)
+    %f1 = bool.and(%hayb, %entera)
+    %p1 = u64.add<wrap>(pos, 1:u64<wrap>)
+    %bw = u64.add<wrap>(%ob, %w)
+    %f2a = u64.lt(%p1, %bw)
+    %f2 = bool.and(%hayb, %f2a)
+    %f3 = bool.or(%f1, %f2)
+    %f = bool.and(%f3, mira)
+    %pm = u64.max(pos, %ob)
+    %cu = u64.sub<wrap>(%pm, %ob)
+    %g = u64.gt(%cu, %cap)
+    %m1 = select(%g, 2:u64<wrap>, 0:u64<wrap>)
+    %m2 = select(%f, 1:u64<wrap>, %m1)
+    %largo = u64.mul<wrap>(%cu, fila)
+    %de = u64.mul<wrap>(%ob, fila)
+    %a = u64.mul<wrap>(%b0, fila)
+    %atras = u64.sub<wrap>(%a, %de)
+    %kd = u64.add<wrap>(%ok, %de)
+    %ka = u64.add<wrap>(%k0, %a)
+    %vd = u64.add<wrap>(%ov, %de)
+    %va = u64.add<wrap>(%v0, %a)
+    %s1 = call vu_apunta<M>(mov, %nm, %kd, %ka, %largo, %xm)
+    %nm1 = u64.add<wrap>(%nm, 1:u64<wrap>)
+    %s2 = call vu_apunta<M>(mov, %nm1, %vd, %va, %largo, %s1)
+    %nm2 = u64.add<wrap>(%nm, 2:u64<wrap>)
+    %k1 = u64.add<wrap>(%k0, %atras)
+    %v1 = u64.add<wrap>(%v0, %atras)
+    %z1 = store<C>(cac, %t0, %k1, %x3)
+    %z2 = store<C>(cac, %t1, %v1, %z1)
+    %z3 = store<C>(cac, %t2, %ob, %z2)
+    %sigue = u64.eq(%m2, 0:u64<wrap>)
+    yield (continue = %sigue, next_nm = %nm2, next_mal = %m2, next_xc = %z3, next_xm = %s2)
+  }
+  %r0 = store<S>(res, 0:u64<wrap>, %n9, ss)
+  %r1 = store<S>(res, 1:u64<wrap>, %f9, %r0)
+  return (%c9, %m9, %r1)
+}
+
+; o = d, dos zonas seguidas de la memoria de las cachés. De dos en dos elementos de 16 bits, como en Python.
+fn vu_copia<X, Y>(d: slice<X, mut, f16<ieee754>>, o: slice<Y, mut, f16<ieee754>>, sx: st<X>, sy: st<Y>) -> (sx': st<X>, sy': st<Y>)
+where disjoint(X, Y)
+{
+  (%a, %ta) = region.view<X -> VX, f32<ieee754>>(d, sx)
+  (%b, %tb) = region.view<Y -> VY, f32<ieee754>>(o, sy)
+  (%tb1, %ta1) = call q35_copy<VX, VY>(%a, %b, %tb) lend(%ta)
+  %s1 = region.unview<VX -> X>(%ta1)
+  %s2 = region.unview<VY -> Y>(%tb1)
+  return (%s1, %s2)
+}
+
+; Hace las `n` copias de `mov` dentro de `kv`. Ninguna se pisa a sí misma, así que se pueden repetir.
+fn vu_mueve<M, K>(n: u64<wrap>, mov: slice<M, shr, u64<wrap>>, kv: slice<K, mut, f16<ieee754>>, sk: st<K>) -> (sk': st<K>)
+where disjoint(M, K)
+{
+  %s9 = theta_while(max = n, init = sk) |%i, %s| {
+    %m0 = u64.mul<wrap>(%i, 3:u64<wrap>)
+    %m1 = u64.add<wrap>(%m0, 1:u64<wrap>)
+    %m2 = u64.add<wrap>(%m0, 2:u64<wrap>)
+    %de = cast<u64<wrap>>(mov[%m0])
+    %a = cast<u64<wrap>>(mov[%m1])
+    %l = cast<u64<wrap>>(mov[%m2])
+    %algo = u64.gt(%l, 0:u64<wrap>)
+    %s1 = gamma(%algo, then = {
+      %atras = u64.lt(%a, %de)
+      %sb = gamma(%atras, then = {
+        (%x, %y, %sx, %sy) = region.split<K -> A1, B1>(kv, %de, %s)
+        %o = slice.sub(%x, %a, %l)
+        %d = slice.sub(%y, 0:u64<wrap>, %l)
+        (%sx1, %sy1) = call vu_copia<B1, A1>(%d, %o, %sy, %sx)
+        %j = region.join<A1, B1 -> K>(%sy1, %sx1)
+        yield %j
+      }, else = {
+        (%x, %y, %sx, %sy) = region.split<K -> A2, B2>(kv, %a, %s)
+        %d = slice.sub(%x, %de, %l)
+        %o = slice.sub(%y, 0:u64<wrap>, %l)
+        (%sx1, %sy1) = call vu_copia<A2, B2>(%d, %o, %sx, %sy)
+        %j = region.join<A2, B2 -> K>(%sx1, %sy1)
+        yield %j
+      })
+      yield %sb
+    }, else = {
+      yield %s
+    })
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}

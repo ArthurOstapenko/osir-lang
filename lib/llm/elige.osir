@@ -1,0 +1,1106 @@
+module osir.llm.elige v1
+
+; Elegir el token: el mayor, o con temperatura, top-k, top-p y presencia; y comprobar lo que
+; propuso un borrador (engine/muestreo.py y engine/especula.py, que son la referencia).
+; El número al azar lo da quien llama: con el mismo número sale el mismo token que en Python,
+; salvo que caiga en el borde entre dos tokens y lo decida el redondeo.
+;
+; No ordena el vocabulario. Los tokens van de mayor a menor logit y, a igualdad, por su número.
+; Para saber cuál es el primero que llega a una probabilidad (o el k-ésimo), los reparte en 256
+; tramos de logit, suma cada uno y afina solo el tramo que la cruza. Todo en f64, como NumPy.
+;
+; Memoria de trabajo, de quien llama: `w`, los logits acabados, y `pr`, su probabilidad sin
+; normalizar (uno por token); `bm`, el mayor de cada 64; `his`, los tramos (4 × 256: suma,
+; cuántos, menor y mayor); `ca`, los candidatos (uno por token).
+
+; tanh en f64 a partir de exp, redondeada a f32.
+fn el_tanh<>(x: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %d = cast<f64<ieee754>>(x)
+  %d2 = f64.add<ieee754>(%d, %d)
+  %d3 = f64.min<ieee754>(%d2, 100.0:f64<ieee754>)
+  %d4 = f64.max<ieee754>(%d3, -100.0:f64<ieee754>)
+  %da = cast<f64<approx(eps=0.00000000000001)>>(%d4)
+  %e0 = f64.exp<approx(eps=0.00000000000001)>(%da)
+  %e = cast<f64<ieee754>>(%e0)
+  %n = f64.sub<ieee754>(%e, 1.0:f64<ieee754>)
+  %m = f64.add<ieee754>(%e, 1.0:f64<ieee754>)
+  %q = f64.div<ieee754>(%n, %m)
+  %y = cast<f32<ieee754>>(%q)
+  return (%y)
+}
+
+; Los logits con la escala y el tope del modelo (`el_acabado`).
+fn el_acaba<Z, W>(z: slice<Z, shr, f32<ieee754>>, w: slice<W, mut, f64<ieee754>>, mult: f32<ieee754>, tope: f32<ieee754>, sw: st<W>) -> (sw': st<W>)
+where disjoint(Z, W), len(z) == len(w)
+{
+  %con = f32.gt(tope, 0.0:f32<ieee754>)
+  %s1 = gamma(%con, then = {
+    %s = par_for<W>(out = (w, sw)) |%i| {
+      %e = call el_acabado<>(z[%i], mult, tope)
+      yield %e
+    }
+    yield %s
+  }, else = {
+    %s = par_for<W>(out = (w, sw)) |%i| {
+      %e = call el_acabado<>(z[%i], mult, 0.0:f32<ieee754>)
+      yield %e
+    }
+    yield %s
+  })
+  return (%s1)
+}
+
+; Resta `pres` a los tokens de `vis`.
+fn el_penaliza<W, I>(w: slice<W, mut, f64<ieee754>>, vis: slice<I, shr, u32<wrap>>, pres: f64<ieee754>, sw: st<W>) -> (sw': st<W>)
+where disjoint(W, I)
+{
+  %n = slice.len(vis)
+  %s1 = theta_while(max = %n, init = sw) |%k, %s| {
+    %t = cast<u64<wrap>>(vis[%k])
+    (%a, %s2) = load<W>(w, %t, %s)
+    %b = f64.sub<ieee754>(%a, pres)
+    %s3 = store<W>(w, %t, %b, %s2)
+    yield (continue = true, next_acc = %s3)
+  }
+  return (%s1)
+}
+
+fn el_bloques<W, B>(w: slice<W, shr, f64<ieee754>>, bm: slice<B, mut, f64<ieee754>>, sb: st<B>) -> (sb': st<B>)
+where disjoint(W, B)
+{
+  %n = slice.len(w)
+  %s1 = par_for<B>(out = (bm, sb)) |%b| {
+    %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+    %i1 = u64.add<wrap>(%i0, 64:u64<wrap>)
+    %i2 = u64.min(%i1, %n)
+    %m = fold<max, f64<ieee754>>(%i0..%i2, init = -10000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+      yield w[%i]
+    }
+    yield %m
+  }
+  return (%s1)
+}
+
+fn el_masas<W, P>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, mut, f64<ieee754>>, m: f64<ieee754>, t: f64<ieee754>, sp: st<P>) -> (sp': st<P>)
+where disjoint(W, P), len(w) == len(pr)
+{
+  %s1 = par_for<P>(out = (pr, sp)) |%i| {
+    %a = f64.sub<ieee754>(w[%i], m)
+    %b = f64.div<ieee754>(%a, t)
+    %c = cast<f64<approx(eps=0.00000000000001)>>(%b)
+    %d = f64.exp<approx(eps=0.00000000000001)>(%c)
+    %e = cast<f64<ieee754>>(%d)
+    yield %e
+  }
+  return (%s1)
+}
+
+fn el_suma<P>(pr: slice<P, shr, f64<ieee754>>) -> (s: f64<ieee754>)
+{
+  %n = slice.len(pr)
+  %s = fold<+, f64<reassoc(ulp=4)>>(0:u64<wrap>..%n, init = 0.0:f64<reassoc(ulp=4)>) |%i| {
+    %a = cast<f64<reassoc(ulp=4)>>(pr[%i])
+    yield %a
+  }
+  %r = cast<f64<ieee754>>(%s)
+  return (%r)
+}
+
+; El primer token con el mayor logit; si hay un NaN, el primer NaN.
+fn el_mayor<Z>(z: slice<Z, shr, f32<ieee754>>) -> (t: u64<wrap>)
+{
+  %n = slice.len(z)
+  ; Conserva el primer bloque con el máximo. Solo en él hay que buscar el índice.
+  %menos_inf = f32.from_bits<ieee754>(4286578688:u32<wrap>)
+  ; Un empate conserva el bloque anterior, también con ceros de signo distinto.
+  ; El primer bloque con NaN gana siempre y termina el recorrido.
+  (%m, %base) = theta_while(max = %n, init = (%menos_inf, 0:u64<wrap>)) |%k, (%mejor, %pos)| {
+    %a = u64.mul<wrap>(%k, 1024:u64<wrap>)
+    %resto = u64.sub<wrap>(%n, %a)
+    %l = u64.min(%resto, 1024:u64<wrap>)
+    %fin = u64.add<wrap>(%a, %l)
+    %v = fold<max, f32<ieee754>>(%a..%fin, init = %menos_inf) |%i| {
+      yield z[%i]
+    }
+    %nan = f32.ne(%v, %v)
+    %mayor = f32.gt(%v, %mejor)
+    %gana = bool.or(%nan, %mayor)
+    %m1 = select(%gana, %v, %mejor)
+    %p1 = select(%gana, %a, %pos)
+    %mas = u64.lt(%fin, %n)
+    %numero = bool.not(%nan)
+    %sigue = bool.and(%mas, %numero)
+    yield (continue = %sigue, next_mejor = %m1, next_pos = %p1)
+  }
+  %faltan = u64.sub<wrap>(%n, %base)
+  %cuantos = u64.min(%faltan, 1024:u64<wrap>)
+  ; El desplazamiento es menor que 1024 aunque el índice global sea de 64 bits.
+  %primero = fold<min, u32<wrap>>(0:u64<wrap>..%cuantos, init = 1024:u32<wrap>) |%i| {
+    %j = u64.add<wrap>(%base, %i)
+    %x = cast<f32<ieee754>>(z[%j])
+    %igual = f32.eq(%x, %m)
+    %nan = f32.ne(%x, %x)
+    %vale = bool.or(%igual, %nan)
+    %offset = cast<u32<wrap>>(%i)
+    %r = select(%vale, %offset, 1024:u32<wrap>)
+    yield %r
+  }
+  %d = cast<u64<wrap>>(%primero)
+  %indice = u64.add<wrap>(%base, %d)
+  %vacio = u64.eq(%n, 0:u64<wrap>)
+  %r = select(%vacio, 0:u64<wrap>, %indice)
+  return (%r)
+}
+
+; Lo mismo con el máximo de cada 64, `mz`, que ya calculó la GPU: solo se recorren los 64 del primero que
+; lo tiene. Si ahí no está, porque son menores que el inicial de `llm_attn_chunk_max`, la fila entera.
+fn el_mayor_trozos<Z, M>(z: slice<Z, shr, f32<ieee754>>, mz: slice<M, shr, f32<ieee754>>) -> (t: u64<wrap>)
+{
+  %n = slice.len(z)
+  %c = call el_mayor<M>(mz)
+  %m = cast<f32<ieee754>>(mz[%c])
+  %i0 = u64.shl<wrap>(%c, 6:u64<wrap>)
+  %i1 = u64.add<wrap>(%i0, 64:u64<wrap>)
+  %i2 = u64.min(%i1, %n)
+  %t = fold<min, u64<wrap>>(%i0..%i2, init = %n) |%i| {
+    %v = cast<f32<ieee754>>(z[%i])
+    %e = f32.eq(%v, %m)
+    %f = f32.ne(%v, %v)
+    %g = bool.or(%e, %f)
+    %h = select(%g, %i, %n)
+    yield %h
+  }
+  %esta = u64.lt(%t, %n)
+  %r = gamma(%esta, then = {
+    yield %t
+  }, else = {
+    %a = call el_mayor<Z>(z)
+    yield %a
+  })
+  return (%r)
+}
+
+; En qué tramo cae un logit: 0, los más cercanos a `hi`; 255, todo lo que quede más abajo.
+fn el_tramo<>(v: f64<ieee754>, hi: f64<ieee754>, inv: f64<ieee754>) -> (g: u64<wrap>)
+{
+  %a = f64.sub<ieee754>(hi, v)
+  %b = f64.mul<ieee754>(%a, inv)
+  %c = f64.min<ieee754>(%b, 255.0:f64<ieee754>)
+  %g = cast<u64<sat>>(%c)
+  %h = cast<u64<wrap>>(%g)
+  return (%h)
+}
+
+fn el_limpia<N>(his: slice<N, mut, f64<ieee754>>, sn: st<N>) -> (sn': st<N>)
+{
+  %s1 = par_for<N>(out = (his, sn)) |%i| {
+    %a = u64.shr<wrap>(%i, 8:u64<wrap>)
+    %e2 = u64.eq(%a, 2:u64<wrap>)
+    %e3 = u64.eq(%a, 3:u64<wrap>)
+    %b = select(%e2, 10000000000000000000000000000000000000000.0:f64<ieee754>, 0.0:f64<ieee754>)
+    %c = select(%e3, -10000000000000000000000000000000000000000.0:f64<ieee754>, %b)
+    yield %c
+  }
+  return (%s1)
+}
+
+; Apunta un token de logit `v` y masa `p` en su tramo.
+fn el_apunta<N>(his: slice<N, mut, f64<ieee754>>, g: u64<wrap>, v: f64<ieee754>, p: f64<ieee754>, sn: st<N>) -> (sn': st<N>)
+{
+  %g1 = u64.add<wrap>(g, 256:u64<wrap>)
+  %g2 = u64.add<wrap>(g, 512:u64<wrap>)
+  %g3 = u64.add<wrap>(g, 768:u64<wrap>)
+  (%a, %s1) = load<N>(his, g, sn)
+  %a1 = f64.add<ieee754>(%a, p)
+  %s2 = store<N>(his, g, %a1, %s1)
+  (%b, %s3) = load<N>(his, %g1, %s2)
+  %b1 = f64.add<ieee754>(%b, 1.0:f64<ieee754>)
+  %s4 = store<N>(his, %g1, %b1, %s3)
+  (%c, %s5) = load<N>(his, %g2, %s4)
+  %c1 = f64.min<ieee754>(%c, v)
+  %s6 = store<N>(his, %g2, %c1, %s5)
+  (%d, %s7) = load<N>(his, %g3, %s6)
+  %d1 = f64.max<ieee754>(%d, v)
+  %s8 = store<N>(his, %g3, %d1, %s7)
+  return (%s8)
+}
+
+; ¿Se ha llegado? `modo`: 0, masa >= x; 1, masa > x; 2, cuántos >= x.
+fn el_llega<>(m: f64<ieee754>, c: f64<ieee754>, x: f64<ieee754>, modo: u64<wrap>) -> (si: bool)
+{
+  %e2 = u64.eq(modo, 2:u64<wrap>)
+  %a = select(%e2, c, m)
+  %ge = f64.ge(%a, x)
+  %gt = f64.gt(%a, x)
+  %e1 = u64.eq(modo, 1:u64<wrap>)
+  %s = select(%e1, %gt, %ge)
+  return (%s)
+}
+
+; El primer tramo de los `n` primeros con el que se llega a x, y lo que suman los de antes. Si con
+; ninguno, el último con masa: solo pasa por el redondeo. `hay` dice si se llegó.
+fn el_cruza<N>(his: slice<N, shr, f64<ieee754>>, n: u64<wrap>, m0: f64<ieee754>, c0: f64<ieee754>, x: f64<ieee754>, modo: u64<wrap>)
+  -> (g: u64<wrap>, m1: f64<ieee754>, c1: f64<ieee754>, hay: bool)
+{
+  (%g, %m, %c, %ug, %um, %uc, %h) = theta_while(max = n, init = (0:u64<wrap>, m0, c0, 0:u64<wrap>, m0, c0, false)) |%k, (%g, %m, %c, %ug, %um, %uc, %h)| {
+    %k1 = u64.add<wrap>(%k, 256:u64<wrap>)
+    %pm = cast<f64<ieee754>>(his[%k])
+    %m2 = f64.add<ieee754>(%m, %pm)
+    %c2 = f64.add<ieee754>(%c, his[%k1])
+    %con = f64.gt(his[%k1], 0.0:f64<ieee754>)
+    %l0 = call el_llega<>(%m2, %c2, x, modo)
+    %l = bool.and(%l0, %con)
+    %pos = f64.gt(%pm, 0.0:f64<ieee754>)
+    %ug2 = select(%pos, %k, %ug)
+    %um2 = select(%pos, %m, %um)
+    %uc2 = select(%pos, %c, %uc)
+    %g3 = select(%l, %k, %ug2)
+    %m3 = select(%l, %m, %m2)
+    %c3 = select(%l, %c, %c2)
+    %sigue = bool.not(%l)
+    yield (continue = %sigue, next_g = %g3, next_m = %m3, next_c = %c3, next_ug = %ug2, next_um = %um2, next_uc = %uc2, next_h = %l)
+  }
+  %mr = select(%h, %m, %um)
+  %cr = select(%h, %c, %uc)
+  return (%g, %mr, %cr, %h)
+}
+
+; El primer reparto: todos los tokens, saltando los bloques que quedan enteros en el último tramo,
+; que no se apunta.
+fn el_reparte<W, P, B, N>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, hi: f64<ieee754>, inv: f64<ieee754>, sn: st<N>) -> (sn': st<N>)
+where disjoint(W, N), disjoint(P, N), disjoint(B, N), len(w) == len(pr)
+{
+  %n = slice.len(w)
+  %nb = slice.len(bm)
+  %s0 = call el_limpia<N>(his, sn)
+  %s1 = theta_while(max = %nb, init = %s0) |%b, %s| {
+    %mb = cast<f64<ieee754>>(bm[%b])
+    %g = call el_tramo<>(%mb, hi, inv)
+    %cae = u64.lt(%g, 255:u64<wrap>)
+    %sb = gamma(%cae, then = {
+      %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+      %q = u64.sub<wrap>(%n, %i0)
+      %l = u64.min(%q, 64:u64<wrap>)
+      %sc = theta_while(max = %l, init = %s) |%k, %t| {
+        %i = u64.add<wrap>(%i0, %k)
+        %v = cast<f64<ieee754>>(w[%i])
+        %p = cast<f64<ieee754>>(pr[%i])
+        %h = call el_tramo<>(%v, hi, inv)
+        %d = u64.lt(%h, 255:u64<wrap>)
+        %t2 = gamma(%d, then = {
+          %t3 = call el_apunta<N>(his, %h, %v, %p, %t)
+          yield %t3
+        }, else = {
+          yield %t
+        })
+        yield (continue = true, next_acc = %t2)
+      }
+      yield %sc
+    }, else = {
+      yield %s
+    })
+    yield (continue = true, next_acc = %sb)
+  }
+  return (%s1)
+}
+
+; Los tokens con logit entre `lo` y `hi`, los dos incluidos, a `ca`, por su número.
+fn el_junta<W, B, A>(w: slice<W, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>, lo: f64<ieee754>, hi: f64<ieee754>, sa: st<A>) -> (n: u64<wrap>, sa': st<A>)
+where disjoint(W, A), disjoint(B, A), len(w) == len(ca)
+{
+  %n = slice.len(w)
+  %nb = slice.len(bm)
+  (%m, %s1) = theta_while(max = %nb, init = (0:u64<wrap>, sa)) |%b, (%m, %s)| {
+    %cae = f64.ge(bm[%b], lo)
+    (%m1, %sb) = gamma(%cae, then = {
+      %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+      %q = u64.sub<wrap>(%n, %i0)
+      %l = u64.min(%q, 64:u64<wrap>)
+      (%m2, %sc) = theta_while(max = %l, init = (%m, %s)) |%k, (%a, %t)| {
+        %i = u64.add<wrap>(%i0, %k)
+        %v = cast<f64<ieee754>>(w[%i])
+        %e = f64.ge(%v, lo)
+        %f = f64.le(%v, hi)
+        %d = bool.and(%e, %f)
+        (%a2, %t2) = gamma(%d, then = {
+          %i32 = cast<u32<wrap>>(%i)
+          %t3 = store<A>(ca, %a, %i32, %t)
+          %a3 = u64.add<wrap>(%a, 1:u64<wrap>)
+          yield (%a3, %t3)
+        }, else = {
+          yield (%a, %t)
+        })
+        yield (continue = true, next_a = %a2, next_t = %t2)
+      }
+      yield (%m2, %sc)
+    }, else = {
+      yield (%m, %s)
+    })
+    yield (continue = true, next_m = %m1, next_s = %sb)
+  }
+  return (%m, %s1)
+}
+
+; Un reparto de los `n` candidatos de `ca`, todos con logit entre los dos extremos.
+fn el_reparte_ca<W, P, A, N>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, ca: slice<A, shr, u32<wrap>>, n: u64<wrap>, his: slice<N, mut, f64<ieee754>>, hi: f64<ieee754>, inv: f64<ieee754>, sn: st<N>) -> (sn': st<N>)
+where disjoint(W, N), disjoint(P, N), disjoint(A, N)
+{
+  %s0 = call el_limpia<N>(his, sn)
+  %s1 = theta_while(max = n, init = %s0) |%k, %s| {
+    %i = cast<u64<wrap>>(ca[%k])
+    %v = cast<f64<ieee754>>(w[%i])
+    %p = cast<f64<ieee754>>(pr[%i])
+    %g = call el_tramo<>(%v, hi, inv)
+    %s2 = call el_apunta<N>(his, %g, %v, %p, %s)
+    yield (continue = true, next_acc = %s2)
+  }
+  return (%s1)
+}
+
+; Deja en `ca` solo los que están entre `lo` y `hi`, en el mismo orden.
+fn el_filtra<W, A>(w: slice<W, shr, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>, n: u64<wrap>, lo: f64<ieee754>, hi: f64<ieee754>, sa: st<A>) -> (m: u64<wrap>, sa': st<A>)
+where disjoint(W, A)
+{
+  (%m, %s1) = theta_while(max = n, init = (0:u64<wrap>, sa)) |%k, (%m, %s)| {
+    (%c, %s2) = load<A>(ca, %k, %s)
+    %i = cast<u64<wrap>>(%c)
+    %v = cast<f64<ieee754>>(w[%i])
+    %e = f64.ge(%v, lo)
+    %f = f64.le(%v, hi)
+    %d = bool.and(%e, %f)
+    %s3 = store<A>(ca, %m, %c, %s2)
+    %m1 = u64.add<wrap>(%m, 1:u64<wrap>)
+    %m2 = select(%d, %m1, %m)
+    yield (continue = true, next_m = %m2, next_s = %s3)
+  }
+  return (%m, %s1)
+}
+
+; Recorre los candidatos de uno en uno hasta llegar a x. Con el mismo logit todos, por su número; si
+; no, buscando cada vez el siguiente mayor, que con pocos es más rápido que ordenarlos.
+fn el_anda<W, P, A>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, ca: slice<A, shr, u32<wrap>>, n: u64<wrap>, iguales: bool, m0: f64<ieee754>, c0: f64<ieee754>, x: f64<ieee754>, modo: u64<wrap>)
+  -> (i: u64<wrap>, v: f64<ieee754>, m: f64<ieee754>)
+{
+  (%pi, %pv, %m, %c, %ui, %uv, %um, %h) = theta_while(max = n, init = (0:u64<wrap>, 100000000000000000000000000000000000000000.0:f64<ieee754>, m0, c0, 0:u64<wrap>, 0.0:f64<ieee754>, m0, false)) |%k, (%pi, %pv, %m, %c, %ui, %uv, %um, %h)| {
+    (%bi, %bv) = gamma(iguales, then = {
+      %i = cast<u64<wrap>>(ca[%k])
+      %v = cast<f64<ieee754>>(w[%i])
+      yield (%i, %v)
+    }, else = {
+      (%xi, %xv) = theta_while(max = n, init = (0:u64<wrap>, -100000000000000000000000000000000000000000.0:f64<ieee754>)) |%j, (%xi, %xv)| {
+        %i = cast<u64<wrap>>(ca[%j])
+        %v = cast<f64<ieee754>>(w[%i])
+        %a = f64.lt(%v, %pv)
+        %b = f64.eq(%v, %pv)
+        %d = u64.gt(%i, %pi)
+        %e = bool.and(%b, %d)
+        %f = bool.or(%a, %e)
+        %g = f64.gt(%v, %xv)
+        %q = bool.and(%f, %g)
+        %i2 = select(%q, %i, %xi)
+        %v2 = select(%q, %v, %xv)
+        yield (continue = true, next_xi = %i2, next_xv = %v2)
+      }
+      yield (%xi, %xv)
+    })
+    %p = cast<f64<ieee754>>(pr[%bi])
+    %m1 = f64.add<ieee754>(%m, %p)
+    %c1 = f64.add<ieee754>(%c, 1.0:f64<ieee754>)
+    %l = call el_llega<>(%m1, %c1, x, modo)
+    %pos = f64.gt(%p, 0.0:f64<ieee754>)
+    %ui1 = select(%pos, %bi, %ui)
+    %uv1 = select(%pos, %bv, %uv)
+    %um1 = select(%pos, %m1, %um)
+    %sigue = bool.not(%l)
+    yield (continue = %sigue, next_pi = %bi, next_pv = %bv, next_m = %m1, next_c = %c1, next_ui = %ui1, next_uv = %uv1, next_um = %um1, next_h = %l)
+  }
+  %ri = select(%h, %pi, %ui)
+  %rv = select(%h, %pv, %uv)
+  %rm = select(%h, %m, %um)
+  return (%ri, %rv, %rm)
+}
+
+; El primer token, de mayor a menor, con el que se llega a x (`modo`, como en `el_llega`): cuál es, su
+; logit y lo que suman hasta él, incluido. `his` lleva el primer reparto; `hi2` es para afinar.
+fn el_busca<W, P, B, N, R, A>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, his: slice<N, shr, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>,
+  hi: f64<ieee754>, inv: f64<ieee754>, x: f64<ieee754>, modo: u64<wrap>, sr: st<R>, sa: st<A>) -> (i: u64<wrap>, v: f64<ieee754>, m: f64<ieee754>, sr': st<R>, sa': st<A>)
+where disjoint(W, R, A), disjoint(P, R, A), disjoint(B, R, A), disjoint(N, R, A), len(w) == len(pr), len(w) == len(ca)
+{
+  %n = slice.len(w)
+  (%g, %m1, %c1, %hay) = call el_cruza<N>(his, 255:u64<wrap>, 0.0:f64<ieee754>, 0.0:f64<ieee754>, x, modo)
+  (%lo1, %hi1, %ma, %cu) = gamma(%hay, then = {
+    %a2 = u64.add<wrap>(%g, 512:u64<wrap>)
+    %a3 = u64.add<wrap>(%g, 768:u64<wrap>)
+    %l = cast<f64<ieee754>>(his[%a2])
+    %h = cast<f64<ieee754>>(his[%a3])
+    yield (%l, %h, %m1, %c1)
+  }, else = {
+    ; El último tramo no está apuntado: se mira ahora.
+    %h = fold<max, f64<ieee754>>(0:u64<wrap>..%n, init = -100000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+      %t = call el_tramo<>(w[%i], hi, inv)
+      %e = u64.eq(%t, 255:u64<wrap>)
+      %r = select(%e, w[%i], -100000000000000000000000000000000000000000.0:f64<ieee754>)
+      yield %r
+    }
+    %l = fold<min, f64<ieee754>>(0:u64<wrap>..%n, init = 100000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+      yield w[%i]
+    }
+    %mc0 = fold<+, f64<reassoc(ulp=4)>>(0:u64<wrap>..%n, init = 0.0:f64<reassoc(ulp=4)>) |%i| {
+      %e = f64.le(w[%i], %h)
+      %r = select(%e, pr[%i], 0.0:f64<ieee754>)
+      %r2 = cast<f64<reassoc(ulp=4)>>(%r)
+      yield %r2
+    }
+    %mc = cast<f64<ieee754>>(%mc0)
+    %con = f64.gt(%mc, 0.0:f64<ieee754>)
+    %cuenta = u64.eq(modo, 2:u64<wrap>)
+    %vale = bool.or(%con, %cuenta)
+    %st = fold<+, f64<ieee754>>(0:u64<wrap>..255:u64<wrap>, init = 0.0:f64<ieee754>) |%k| {
+      yield his[%k]
+    }
+    %sc = fold<+, f64<ieee754>>(256:u64<wrap>..511:u64<wrap>, init = 0.0:f64<ieee754>) |%k| {
+      yield his[%k]
+    }
+    %a2 = u64.add<wrap>(%g, 512:u64<wrap>)
+    %a3 = u64.add<wrap>(%g, 768:u64<wrap>)
+    %rl = select(%vale, %l, his[%a2])
+    %rh = select(%vale, %h, his[%a3])
+    %rm = select(%vale, %st, %m1)
+    %rc = select(%vale, %sc, %c1)
+    yield (%rl, %rh, %rm, %rc)
+  })
+  (%k0, %sa1) = call el_junta<W, B, A>(w, bm, ca, %lo1, %hi1, sa)
+  (%k, %lo, %hh, %mf, %cf, %sr2, %sa2) = theta_while(max = 64:u64<wrap>, init = (%k0, %lo1, %hi1, %ma, %cu, sr, %sa1)) |%v, (%k, %lo, %hh, %mm, %cc, %s, %a)| {
+    %pocos = u64.le(%k, 24:u64<wrap>)
+    %igual = f64.eq(%lo, %hh)
+    %fin = bool.or(%pocos, %igual)
+    (%k9, %lo9, %hi9, %m9, %c9, %s9, %a9) = gamma(%fin, then = {
+      yield (%k, %lo, %hh, %mm, %cc, %s, %a)
+    }, else = {
+      %d = f64.sub<ieee754>(%hh, %lo)
+      %i0 = f64.div<ieee754>(255.0:f64<ieee754>, %d)
+      %i1 = f64.min<ieee754>(%i0, 10000000000000000000000000000000000000000.0:f64<ieee754>)
+      (%s1, %aa) = call el_reparte_ca<W, P, A, R>(w, pr, ca, %k, hi2, %hh, %i1, %s) lend(%a)
+      (%g2, %m2, %c2, %y, %s2) = call el_cruza<R>(hi2, 256:u64<wrap>, %mm, %cc, x, modo) lend(%s1)
+      %b2 = u64.add<wrap>(%g2, 512:u64<wrap>)
+      %b3 = u64.add<wrap>(%g2, 768:u64<wrap>)
+      (%l2, %s3) = load<R>(hi2, %b2, %s2)
+      (%h2, %s4) = load<R>(hi2, %b3, %s3)
+      (%k2, %a2) = call el_filtra<W, A>(w, ca, %k, %l2, %h2, %aa)
+      yield (%k2, %l2, %h2, %m2, %c2, %s4, %a2)
+    })
+    %sigue = bool.not(%fin)
+    yield (continue = %sigue, next_k = %k9, next_lo = %lo9, next_hh = %hi9, next_mm = %m9, next_cc = %c9, next_s = %s9, next_a = %a9)
+  }
+  %iguales = f64.eq(%lo, %hh)
+  (%ri, %rv, %rm, %sa3) = call el_anda<W, P, A>(w, pr, ca, %k, %iguales, %mf, %cf, x, modo) lend(%sa2)
+  return (%ri, %rv, %rm, %sr2, %sa3)
+}
+
+; ¿Va el token (v, i) detrás de (cv, ci)?
+fn el_detras<>(v: f64<ieee754>, i: u64<wrap>, cv: f64<ieee754>, ci: u64<wrap>) -> (si: bool)
+{
+  %a = f64.lt(v, cv)
+  %b = f64.eq(v, cv)
+  %c = u64.gt(i, ci)
+  %d = bool.and(%b, %c)
+  %e = bool.or(%a, %d)
+  return (%e)
+}
+
+; El último token que dejan top-k y top-p, y lo que suman hasta él. Sin ninguno de los dos, (n, -1e41, s).
+fn el_corte<W, P, B, N, R, A>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, his: slice<N, shr, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>,
+  hi: f64<ieee754>, inv: f64<ieee754>, s: f64<ieee754>, p: f64<ieee754>, k: u64<wrap>, sr: st<R>, sa: st<A>) -> (i: u64<wrap>, v: f64<ieee754>, m: f64<ieee754>, sr': st<R>, sa': st<A>)
+where disjoint(W, R, A), disjoint(P, R, A), disjoint(B, R, A), disjoint(N, R, A), len(w) == len(pr), len(w) == len(ca)
+{
+  %n = slice.len(w)
+  %k1 = u64.sub<wrap>(k, 1:u64<wrap>)
+  %n1 = u64.sub<wrap>(%n, 1:u64<wrap>)
+  %con_k = u64.lt(%k1, %n1)
+  (%i1, %v1, %m1, %sr1, %sa1) = gamma(%con_k, then = {
+    %x = cast<f64<ieee754>>(k)
+    (%i, %v, %m, %a, %b) = call el_busca<W, P, B, N, R, A>(w, pr, bm, his, hi2, ca, hi, inv, %x, 2:u64<wrap>, sr, sa)
+    yield (%i, %v, %m, %a, %b)
+  }, else = {
+    yield (%n, -100000000000000000000000000000000000000000.0:f64<ieee754>, s, sr, sa)
+  })
+  %con_p = f64.lt(p, 1.0:f64<ieee754>)
+  (%i2, %v2, %m2, %sr2, %sa2) = gamma(%con_p, then = {
+    %x = f64.mul<ieee754>(p, %m1)
+    (%i, %v, %m, %a, %b) = call el_busca<W, P, B, N, R, A>(w, pr, bm, his, hi2, ca, hi, inv, %x, 0:u64<wrap>, %sr1, %sa1)
+    %d = call el_detras<>(%v, %i, %v1, %i1)
+    %ii = select(%d, %i1, %i)
+    %vv = select(%d, %v1, %v)
+    %mm = select(%d, %m1, %m)
+    yield (%ii, %vv, %mm, %a, %b)
+  }, else = {
+    yield (%i1, %v1, %m1, %sr1, %sa1)
+  })
+  return (%i2, %v2, %m2, %sr2, %sa2)
+}
+
+; Con temperatura: el primer token que pasa de u por lo que suman los que valen, hasta (cv, ci).
+fn el_sortea<W, P, B, N, R, A>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>,
+  hi: f64<ieee754>, inv: f64<ieee754>, x: f64<ieee754>, cv: f64<ieee754>, ci: u64<wrap>, nuevo: bool, sn: st<N>, sr: st<R>, sa: st<A>) -> (i: u64<wrap>, sn': st<N>, sr': st<R>, sa': st<A>)
+where disjoint(W, N, R, A), disjoint(P, N, R, A), disjoint(B, N, R, A), len(w) == len(pr), len(w) == len(ca)
+{
+  %sn1 = gamma(nuevo, then = {
+    %s = call el_reparte<W, P, B, N>(w, pr, bm, his, hi, inv, sn)
+    yield %s
+  }, else = {
+    yield sn
+  })
+  (%i, %v, %m, %sr1, %sa1, %sn2) = call el_busca<W, P, B, N, R, A>(w, pr, bm, his, hi2, ca, hi, inv, x, 1:u64<wrap>, sr, sa) lend(%sn1)
+  %d = call el_detras<>(%v, %i, cv, ci)
+  %r = select(%d, ci, %i)
+  return (%r, %sn2, %sr1, %sa1)
+}
+
+; Quita a cada token de `cq` lo que ya le daba el borrador, `q` por lo que suman los que valen.
+fn el_resta<P, C, Q, D>(pr: slice<P, mut, f64<ieee754>>, cq: slice<C, shr, u32<wrap>>, q: slice<Q, shr, f64<ieee754>>, cm: f64<ieee754>, id: slice<D, shr, u32<wrap>>, todos: bool, sp: st<P>) -> (sp': st<P>)
+where disjoint(P, C, Q, D), len(cq) == len(q)
+{
+  %n = slice.len(cq)
+  %m = slice.len(pr)
+  %s1 = theta_while(max = %n, init = sp) |%k, %s| {
+    %t = cast<u64<wrap>>(cq[%k])
+    %j = call el_sitio<D>(id, todos, %t)
+    %esta = u64.lt(%j, %m)
+    %s9 = gamma(%esta, then = {
+      %a = f64.mul<ieee754>(q[%k], cm)
+      (%b, %s2) = load<P>(pr, %j, %s)
+      %c = f64.sub<ieee754>(%b, %a)
+      %d = f64.max<ieee754>(%c, 0.0:f64<ieee754>)
+      %s3 = store<P>(pr, %j, %d, %s2)
+      yield %s3
+    }, else = {
+      yield %s
+    })
+    yield (continue = true, next_acc = %s9)
+  }
+  return (%s1)
+}
+
+; Lo que suman los tokens hasta (cv, ci).
+fn el_suma_hasta<W, P>(w: slice<W, shr, f64<ieee754>>, pr: slice<P, shr, f64<ieee754>>, cv: f64<ieee754>, ci: u64<wrap>) -> (s: f64<ieee754>)
+where len(w) == len(pr)
+{
+  %n = slice.len(w)
+  %s = fold<+, f64<reassoc(ulp=4)>>(0:u64<wrap>..%n, init = 0.0:f64<reassoc(ulp=4)>) |%i| {
+    %v = cast<f64<ieee754>>(w[%i])
+    %d = call el_detras<>(%v, %i, cv, ci)
+    %a = select(%d, 0.0:f64<ieee754>, pr[%i])
+    %b = cast<f64<reassoc(ulp=4)>>(%a)
+    yield %b
+  }
+  %r = cast<f64<ieee754>>(%s)
+  return (%r)
+}
+
+; El primer token con el logit `m`, el mayor de `bm`.
+fn el_primero<W, B>(w: slice<W, shr, f64<ieee754>>, bm: slice<B, shr, f64<ieee754>>, m: f64<ieee754>) -> (i: u64<wrap>)
+{
+  %n = slice.len(w)
+  %nb = slice.len(bm)
+  %b = theta_while(max = %nb, init = 0:u64<wrap>) |%k, %a| {
+    %e = f64.ne(bm[%k], m)
+    yield (continue = %e, next_acc = %k)
+  }
+  %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+  %q = u64.sub<wrap>(%n, %i0)
+  %l = u64.min(%q, 64:u64<wrap>)
+  %i = theta_while(max = %l, init = 0:u64<wrap>) |%k, %a| {
+    %j = u64.add<wrap>(%i0, %k)
+    %e = f64.ne(w[%j], m)
+    yield (continue = %e, next_acc = %j)
+  }
+  return (%i)
+}
+
+; Un logit acabado: la escala, el tope del modelo (0, sin él) y f64. Un -inf pasa a -1e39.
+fn el_acabado<>(z: f32<ieee754>, mult: f32<ieee754>, tope: f32<ieee754>) -> (w: f64<ieee754>)
+{
+  %con = f32.gt(tope, 0.0:f32<ieee754>)
+  %a = f32.mul<ieee754>(z, mult)
+  %r = gamma(%con, then = {
+    %b = f32.div<ieee754>(%a, tope)
+    %c = call el_tanh<>(%b)
+    %d = f32.mul<ieee754>(%c, tope)
+    yield %d
+  }, else = {
+    yield %a
+  })
+  %e = cast<f64<ieee754>>(%r)
+  %f = f64.max<ieee754>(%e, -1000000000000000000000000000000000000000.0:f64<ieee754>)
+  return (%f)
+}
+
+; Los tokens que pueden quedar entre los `k` mayores, sin acabar los demás: a `w` sus logits, ya
+; acabados y con la presencia restada, y a `id` su número. Si los máximos de k bloques de 64 llegan a una
+; cota, k tokens también: basta con mirar los bloques que llegan a ella, con el margen de la presencia. Devuelve
+; cuántos son, o 0 si hay menos de k bloques en los que mirar.
+fn el_reduce<Z, I, W, B, N, D>(z: slice<Z, shr, f32<ieee754>>, vis: slice<I, shr, u32<wrap>>, mult: f32<ieee754>, tope: f32<ieee754>, pres: f64<ieee754>, k: u64<wrap>,
+  w: slice<W, mut, f64<ieee754>>, bm: slice<B, mut, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, id: slice<D, mut, u32<wrap>>, sw: st<W>, sb: st<B>, sn: st<N>, sd: st<D>) -> (m: u64<wrap>, sw': st<W>, sb': st<B>, sn': st<N>, sd': st<D>)
+where disjoint(Z, I, W, B, N, D), len(z) == len(w), len(z) == len(id)
+{
+  %n = slice.len(z)
+  %nb = slice.len(bm)
+  %b1 = par_for<B>(out = (bm, sb)) |%b| {
+    %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+    %i1 = u64.add<wrap>(%i0, 64:u64<wrap>)
+    %i2 = u64.min(%i1, %n)
+    %m = fold<max, f32<ieee754>>(%i0..%i2, init = -340282346638528859811704183484516925440.0:f32<ieee754>) |%i| {
+      yield z[%i]
+    }
+    %e = call el_acabado<>(%m, mult, tope)
+    yield %e
+  }
+  (%hi, %lo, %b2) = call el_extremos<B>(bm) lend(%b1)
+  %f1 = f64.is_finite(%hi)
+  %f2 = f64.is_finite(%lo)
+  %f = bool.and(%f1, %f2)
+  %g = u64.le(k, %nb)
+  %vale = bool.and(%f, %g)
+  (%m, %w9, %b9, %n9, %d9) = gamma(%vale, then = {
+    %d = f64.sub<ieee754>(%hi, %lo)
+    %inv0 = f64.div<ieee754>(255.0:f64<ieee754>, %d)
+    %inv = f64.min<ieee754>(%inv0, 10000000000000000000000000000000000000000.0:f64<ieee754>)
+    %n1 = call el_limpia<N>(his, sn)
+    (%n2, %b3) = theta_while(max = %nb, init = (%n1, %b2)) |%b, (%s, %t)| {
+      (%v, %t2) = load<B>(bm, %b, %t)
+      %q = call el_tramo<>(%v, %hi, %inv)
+      %s2 = call el_apunta<N>(his, %q, %v, 0.0:f64<ieee754>, %s)
+      yield (continue = true, next_s = %s2, next_t = %t2)
+    }
+    %x = cast<f64<ieee754>>(k)
+    (%q, %m1, %c1, %hay, %n3) = call el_cruza<N>(his, 256:u64<wrap>, 0.0:f64<ieee754>, 0.0:f64<ieee754>, %x, 2:u64<wrap>) lend(%n2)
+    %q2 = u64.add<wrap>(%q, 512:u64<wrap>)
+    (%cota, %n4) = load<N>(his, %q2, %n3)
+    %nv = slice.len(vis)
+    %con = u64.gt(%nv, 0:u64<wrap>)
+    %pr = select(%con, pres, 0.0:f64<ieee754>)
+    %baja = f64.max<ieee754>(%pr, 0.0:f64<ieee754>)
+    %neg = f64.neg<ieee754>(%pr)
+    %sube = f64.max<ieee754>(%neg, 0.0:f64<ieee754>)
+    %corte = f64.sub<ieee754>(%cota, %baja)
+    %cb = f64.sub<ieee754>(%corte, %sube)
+    ; Acaba esos bloques. Del resto de `w` nadie lee.
+    (%w1, %b4) = theta_while(max = %nb, init = (sw, %b3)) |%b, (%s, %t)| {
+      (%v, %t2) = load<B>(bm, %b, %t)
+      %mira = f64.ge(%v, %cb)
+      %s9 = gamma(%mira, then = {
+        %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+        %r = u64.sub<wrap>(%n, %i0)
+        %l = u64.min(%r, 64:u64<wrap>)
+        %zb = slice.sub(z, %i0, %l)
+        %lz = slice.len(%zb)
+        %wb = slice.sub(w, %i0, %lz)
+        %s2 = call el_acaba<Z, W>(%zb, %wb, mult, tope, %s)
+        yield %s2
+      }, else = {
+        yield %s
+      })
+      yield (continue = true, next_s = %s9, next_t = %t2)
+    }
+    %w2 = call el_penaliza<W, I>(w, vis, pres, %w1)
+    ; Los junta al principio de `w`, en su orden.
+    (%m, %w3, %b5, %d3) = theta_while(max = %nb, init = (0:u64<wrap>, %w2, %b4, sd)) |%b, (%a, %s, %t, %e)| {
+      (%v, %t2) = load<B>(bm, %b, %t)
+      %mira = f64.ge(%v, %cb)
+      (%a9, %s9, %e9) = gamma(%mira, then = {
+        %i0 = u64.shl<wrap>(%b, 6:u64<wrap>)
+        %r = u64.sub<wrap>(%n, %i0)
+        %l = u64.min(%r, 64:u64<wrap>)
+        (%a2, %s2, %e2) = theta_while(max = %l, init = (%a, %s, %e)) |%j, (%y, %ss, %ee)| {
+          %i = u64.add<wrap>(%i0, %j)
+          (%u, %ss2) = load<W>(w, %i, %ss)
+          %si = f64.ge(%u, %corte)
+          %ss3 = store<W>(w, %y, %u, %ss2)
+          %i32 = cast<u32<wrap>>(%i)
+          %ee2 = store<D>(id, %y, %i32, %ee)
+          %y1 = u64.add<wrap>(%y, 1:u64<wrap>)
+          %y2 = select(%si, %y1, %y)
+          yield (continue = true, next_y = %y2, next_ss = %ss3, next_ee = %ee2)
+        }
+        yield (%a2, %s2, %e2)
+      }, else = {
+        yield (%a, %s, %e)
+      })
+      yield (continue = true, next_a = %a9, next_s = %s9, next_t = %t2, next_e = %e9)
+    }
+    yield (%m, %w3, %b5, %n4, %d3)
+  }, else = {
+    yield (0:u64<wrap>, sw, %b2, sn, sd)
+  })
+  return (%m, %w9, %b9, %n9, %d9)
+}
+
+fn el_extremos<B>(bm: slice<B, shr, f64<ieee754>>) -> (hi: f64<ieee754>, lo: f64<ieee754>)
+{
+  %n = slice.len(bm)
+  %a = fold<max, f64<ieee754>>(0:u64<wrap>..%n, init = -100000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+    yield bm[%i]
+  }
+  %b = fold<min, f64<ieee754>>(0:u64<wrap>..%n, init = 100000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+    yield bm[%i]
+  }
+  return (%a, %b)
+}
+
+; Dónde está el token `t` entre los que quedan, o cuántos son si no está. Con `todos` no se quitó ninguno.
+fn el_sitio<D>(id: slice<D, shr, u32<wrap>>, todos: bool, t: u64<wrap>) -> (i: u64<wrap>)
+{
+  %n = slice.len(id)
+  %r = gamma(todos, then = {
+    %a = u64.min(t, %n)
+    yield %a
+  }, else = {
+    (%lo, %hi) = theta_while(max = 64:u64<wrap>, init = (0:u64<wrap>, %n)) |%k, (%lo, %hi)| {
+      %sigue = u64.lt(%lo, %hi)
+      (%l2, %h2) = gamma(%sigue, then = {
+        %s = u64.add<wrap>(%lo, %hi)
+        %m = u64.shr<wrap>(%s, 1:u64<wrap>)
+        %v = cast<u64<wrap>>(id[%m])
+        %b = u64.lt(%v, t)
+        %m1 = u64.add<wrap>(%m, 1:u64<wrap>)
+        %x = select(%b, %m1, %lo)
+        %y = select(%b, %hi, %m)
+        yield (%x, %y)
+      }, else = {
+        yield (%lo, %hi)
+      })
+      yield (continue = %sigue, next_lo = %l2, next_hi = %h2)
+    }
+    %d = u64.lt(%lo, %n)
+    %e = gamma(%d, then = {
+      %v = cast<u64<wrap>>(id[%lo])
+      %ig = u64.eq(%v, t)
+      %x = select(%ig, %lo, %n)
+      yield %x
+    }, else = {
+      yield %n
+    })
+    yield %e
+  })
+  return (%r)
+}
+
+; Elige entre los logits de `w`, que ya están acabados: el sitio del token y si es el que proponía el
+; borrador, que está en `prop` (con `hayp`; fuera de `w`, si no se quedó entre los que valen). `cq` y `q`, los
+; tokens que podía proponer y su probabilidad. `u`, dos números al azar: el segundo solo se usa si se
+; rechaza. `mal`: los logits no valen.
+fn el_nucleo<C, Q, U, D, W, P, B, N, R, A>(prop: u64<wrap>, hayp: bool, cq: slice<C, shr, u32<wrap>>, q: slice<Q, shr, f64<ieee754>>, u: slice<U, shr, f64<ieee754>>, id: slice<D, shr, u32<wrap>>, todos: bool,
+  t: f64<ieee754>, p: f64<ieee754>, k: u64<wrap>,
+  w: slice<W, shr, f64<ieee754>>, pr: slice<P, mut, f64<ieee754>>, bm: slice<B, mut, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>,
+  sp: st<P>, sb: st<B>, sn: st<N>, sr: st<R>, sa: st<A>) -> (i: u64<wrap>, si: bool, mal: bool, sp': st<P>, sb': st<B>, sn': st<N>, sr': st<R>, sa': st<A>)
+where disjoint(C, Q, U, D, W, P, B, N, R, A), len(w) == len(pr), len(w) == len(ca), len(w) == len(id), len(cq) == len(q)
+{
+  %n = slice.len(w)
+  %voraz = f64.le(t, 0.0:f64<ieee754>)
+  %b1 = call el_bloques<W, B>(w, bm, sb)
+  (%m, %b2) = call el_maximo<B>(bm) lend(%b1)
+  %f1 = f64.is_finite(%m)
+  %f2 = f64.gt(%m, -1000000000000000000000000000000000000000.0:f64<ieee754>)
+  %bien = bool.and(%f1, %f2)
+  %mal0 = bool.not(%bien)
+  %corta = bool.or(%mal0, %voraz)
+  (%xt, %xs, %xm, %xp, %xb, %xn, %xr, %xa) = gamma(%corta, then = {
+    (%i, %b3) = call el_primero<W, B>(w, bm, %m) lend(%b2)
+    %i2 = select(%mal0, 0:u64<wrap>, %i)
+    %e0 = u64.eq(%i2, prop)
+    %e = bool.and(%e0, hayp)
+    yield (%i2, %e, %mal0, sp, %b3, sn, sr, sa)
+  }, else = {
+    %p1 = call el_masas<W, P>(w, pr, %m, t, sp)
+    (%s, %p2) = call el_suma<P>(pr) lend(%p1)
+    %i0 = f64.div<ieee754>(32.0:f64<ieee754>, t)
+    %inv = f64.min<ieee754>(%i0, 10000000000000000000000000000000000000000.0:f64<ieee754>)
+    %k1 = u64.sub<wrap>(k, 1:u64<wrap>)
+    %n1 = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %con_k = u64.lt(%k1, %n1)
+    %con_p = f64.lt(p, 1.0:f64<ieee754>)
+    %corte = bool.or(%con_k, %con_p)
+    (%ci, %cv, %cm, %p3, %b4, %n2, %r2, %a2) = gamma(%corte, then = {
+      (%nn, %pp, %bb) = call el_reparte<W, P, B, N>(w, pr, bm, his, %m, %inv, sn) lend(%p2, %b2)
+      (%i, %v, %c, %rr, %aa, %p6, %b6, %n6) = call el_corte<W, P, B, N, R, A>(w, pr, bm, his, hi2, ca, %m, %inv, %s, p, k, sr, sa) lend(%pp, %bb, %nn)
+      yield (%i, %v, %c, %p6, %b6, %n6, %rr, %aa)
+    }, else = {
+      yield (%n, -100000000000000000000000000000000000000000.0:f64<ieee754>, %s, %p2, %b2, sn, sr, sa)
+    })
+    ; La propuesta se acepta si u * q < p.
+    %esta0 = u64.lt(prop, %n)
+    %esta = bool.and(hayp, %esta0)
+    (%acepta, %p4) = gamma(%esta, then = {
+      %v = cast<f64<ieee754>>(w[prop])
+      (%pm, %pa) = load<P>(pr, prop, %p3)
+      %d = call el_detras<>(%v, prop, %cv, %ci)
+      %pn = f64.div<ieee754>(%pm, %cm)
+      %pt = select(%d, 0.0:f64<ieee754>, %pn)
+      %nq = slice.len(cq)
+      %qt = fold<+, f64<ieee754>>(0:u64<wrap>..%nq, init = 0.0:f64<ieee754>) |%j| {
+        %c = cast<u64<wrap>>(cq[%j])
+        %s2 = call el_sitio<D>(id, todos, %c)
+        %e = u64.eq(%s2, prop)
+        %r = select(%e, q[%j], 0.0:f64<ieee754>)
+        yield %r
+      }
+      %uq = f64.mul<ieee754>(u[0:u64<wrap>], %qt)
+      %a = f64.lt(%uq, %pt)
+      yield (%a, %pa)
+    }, else = {
+      yield (false, %p3)
+    })
+    (%yt, %yp, %yb, %yn, %yr, %ya) = gamma(%acepta, then = {
+      yield (prop, %p4, %b4, %n2, %r2, %a2)
+    }, else = {
+      ; Lo que le falta al borrador para llegar a p. Si no falta nada, p.
+      (%s2, %p5) = gamma(hayp, then = {
+        %pa = call el_resta<P, C, Q, D>(pr, cq, q, %cm, id, todos, %p4)
+        (%f, %pb) = call el_suma_hasta<W, P>(w, pr, %cv, %ci) lend(%pa)
+        %queda = f64.gt(%f, 0.0:f64<ieee754>)
+        (%f3, %pc) = gamma(%queda, then = {
+          yield (%f, %pb)
+        }, else = {
+          %pd = call el_masas<W, P>(w, pr, %m, t, %pb)
+          yield (%cm, %pd)
+        })
+        yield (%f3, %pc)
+      }, else = {
+        yield (%cm, %p4)
+      })
+      %ui = select(hayp, 1:u64<wrap>, 0:u64<wrap>)
+      %x = f64.mul<ieee754>(u[%ui], %s2)
+      %sc = bool.not(%corte)
+      %nuevo = bool.or(hayp, %sc)
+      (%i, %n4, %r4, %a4, %pz, %bz) = call el_sortea<W, P, B, N, R, A>(w, pr, bm, his, hi2, ca, %m, %inv, %x, %cv, %ci, %nuevo, %n2, %r2, %a2) lend(%p5, %b4)
+      yield (%i, %pz, %bz, %n4, %r4, %a4)
+    })
+    yield (%yt, %acepta, false, %yp, %yb, %yn, %yr, %ya)
+  })
+  return (%xt, %xs, %xm, %xp, %xb, %xn, %xr, %xa)
+}
+
+; Una fila de logits sin acabar: el token y si es el `prop` que proponía el borrador (sin propuesta, el
+; tamaño del vocabulario). `mz`: el máximo de cada 64, o vacío. Lo demás, como en `el_nucleo`.
+fn el_fila<Z, M, C, Q, U, I, W, P, B, N, R, A, D>(z: slice<Z, shr, f32<ieee754>>, mz: slice<M, shr, f32<ieee754>>, prop: u64<wrap>, cq: slice<C, shr, u32<wrap>>, q: slice<Q, shr, f64<ieee754>>, u: slice<U, shr, f64<ieee754>>, vis: slice<I, shr, u32<wrap>>,
+  mult: f32<ieee754>, tope: f32<ieee754>, t: f64<ieee754>, p: f64<ieee754>, k: u64<wrap>, pres: f64<ieee754>,
+  w: slice<W, mut, f64<ieee754>>, pr: slice<P, mut, f64<ieee754>>, bm: slice<B, mut, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>, id: slice<D, mut, u32<wrap>>,
+  sw: st<W>, sp: st<P>, sb: st<B>, sn: st<N>, sr: st<R>, sa: st<A>, sd: st<D>) -> (tok: u64<wrap>, si: bool, mal: bool, sw': st<W>, sp': st<P>, sb': st<B>, sn': st<N>, sr': st<R>, sa': st<A>, sd': st<D>)
+where disjoint(Z, M, C, Q, U, I, W, P, B, N, R, A, D), len(z) == len(w), len(z) == len(pr), len(z) == len(ca), len(z) == len(id), len(cq) == len(q)
+{
+  %n = slice.len(z)
+  %voraz = f64.le(t, 0.0:f64<ieee754>)
+  %nv = slice.len(vis)
+  %sinv = u64.eq(%nv, 0:u64<wrap>)
+  %directo = bool.and(%voraz, %sinv)
+  (%tok, %si, %mal, %w9, %p9, %b9, %n9, %r9, %a9, %d9) = gamma(%directo, then = {
+    ; Acabar los logits no cambia cuál es el mayor.
+    %nm = slice.len(mz)
+    %conm = u64.gt(%nm, 0:u64<wrap>)
+    %m = gamma(%conm, then = {
+      %a = call el_mayor_trozos<Z, M>(z, mz)
+      yield %a
+    }, else = {
+      %a = call el_mayor<Z>(z)
+      yield %a
+    })
+    %e = u64.eq(%m, prop)
+    yield (%m, %e, false, sw, sp, sb, sn, sr, sa, sd)
+  }, else = {
+    %kk = select(%voraz, 1:u64<wrap>, k)
+    %k1 = u64.sub<wrap>(%kk, 1:u64<wrap>)
+    %n1 = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %con_k = u64.lt(%k1, %n1)
+    (%m, %w1, %b1, %nn1, %d1) = gamma(%con_k, then = {
+      (%a, %b, %c, %d, %e) = call el_reduce<Z, I, W, B, N, D>(z, vis, mult, tope, pres, %kk, w, bm, his, id, sw, sb, sn, sd)
+      yield (%a, %b, %c, %d, %e)
+    }, else = {
+      yield (0:u64<wrap>, sw, sb, sn, sd)
+    })
+    %todos = u64.eq(%m, 0:u64<wrap>)
+    %w2 = gamma(%todos, then = {
+      %a = call el_acaba<Z, W>(z, w, mult, tope, %w1)
+      %b = call el_penaliza<W, I>(w, vis, pres, %a)
+      yield %b
+    }, else = {
+      yield %w1
+    })
+    %q0 = select(%todos, %n, %m)
+    %wv = slice.sub(w, 0:u64<wrap>, %q0)
+    %lw = slice.len(%wv)
+    %prv = slice.sub(pr, 0:u64<wrap>, %lw)
+    %cav = slice.sub(ca, 0:u64<wrap>, %lw)
+    %idv = slice.sub(id, 0:u64<wrap>, %lw)
+    %l1 = u64.add<wrap>(%lw, 63:u64<wrap>)
+    %l2 = u64.shr<wrap>(%l1, 6:u64<wrap>)
+    %bmv = slice.sub(bm, 0:u64<wrap>, %l2)
+    %hayp = u64.lt(prop, %n)
+    (%pp, %d2) = call el_sitio<D>(%idv, %todos, prop) lend(%d1)
+    (%i, %si, %mal, %p1, %b2, %n2, %r1, %a1, %w3, %d3) = call el_nucleo<C, Q, U, D, W, P, B, N, R, A>(%pp, %hayp, cq, q, u, %idv, %todos, t, p, k, %wv, %prv, %bmv, his, hi2, %cav, sp, %b1, %nn1, sr, sa) lend(%w2, %d2)
+    (%tk, %d4) = gamma(%todos, then = {
+      yield (%i, %d3)
+    }, else = {
+      (%a, %dd) = load<D>(id, %i, %d3)
+      %b = cast<u64<wrap>>(%a)
+      yield (%b, %dd)
+    })
+    yield (%tk, %si, %mal, %w3, %p1, %b2, %n2, %r1, %a1, %d4)
+  })
+  return (%tok, %si, %mal, %w9, %p9, %b9, %n9, %r9, %a9, %d9)
+}
+
+fn el_maximo<B>(bm: slice<B, shr, f64<ieee754>>) -> (m: f64<ieee754>)
+{
+  %n = slice.len(bm)
+  %m = fold<max, f64<ieee754>>(0:u64<wrap>..%n, init = -10000000000000000000000000000000000000000.0:f64<ieee754>) |%i| {
+    yield bm[%i]
+  }
+  return (%m)
+}
+
+; Añade un token a los ya escritos si no estaba.
+fn el_visto<I>(vis: slice<I, mut, u32<wrap>>, n: u64<wrap>, t: u64<wrap>, si: st<I>) -> (n': u64<wrap>, si': st<I>)
+{
+  %t3 = cast<u32<wrap>>(t)
+  (%esta, %s1) = call el_esta<I>(vis, n, %t3) lend(si)
+  (%m, %s2) = gamma(%esta, then = {
+    yield (n, %s1)
+  }, else = {
+    %s = store<I>(vis, n, %t3, %s1)
+    %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+    yield (%n1, %s)
+  })
+  return (%m, %s2)
+}
+
+fn el_esta<I>(vis: slice<I, shr, u32<wrap>>, n: u64<wrap>, t: u32<wrap>) -> (si: bool)
+{
+  %c = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    %e = u32.eq(vis[%i], t)
+    %u = select(%e, 1:u64<wrap>, 0:u64<wrap>)
+    yield %u
+  }
+  %r = u64.gt(%c, 0:u64<wrap>)
+  return (%r)
+}
+
+; Los tokens nuevos de cada conversación que acaba de leer: los que se aceptan del borrador y uno más
+; del modelo. Doce números por conversación en `pide`: 0 su primera fila de `z`, 1 cuántos le
+; propusieron, 2 dónde empiezan en `prop`, 3 top-k (0, sin él), 4 los tokens ya escritos que lleva en
+; `vis`, 5 dónde empiezan, 6 sus números al azar en `azar` (uno más que propuestas), 7 dónde deja los
+; suyos en `sale`, 8 si se penaliza lo escrito, 9 si hay repartos del borrador. `real`: temperatura
+; (0, el mayor), top-p y presencia. Por propuesta, en `dq`: dónde empieza su reparto en `cq` y `q`, y cuántos tokens
+; tiene. `mz`, el mayor de cada 64 logits de cada fila, o vacío si no se sabe. `res`, cuatro por conversación: tokens nuevos, números al azar gastados, tokens en `vis` y 1
+; si los logits no valen.
+fn el_elige<T, F, Z, M, O, E, C, Q, U, I, S, G, W, P, B, N, R, A, D>(nc: u64<wrap>, voc: u64<wrap>, mult: f32<ieee754>, tope: f32<ieee754>,
+  pide: slice<T, shr, u64<wrap>>, real: slice<F, shr, f64<ieee754>>, z: slice<Z, shr, f32<ieee754>>, mz: slice<M, shr, f32<ieee754>>, prop: slice<O, shr, u32<wrap>>, dq: slice<E, shr, u64<wrap>>, cq: slice<C, shr, u32<wrap>>, q: slice<Q, shr, f64<ieee754>>,
+  azar: slice<U, shr, f64<ieee754>>, vis: slice<I, mut, u32<wrap>>, sale: slice<S, mut, u32<wrap>>, res: slice<G, mut, u64<wrap>>,
+  w: slice<W, mut, f64<ieee754>>, pr: slice<P, mut, f64<ieee754>>, bm: slice<B, mut, f64<ieee754>>, his: slice<N, mut, f64<ieee754>>, hi2: slice<R, mut, f64<ieee754>>, ca: slice<A, mut, u32<wrap>>, id: slice<D, mut, u32<wrap>>,
+  si: st<I>, ss: st<S>, sg: st<G>, sw: st<W>, sp: st<P>, sb: st<B>, sn: st<N>, sr: st<R>, sa: st<A>, sd: st<D>)
+  -> (si': st<I>, ss': st<S>, sg': st<G>, sw': st<W>, sp': st<P>, sb': st<B>, sn': st<N>, sr': st<R>, sa': st<A>, sd': st<D>)
+where disjoint(T, F, Z, M, O, E, C, Q, U, I, S, G, W, P, B, N, R, A, D)
+{
+  %wv = slice.sub(w, 0:u64<wrap>, voc)
+  %lm = slice.len(mz)
+  %nb0 = u64.add<wrap>(voc, 63:u64<wrap>)
+  %nb = u64.shr<wrap>(%nb0, 6:u64<wrap>)
+  ; Con el largo de otro tramo, el verificador sabe que miden lo mismo.
+  %lw = slice.len(%wv)
+  %prv = slice.sub(pr, 0:u64<wrap>, %lw)
+  %cav = slice.sub(ca, 0:u64<wrap>, %lw)
+  %idv = slice.sub(id, 0:u64<wrap>, %lw)
+  (%i9, %s9, %g9, %w9, %p9, %b9, %n9, %r9, %a9, %d9) = theta_while(max = nc, init = (si, ss, sg, sw, sp, sb, sn, sr, sa, sd)) |%c, (%ti, %ts, %tg, %tw, %tp, %tb, %tn, %tr, %ta, %td)| {
+    %c0 = u64.mul<wrap>(%c, 12:u64<wrap>)
+    %mio = slice.sub(pide, %c0, 12:u64<wrap>)
+    %f0 = u64.mul<wrap>(%c, 3:u64<wrap>)
+    %re = slice.sub(real, %f0, 3:u64<wrap>)
+    %fila = cast<u64<wrap>>(%mio[0:u64<wrap>])
+    %np = cast<u64<wrap>>(%mio[1:u64<wrap>])
+    %op = cast<u64<wrap>>(%mio[2:u64<wrap>])
+    %topk = cast<u64<wrap>>(%mio[3:u64<wrap>])
+    %nv0 = cast<u64<wrap>>(%mio[4:u64<wrap>])
+    %ov = cast<u64<wrap>>(%mio[5:u64<wrap>])
+    %oa = cast<u64<wrap>>(%mio[6:u64<wrap>])
+    %os = cast<u64<wrap>>(%mio[7:u64<wrap>])
+    %penal = u64.eq(%mio[8:u64<wrap>], 1:u64<wrap>)
+    %conq = u64.eq(%mio[9:u64<wrap>], 1:u64<wrap>)
+    %t = cast<f64<ieee754>>(%re[0:u64<wrap>])
+    %p = cast<f64<ieee754>>(%re[1:u64<wrap>])
+    %pres = cast<f64<ieee754>>(%re[2:u64<wrap>])
+    %lv = slice.len(vis)
+    %rv = u64.sub<wrap>(%lv, %ov)
+    %vm = slice.sub(vis, %ov, %rv)
+    %azul = f64.gt(%t, 0.0:f64<ieee754>)
+    %nf = u64.add<wrap>(%np, 1:u64<wrap>)
+    (%j9, %u9, %v9, %m9, %i1, %s1, %w1, %p1, %b1, %n1, %r1, %a1, %d1) = theta_while(max = %nf, init = (0:u64<wrap>, 0:u64<wrap>, %nv0, 0:u64<wrap>, %ti, %ts, %tw, %tp, %tb, %tn, %tr, %ta, %td)) |%j, (%n0, %u0, %nv, %malo, %xi, %xs, %xw, %xp, %xb, %xn, %xr, %xa, %xd)| {
+      %fz = u64.add<wrap>(%fila, %j)
+      %z0 = u64.mul<wrap>(%fz, voc)
+      %zz = slice.sub(z, %z0, %lw)
+      %hm = u64.ne(%lm, 0:u64<wrap>)
+      %b0 = u64.mul<wrap>(%fz, %nb)
+      %b1m = select(%hm, %b0, 0:u64<wrap>)
+      %bn = select(%hm, %nb, 0:u64<wrap>)
+      %mm = slice.sub(mz, %b1m, %bn)
+      %hay = u64.lt(%j, %np)
+      %pj = u64.add<wrap>(%op, %j)
+      %pq = gamma(%hay, then = {
+        %a = cast<u64<wrap>>(prop[%pj])
+        yield %a
+      }, else = {
+        yield voc
+      })
+      %qq = bool.and(%hay, %conq)
+      (%q0, %qn) = gamma(%qq, then = {
+        %e0 = u64.add<wrap>(%pj, %pj)
+        %e1 = u64.add<wrap>(%e0, 1:u64<wrap>)
+        %a = cast<u64<wrap>>(dq[%e0])
+        %b = cast<u64<wrap>>(dq[%e1])
+        yield (%a, %b)
+      }, else = {
+        yield (0:u64<wrap>, 0:u64<wrap>)
+      })
+      %cc = slice.sub(cq, %q0, %qn)
+      %lc = slice.len(%cc)
+      %qc = slice.sub(q, %q0, %lc)
+      ; Los dos siguientes números al azar; el segundo solo hace falta si hay propuesta.
+      %ua = u64.add<wrap>(%oa, %u0)
+      %dos = select(%hay, 2:u64<wrap>, 1:u64<wrap>)
+      %nu = select(%azul, %dos, 0:u64<wrap>)
+      %uu = slice.sub(azar, %ua, %nu)
+      %npen = select(%penal, %nv, 0:u64<wrap>)
+      %vv = slice.sub(%vm, 0:u64<wrap>, %npen)
+      (%tok, %acep, %mal, %yw, %yp, %yb, %yn, %yr, %ya, %yd, %yi) = call el_fila<Z, M, C, Q, U, I, W, P, B, N, R, A, D>(%zz, %mm, %pq, %cc, %qc, %uu, %vv, mult, tope, %t, %p, %topk, %pres, %wv, %prv, bm, his, hi2, %cav, %idv, %xw, %xp, %xb, %xn, %xr, %xa, %xd) lend(%xi)
+      %bien = bool.not(%mal)
+      (%n2, %nv2, %zi, %zs) = gamma(%bien, then = {
+        %os1 = u64.add<wrap>(%os, %n0)
+        %t3 = cast<u32<wrap>>(%tok)
+        %so = store<S>(sale, %os1, %t3, %xs)
+        (%nvb, %sib) = gamma(%penal, then = {
+          (%a, %b) = call el_visto<I>(%vm, %nv, %tok, %yi)
+          yield (%a, %b)
+        }, else = {
+          yield (%nv, %yi)
+        })
+        %nn = u64.add<wrap>(%n0, 1:u64<wrap>)
+        yield (%nn, %nvb, %sib, %so)
+      }, else = {
+        yield (%n0, %nv, %yi, %xs)
+      })
+      %uno = select(%acep, 1:u64<wrap>, %dos)
+      %gasta = select(%azul, %uno, 0:u64<wrap>)
+      %u2 = u64.add<wrap>(%u0, %gasta)
+      %ml = select(%mal, 1:u64<wrap>, 0:u64<wrap>)
+      %s0 = bool.and(%bien, %acep)
+      yield (continue = %s0, next_n0 = %n2, next_u0 = %u2, next_nv = %nv2, next_malo = %ml, next_xi = %zi, next_xs = %zs, next_xw = %yw, next_xp = %yp, next_xb = %yb, next_xn = %yn, next_xr = %yr, next_xa = %ya, next_xd = %yd)
+    }
+    %g0 = u64.shl<wrap>(%c, 2:u64<wrap>)
+    %mg = slice.sub(res, %g0, 4:u64<wrap>)
+    %h0 = store<G>(%mg, 0:u64<wrap>, %j9, %tg)
+    %h1 = store<G>(%mg, 1:u64<wrap>, %u9, %h0)
+    %h2 = store<G>(%mg, 2:u64<wrap>, %v9, %h1)
+    %h3 = store<G>(%mg, 3:u64<wrap>, %m9, %h2)
+    yield (continue = true, next_ti = %i1, next_ts = %s1, next_tg = %h3, next_tw = %w1, next_tp = %p1, next_tb = %b1, next_tn = %n1, next_tr = %r1, next_ta = %a1, next_td = %d1)
+  }
+  return (%i9, %s9, %g9, %w9, %p9, %b9, %n9, %r9, %a9, %d9)
+}

@@ -1,0 +1,73 @@
+module ejemplo.primos v1
+
+; Cuenta los primos menores que N, probando divisores. Está hecho para mirarlo por dentro
+; (spec/observe.md): casi todo el tiempo se va en la división de `es_primo`.
+;
+;   osirc observe examples/observa/primos.osir -- 300000
+;   osirc compare examples/observa/primos.osir --function=es_primo --with=examples/observa/es_primo.osir -- 300000
+
+fn es_primo<>(n: u64<wrap>) -> (si: u64<wrap>)
+{
+  %dos = u64.ge(n, 2:u64<wrap>)
+  (%d, %vale) = theta_while(max = n, init = (2:u64<wrap>, %dos)) |%k, (%d, %v)| {
+    %d2 = u64.mul<wrap>(%d, %d)
+    %cabe = u64.le(%d2, n)
+    %r = u64.rem<wrap>(n, %d)
+    %cero = u64.eq(%r, 0:u64<wrap>)
+    %divide = bool.and(%cabe, %cero)
+    %sigue = bool.not(%divide)
+    %v1 = bool.and(%v, %sigue)
+    %d1 = u64.add<wrap>(%d, 1:u64<wrap>)
+    %mas = bool.and(%cabe, %v1)
+    yield (continue = %mas, next_d = %d1, next_v = %v1)
+  }
+  %si = select(%vale, 1:u64<wrap>, 0:u64<wrap>)
+  return (%si)
+}
+
+fn cuenta<>(n: u64<wrap>) -> (total: u64<wrap>)
+{
+  %total = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    %p = call es_primo<>(%i)
+    yield %p
+  }
+  return (%total)
+}
+
+; El número escrito en `x[de..a)`.
+fn numero<A>(x: slice<A, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>) -> (n: u64<wrap>)
+{
+  %largo = u64.sub<wrap>(a, de)
+  %n = theta_while(max = %largo, init = 0:u64<wrap>) |%k, %v| {
+    %p = u64.add<wrap>(de, %k)
+    %c = cast<u64<wrap>>(x[%p])
+    %cifra = u64.sub<wrap>(%c, 48:u64<wrap>)
+    %v10 = u64.mul<wrap>(%v, 10:u64<wrap>)
+    %v1 = u64.add<wrap>(%v10, %cifra)
+    yield (continue = true, next_acc = %v1)
+  }
+  return (%n)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  %n = call numero<A>(argv, argi[1:u64<wrap>], argi[2:u64<wrap>])
+  %total = call cuenta<>(%n)
+  (%b, %sb) = region.alloc<B>(20:u64<wrap>, u8<wrap>)
+  (%resto, %sb1) = theta_while(max = 19:u64<wrap>, init = (%total, %sb)) |%k, (%t, %s)| {
+    %q = u64.div<wrap>(%t, 10:u64<wrap>)
+    %q10 = u64.mul<wrap>(%q, 10:u64<wrap>)
+    %r = u64.sub<wrap>(%t, %q10)
+    %c = u64.add<wrap>(%r, 48:u64<wrap>)
+    %cb = cast<u8<wrap>>(%c)
+    %p = u64.sub<wrap>(18:u64<wrap>, %k)
+    %s1 = store<B>(%b, %p, %cb, %s)
+    yield (continue = true, next_t = %q, next_s = %s1)
+  }
+  %sb2 = store<B>(%b, 19:u64<wrap>, 10:u8<wrap>, %sb1)
+  (%k, %err, %sb3, %w1) = io.write(1:i32<wrap>, %b, %sb2, w)
+  %bien = u32.eq(%err, 0:u32<wrap>)
+  %code = select(%bien, 0:u32<wrap>, 1:u32<wrap>)
+  %w2 = region.escape(B -> world, %sb3, %w1)
+  return (%code, sa, %w2)
+}

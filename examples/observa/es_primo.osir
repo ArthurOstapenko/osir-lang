@@ -1,0 +1,25 @@
+; Otra versión de `es_primo` para examples/observa/primos.osir: aparta los pares y prueba solo
+; divisores impares. La mide `osirc compare --function=es_primo`.
+fn es_primo<>(n: u64<wrap>) -> (si: u64<wrap>)
+{
+  %bajo = u64.and(n, 1:u64<wrap>)
+  %impar = u64.eq(%bajo, 1:u64<wrap>)
+  %es2 = u64.eq(n, 2:u64<wrap>)
+  %mayor = u64.gt(n, 2:u64<wrap>)
+  %puede = bool.and(%impar, %mayor)
+  (%d, %vale) = theta_while(max = n, init = (3:u64<wrap>, %puede)) |%k, (%d, %v)| {
+    %d2 = u64.mul<wrap>(%d, %d)
+    %cabe = u64.le(%d2, n)
+    %r = u64.rem<wrap>(n, %d)
+    %cero = u64.eq(%r, 0:u64<wrap>)
+    %divide = bool.and(%cabe, %cero)
+    %sigue = bool.not(%divide)
+    %v1 = bool.and(%v, %sigue)
+    %d1 = u64.add<wrap>(%d, 2:u64<wrap>)
+    %mas = bool.and(%cabe, %v1)
+    yield (continue = %mas, next_d = %d1, next_v = %v1)
+  }
+  %bien = bool.or(%es2, %vale)
+  %si = select(%bien, 1:u64<wrap>, 0:u64<wrap>)
+  return (%si)
+}

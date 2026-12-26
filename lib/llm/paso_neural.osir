@@ -1,0 +1,122 @@
+module osir.llm.paso_neural v1
+
+; Lo que queda de cada capa de Qwen3.5 cuando sus matrices van en el Neural Engine (docs/50): entre la matriz de entrada y la de salida, para `nt` tokens
+; seguidos de una conversación. Va en la CPU: la DeltaNet, por bloques (delta_bloques.osir), y la atención (atencion_bloques.osir).
+; `cfg`, `don`, `pv` y los estados, como en paso_qwen35.osir, así que una conversación puede seguir después por `q35_pasada`. Es optativo.
+
+; La DeltaNet de la capa `capa`. `re` y `og`: las entradas y salidas de las matrices, por filas y en f16. Mesas: `q35_delta_mesas`.
+fn q35_neural_delta<C, G, V, A, E, N, RE, RS, T1, T2, T3, T4>(capa: u64<wrap>, conv: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, tam: u64<wrap>, eps: f32<ieee754>, qescala: f32<ieee754>,
+  cfg: slice<C, shr, u64<wrap>>, don: slice<G, shr, u64<wrap>>, pv: slice<V, shr, f32<ieee754>>, sa: slice<A, mut, f32<ieee754>>, sb: slice<E, mut, f32<ieee754>>, an: slice<N, mut, f32<ieee754>>,
+  re: slice<RE, shr, f16<ieee754>>, og: slice<RS, mut, f16<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>,
+  ea: st<A>, eb: st<E>, en: st<N>, so: st<RS>, s1: st<T1>, s2: st<T2>, s3: st<T3>, s4: st<T4>
+) -> (ea': st<A>, eb': st<E>, en': st<N>, so': st<RS>, s1': st<T1>, s2': st<T2>, s3': st<T3>, s4': st<T4>)
+where disjoint(C, G, V, A, E, N, RE, RS, T1, T2, T3, T4)
+{
+  %c0 = u64.shl<wrap>(capa, 4:u64<wrap>)
+  %c = u64.add<wrap>(%c0, 32:u64<wrap>)
+  %nk = cast<u64<wrap>>(cfg[3:u64<wrap>])
+  %nv = cast<u64<wrap>>(cfg[4:u64<wrap>])
+  %dk = cast<u64<wrap>>(cfg[5:u64<wrap>])
+  %dv = cast<u64<wrap>>(cfg[6:u64<wrap>])
+  %cual = call gl_lee<C>(cfg, %c, 1:u64<wrap>)
+  %vconv = call gl_lee<C>(cfg, %c, 8:u64<wrap>)
+  %va = call gl_lee<C>(cfg, %c, 9:u64<wrap>)
+  %vdt = call gl_lee<C>(cfg, %c, 10:u64<wrap>)
+  %vn = call gl_lee<C>(cfg, %c, 11:u64<wrap>)
+  %g = u64.shl<wrap>(conv, 3:u64<wrap>)
+  %da = call gl_lee<G>(don, %g, 0:u64<wrap>)
+  %db = call gl_lee<G>(don, %g, 1:u64<wrap>)
+  %oa = call gl_lee<G>(don, %g, 2:u64<wrap>)
+  %kq = u64.mul<wrap>(%nk, %dk)
+  %vv = u64.mul<wrap>(%nv, %dv)
+  %kq2 = u64.add<wrap>(%kq, %kq)
+  %ch = u64.add<wrap>(%kq2, %vv)
+  %ch4 = u64.shl<wrap>(%ch, 2:u64<wrap>)
+  %pan0 = u64.mul<wrap>(%cual, %ch4)
+  %pan = u64.add<wrap>(%oa, %pan0)
+  %ns = u64.mul<wrap>(%vv, %dk)
+  %pe0 = u64.mul<wrap>(%cual, %ns)
+  %pa = u64.add<wrap>(%da, %pe0)
+  %pb = u64.add<wrap>(%db, %pe0)
+  %anillo = slice.sub(an, %pan, %ch4)
+  %ma = slice.sub(sa, %pa, %ns)
+  %mb = slice.sub(sb, %pb, %ns)
+  %wc = slice.sub(pv, %vconv, %ch4)
+  %wa = slice.sub(pv, %va, %nv)
+  %wd = slice.sub(pv, %vdt, %nv)
+  %wn = slice.sub(pv, %vn, %dv)
+  %im0 = u64.and(nt, 1:u64<wrap>)
+  %copia = u64.ne(%im0, 0:u64<wrap>)
+  ; El estado queda donde lo busca el token que sigue, como en `p35_medio`.
+  %sig = u64.add<wrap>(pos, nt)
+  %im1 = u64.and(%sig, 1:u64<wrap>)
+  %impar = u64.ne(%im1, 0:u64<wrap>)
+  (%ea2, %eb2, %en2, %so2, %a2, %b2, %c2, %d2) = gamma(%impar, then = {
+    (%z1, %z2, %z3, %z4, %z5, %z6, %z7, %z8) = call q35_delta_cpu<A, E, N, V, RE, RS, T1, T2, T3, T4>(%ma, %mb, %anillo, %wc, %wa, %wd, %wn, re, og, t1, t2, t3, t4, nt, pos, tam, %nk, %nv, %dk, %dv, eps, qescala, %copia, eb, en, so, s1, s2, s3, s4) lend(ea)
+    yield (%z8, %z1, %z2, %z3, %z4, %z5, %z6, %z7)
+  }, else = {
+    (%z1, %z2, %z3, %z4, %z5, %z6, %z7, %z8) = call q35_delta_cpu<E, A, N, V, RE, RS, T1, T2, T3, T4>(%mb, %ma, %anillo, %wc, %wa, %wd, %wn, re, og, t1, t2, t3, t4, nt, pos, tam, %nk, %nv, %dk, %dv, eps, qescala, %copia, ea, en, so, s1, s2, s3, s4) lend(eb)
+    yield (%z1, %z8, %z2, %z3, %z4, %z5, %z6, %z7)
+  })
+  return (%ea2, %eb2, %en2, %so2, %a2, %b2, %c2, %d2)
+}
+
+; La atención de la capa `capa`. En t1 y t2 caben `caben` números, y en t3, dos veces los de la caché de la capa: si no entran todos los tokens, van por partes.
+fn q35_neural_atencion<C, G, V, K, RE, RS, T1, T2, T3>(capa: u64<wrap>, conv: u64<wrap>, nt: u64<wrap>, pos: u64<wrap>, caben: u64<wrap>, eps: f32<ieee754>, escala: f32<ieee754>,
+  cfg: slice<C, shr, u64<wrap>>, don: slice<G, shr, u64<wrap>>, pv: slice<V, shr, f32<ieee754>>, kv: slice<K, mut, f16<ieee754>>,
+  re: slice<RE, shr, f16<ieee754>>, og: slice<RS, mut, f16<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>,
+  sk: st<K>, so: st<RS>, s1: st<T1>, s2: st<T2>, s3: st<T3>
+) -> (sk': st<K>, so': st<RS>, s1': st<T1>, s2': st<T2>, s3': st<T3>)
+where disjoint(C, G, V, K, RE, RS, T1, T2, T3)
+{
+  %c0 = u64.shl<wrap>(capa, 4:u64<wrap>)
+  %c = u64.add<wrap>(%c0, 32:u64<wrap>)
+  %cual = call gl_lee<C>(cfg, %c, 1:u64<wrap>)
+  %vqn = call gl_lee<C>(cfg, %c, 8:u64<wrap>)
+  %vkn = call gl_lee<C>(cfg, %c, 9:u64<wrap>)
+  %nh = cast<u64<wrap>>(cfg[7:u64<wrap>])
+  %hkv = cast<u64<wrap>>(cfg[8:u64<wrap>])
+  %dh = cast<u64<wrap>>(cfg[9:u64<wrap>])
+  %rot = cast<u64<wrap>>(cfg[10:u64<wrap>])
+  %vcos = cast<u64<wrap>>(cfg[17:u64<wrap>])
+  %vsin = cast<u64<wrap>>(cfg[18:u64<wrap>])
+  (%ancho, %sale) = call p35_anchos<C>(cfg, false)
+  (%k0, %v0) = call p35_cache<C, G>(cfg, don, conv, %cual)
+  %kd = u64.mul<wrap>(%hkv, %dh)
+  %m = u64.shr<wrap>(%rot, 1:u64<wrap>)
+  %p0 = u64.mul<wrap>(pos, %m)
+  %pc = u64.add<wrap>(%vcos, %p0)
+  %ps = u64.add<wrap>(%vsin, %p0)
+  %qn = slice.sub(pv, %vqn, %dh)
+  %kn = slice.sub(pv, %vkn, %dh)
+  %l = u64.add<wrap>(pos, nt)
+  %lk = u64.mul<wrap>(%l, %kd)
+  %kc = slice.sub(kv, %k0, %lk)
+  %vc = slice.sub(kv, %v0, %lk)
+  %ld = u64.add<wrap>(%l, %dh)
+  %por = u64.mul<wrap>(%nh, %ld)
+  %g0 = u64.div<wrap>(caben, %por)
+  %g1 = u64.max(%g0, 1:u64<wrap>)
+  (%i9, %k2, %o2, %a2, %b2, %c2) = theta_while(max = nt, init = (0:u64<wrap>, sk, so, s1, s2, s3)) |%x, (%i, %k, %o, %a, %b, %cc)| {
+    %q = u64.sub<wrap>(nt, %i)
+    %n = u64.min(%q, %g1)
+    %p = u64.add<wrap>(pos, %i)
+    %nr = u64.mul<wrap>(%n, %ancho)
+    %no = u64.mul<wrap>(%n, %sale)
+    %nm = u64.mul<wrap>(%n, %m)
+    %ir = u64.mul<wrap>(%i, %ancho)
+    %io = u64.mul<wrap>(%i, %sale)
+    %im = u64.mul<wrap>(%i, %m)
+    %pc1 = u64.add<wrap>(%pc, %im)
+    %ps1 = u64.add<wrap>(%ps, %im)
+    %cs = slice.sub(pv, %pc1, %nm)
+    %sn = slice.sub(pv, %ps1, %nm)
+    %re1 = slice.sub(re, %ir, %nr)
+    %og1 = slice.sub(og, %io, %no)
+    (%k3, %o3, %a3, %b3, %c3) = call q35_atencion_cpu<RE, V, K, RS, T1, T2, T3>(%re1, %qn, %kn, %cs, %sn, %kc, %vc, %og1, t1, t2, t3, %n, %p, %nh, %hkv, %dh, %rot, eps, escala, %k, %o, %a, %b, %cc)
+    %i1 = u64.add<wrap>(%i, %n)
+    %mas = u64.lt(%i1, nt)
+    yield (continue = %mas, next_i = %i1, next_k = %k3, next_o = %o3, next_a = %a3, next_b = %b3, next_cc = %c3)
+  }
+  return (%k2, %o2, %a2, %b2, %c2)
+}

@@ -1,0 +1,7 @@
+module example.attention v1
+rewrite packed = relative_attention -> tiled_attention
+schedule lanes { tile(6,16,32) materialize(tile) rewrite(packed) }
+schedule squares { tile(32,32,32) materialize(tile) rewrite(packed) }
+schedule overlap { tile(32,32,32) materialize(tile) rewrite(packed) interleave(softmax,2) }
+schedule choose { autotune(algorithms(lanes,squares,overlap),rows(1,7,32,33)) }
+pipeline run using choose = relative_attention(2,32,64)

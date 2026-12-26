@@ -1,0 +1,1520 @@
+module osir.texto.json v1
+
+; JSON sin copias: `json_lee` recorre un texto una vez, lo comprueba entero y deja en una tabla qué hay y dónde. El texto lleva 8 bytes
+; de margen detrás, len(x) >= n + 8, y mide menos de 4 GiB; lo que haya en el margen no importa.
+;
+; La tabla tiene dos números por valor, en el orden del texto. Dentro de un objeto van clave, valor, clave, valor.
+;   2k      qué es, en los 8 bits bajos, y dónde empieza en el texto. 0 null, 1 false, 2 true, 3 entero, 4 con decimales o
+;           exponente, 5 texto, 6 texto con algo escapado, 7 lista, 8 objeto. Un texto empieza detrás de su comilla.
+;   2k + 1  dónde acaba, en los 32 bits bajos, y en los altos qué valor viene detrás, saltando lo que haya dentro.
+; Con 2 (n / 2 + 1) números cabe siempre. Se admite lo que dice la norma (RFC 8259), en UTF-8 y con hasta 512 niveles.
+; Python admite además NaN, Infinity y otras codificaciones; aquí son un error.
+
+; Ocho bytes de x desde p, el primero en los bits bajos. Con el 7 dentro, sobran las demás comprobaciones.
+fn js_u64<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (v: u64<wrap>)
+{
+  %o = slice.sub(x, p, 8:u64<wrap>)
+  %b7 = cast<u64<wrap>>(%o[7:u64<wrap>])
+  %v_1 = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %v_2 = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %v_3 = u64.shl<wrap>(%v_2, 8:u64<wrap>)
+  %v_4 = u64.or(%v_1, %v_3)
+  %v_5 = cast<u64<wrap>>(%o[2:u64<wrap>])
+  %v_6 = u64.shl<wrap>(%v_5, 16:u64<wrap>)
+  %v_7 = u64.or(%v_4, %v_6)
+  %v_8 = cast<u64<wrap>>(%o[3:u64<wrap>])
+  %v_9 = u64.shl<wrap>(%v_8, 24:u64<wrap>)
+  %v_10 = u64.or(%v_7, %v_9)
+  %v_11 = cast<u64<wrap>>(%o[4:u64<wrap>])
+  %v_12 = u64.shl<wrap>(%v_11, 32:u64<wrap>)
+  %v_13 = u64.or(%v_10, %v_12)
+  %v_14 = cast<u64<wrap>>(%o[5:u64<wrap>])
+  %v_15 = u64.shl<wrap>(%v_14, 40:u64<wrap>)
+  %v_16 = u64.or(%v_13, %v_15)
+  %v_17 = cast<u64<wrap>>(%o[6:u64<wrap>])
+  %v_18 = u64.shl<wrap>(%v_17, 48:u64<wrap>)
+  %v_19 = u64.or(%v_16, %v_18)
+  %v_20 = u64.shl<wrap>(%b7, 56:u64<wrap>)
+  %v = u64.or(%v_19, %v_20)
+  return (%v)
+}
+
+; Cuántos bytes ocupa el carácter que empieza en x[p], que no es ASCII, o 0 si no es UTF-8 válido o se sale de n.
+fn js_utf8<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>) -> (k: u64<wrap>)
+{
+  %o = slice.sub(x, p, 4:u64<wrap>)
+  %d = cast<u64<wrap>>(%o[3:u64<wrap>])
+  %c = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %a = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %b = cast<u64<wrap>>(%o[2:u64<wrap>])
+  %sb_1 = u64.shr<wrap>(%b, 6:u64<wrap>)
+  %sb = u64.eq(%sb_1, 2:u64<wrap>)
+  %sd_1 = u64.shr<wrap>(%d, 6:u64<wrap>)
+  %sd = u64.eq(%sd_1, 2:u64<wrap>)
+  %dos_1 = u64.ge(%c, 194:u64<wrap>)
+  %dos_2 = u64.lt(%c, 224:u64<wrap>)
+  %dos_3 = bool.and(%dos_1, %dos_2)
+  %dos_4 = u64.shr<wrap>(%a, 6:u64<wrap>)
+  %dos_5 = u64.eq(%dos_4, 2:u64<wrap>)
+  %dos = bool.and(%dos_3, %dos_5)
+  %desde3_1 = u64.eq(%c, 224:u64<wrap>)
+  %desde3 = select(%desde3_1, 160:u64<wrap>, 128:u64<wrap>)
+  %hasta3_1 = u64.eq(%c, 237:u64<wrap>)
+  %hasta3 = select(%hasta3_1, 160:u64<wrap>, 192:u64<wrap>)
+  %tres_1 = u64.shr<wrap>(%c, 4:u64<wrap>)
+  %tres_2 = u64.eq(%tres_1, 14:u64<wrap>)
+  %tres_3 = u64.ge(%a, %desde3)
+  %tres_4 = bool.and(%tres_2, %tres_3)
+  %tres_5 = u64.lt(%a, %hasta3)
+  %tres_6 = bool.and(%tres_4, %tres_5)
+  %tres = bool.and(%tres_6, %sb)
+  %desde4_1 = u64.eq(%c, 240:u64<wrap>)
+  %desde4 = select(%desde4_1, 144:u64<wrap>, 128:u64<wrap>)
+  %hasta4_1 = u64.eq(%c, 244:u64<wrap>)
+  %hasta4 = select(%hasta4_1, 144:u64<wrap>, 192:u64<wrap>)
+  %cuatro_1 = u64.ge(%c, 240:u64<wrap>)
+  %cuatro_2 = u64.lt(%c, 245:u64<wrap>)
+  %cuatro_3 = bool.and(%cuatro_1, %cuatro_2)
+  %cuatro_4 = u64.ge(%a, %desde4)
+  %cuatro_5 = bool.and(%cuatro_3, %cuatro_4)
+  %cuatro_6 = u64.lt(%a, %hasta4)
+  %cuatro_7 = bool.and(%cuatro_5, %cuatro_6)
+  %cuatro_8 = bool.and(%cuatro_7, %sb)
+  %cuatro = bool.and(%cuatro_8, %sd)
+  %k0_1 = select(%cuatro, 4:u64<wrap>, 0:u64<wrap>)
+  %k0_2 = select(%tres, 3:u64<wrap>, %k0_1)
+  %k0 = select(%dos, 2:u64<wrap>, %k0_2)
+  %k_1 = u64.add<wrap>(p, %k0)
+  %k_2 = u64.le(%k_1, n)
+  %k = select(%k_2, %k0, 0:u64<wrap>)
+  return (%k)
+}
+
+; La primera posición desde p que no es un blanco, o n.
+fn js_blancos<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>) -> (q: u64<wrap>)
+{
+  %q = theta_while(max = n, init = p) |%i, %a| {
+    %dentro = u64.lt(%a, n)
+    (%sigue, %a1) = gamma(%dentro, then = {
+      %c = cast<u64<wrap>>(x[%a])
+      %blanco_1 = u64.eq(%c, 32:u64<wrap>)
+      %blanco_2 = u64.eq(%c, 10:u64<wrap>)
+      %blanco_3 = bool.or(%blanco_1, %blanco_2)
+      %blanco_4 = u64.eq(%c, 13:u64<wrap>)
+      %blanco_5 = bool.or(%blanco_3, %blanco_4)
+      %blanco_6 = u64.eq(%c, 9:u64<wrap>)
+      %blanco = bool.or(%blanco_5, %blanco_6)
+      (%v, %a2) = gamma(%blanco, then = {
+        ; Un sangrado: de ocho en ocho espacios.
+        %ocho_1 = u64.add<wrap>(%a, 8:u64<wrap>)
+        %ocho_2 = u64.le(%ocho_1, n)
+        %ocho_3 = call js_u64<X>(x, %a)
+        %ocho_4 = u64.eq(%ocho_3, 2314885530818453536:u64<wrap>)
+        %ocho = bool.and(%ocho_2, %ocho_4)
+        %v_1 = select(%ocho, 8:u64<wrap>, 1:u64<wrap>)
+        %v_2 = u64.add<wrap>(%a, %v_1)
+        yield (true, %v_2)
+      }, else = {
+        yield (false, %a)
+      })
+      yield (%v, %a2)
+    }, else = {
+      yield (false, %a)
+    })
+    yield (continue = %sigue, next_acc = %a1)
+  }
+  return (%q)
+}
+
+; El valor de cuatro cifras hexadecimales desde p, o 65536 si no lo son. Las cuatro a la vez, un byte de `w` cada una: sumar 128 - k a un
+; byte menor que 128 enciende su bit alto si llega a k, sin llevar nada al siguiente.
+fn js_hex4<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (v: u64<wrap>)
+{
+  %o = slice.sub(x, p, 4:u64<wrap>)
+  %w_1 = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %w_2 = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %w_3 = u64.shl<wrap>(%w_2, 8:u64<wrap>)
+  %w_4 = u64.or(%w_1, %w_3)
+  %w_5 = cast<u64<wrap>>(%o[2:u64<wrap>])
+  %w_6 = u64.shl<wrap>(%w_5, 16:u64<wrap>)
+  %w_7 = u64.or(%w_4, %w_6)
+  %w_8 = cast<u64<wrap>>(%o[3:u64<wrap>])
+  %w_9 = u64.shl<wrap>(%w_8, 24:u64<wrap>)
+  %w = u64.or(%w_7, %w_9)
+  ; De "0" a "9", y con el bit 5 puesto, de "a" a "f". Un byte de 128 o más ya tiene encendido el bit alto de `w`.
+  %a = u64.and(%w, 2139062143:u64<wrap>)
+  %c_1 = u64.add<wrap>(%a, 1347440720:u64<wrap>)
+  %c_2 = u64.add<wrap>(%a, 1179010630:u64<wrap>)
+  %c_3 = u64.xor(%c_2, 2155905152:u64<wrap>)
+  %cifra = u64.and(%c_1, %c_3)
+  %m = u64.or(%a, 538976288:u64<wrap>)
+  %l_1 = u64.add<wrap>(%m, 522133279:u64<wrap>)
+  %l_2 = u64.add<wrap>(%m, 421075225:u64<wrap>)
+  %l_3 = u64.xor(%l_2, 2155905152:u64<wrap>)
+  %letra = u64.and(%l_1, %l_3)
+  %b_1 = u64.or(%cifra, %letra)
+  %b_2 = u64.xor(%w, 4294967295:u64<wrap>)
+  %b_3 = u64.and(%b_1, %b_2)
+  %b_4 = u64.and(%b_3, 2155905152:u64<wrap>)
+  %bien = u64.eq(%b_4, 2155905152:u64<wrap>)
+  ; Las letras tienen el bit 6 y valen 9 más que sus cuatro bits bajos.
+  %n_1 = u64.and(%w, 252645135:u64<wrap>)
+  %n_2 = u64.shr<wrap>(%w, 6:u64<wrap>)
+  %n_3 = u64.and(%n_2, 16843009:u64<wrap>)
+  %n_4 = u64.mul<wrap>(%n_3, 9:u64<wrap>)
+  %n = u64.add<wrap>(%n_1, %n_4)
+  ; De dos en dos: `n0 n1` queda en el primer byte y `n2 n3` en el tercero.
+  %d_1 = u64.shl<wrap>(%n, 4:u64<wrap>)
+  %d_2 = u64.shr<wrap>(%n, 8:u64<wrap>)
+  %d = u64.or(%d_1, %d_2)
+  %v_1 = u64.and(%d, 255:u64<wrap>)
+  %v_2 = u64.shl<wrap>(%v_1, 8:u64<wrap>)
+  %v_3 = u64.shr<wrap>(%d, 16:u64<wrap>)
+  %v_4 = u64.and(%v_3, 255:u64<wrap>)
+  %v_5 = u64.or(%v_2, %v_4)
+  %v = select(%bien, %v_5, 65536:u64<wrap>)
+  return (%v)
+}
+
+; Cuántos bytes lleva el escape que sigue a la barra que hay en x[p], sin contarla, o 0 si no vale.
+fn js_escape<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (k: u64<wrap>)
+{
+  %c_1 = u64.add<wrap>(p, 1:u64<wrap>)
+  %c = cast<u64<wrap>>(x[%c_1])
+  %simple_1 = u64.eq(%c, 34:u64<wrap>)
+  %simple_2 = u64.eq(%c, 92:u64<wrap>)
+  %simple_3 = bool.or(%simple_1, %simple_2)
+  %simple_4 = u64.eq(%c, 47:u64<wrap>)
+  %simple_5 = bool.or(%simple_3, %simple_4)
+  %simple_6 = u64.eq(%c, 110:u64<wrap>)
+  %simple_7 = bool.or(%simple_5, %simple_6)
+  %simple_8 = u64.eq(%c, 116:u64<wrap>)
+  %simple_9 = bool.or(%simple_7, %simple_8)
+  %simple_10 = u64.eq(%c, 114:u64<wrap>)
+  %simple_11 = bool.or(%simple_9, %simple_10)
+  %simple_12 = u64.eq(%c, 98:u64<wrap>)
+  %simple_13 = bool.or(%simple_11, %simple_12)
+  %simple_14 = u64.eq(%c, 102:u64<wrap>)
+  %simple = bool.or(%simple_13, %simple_14)
+  %es_u = u64.eq(%c, 117:u64<wrap>)
+  %k = gamma(%es_u, then = {
+    %v_1 = u64.add<wrap>(p, 2:u64<wrap>)
+    %v_2 = call js_hex4<X>(x, %v_1)
+    %v_3 = u64.lt(%v_2, 65536:u64<wrap>)
+    %v_4 = select(%v_3, 5:u64<wrap>, 0:u64<wrap>)
+    yield %v_4
+  }, else = {
+    %v_5 = select(%simple, 1:u64<wrap>, 0:u64<wrap>)
+    yield %v_5
+  })
+  return (%k)
+}
+
+; Recorre un texto desde detrás de su comilla. `q` es la comilla que lo cierra, `esc` 1 si hay algo escapado y `mal` 1 si no vale.
+fn js_cadena<X>(x: slice<X, shr, u8<wrap>>, p0: u64<wrap>, n: u64<wrap>) -> (q: u64<wrap>, esc: u64<wrap>, mal: u64<wrap>)
+{
+  (%q9, %e9) = theta_while(max = n, init = (p0, 0:u64<wrap>)) |%i, (%p, %e)| {
+    %dentro = u64.lt(%p, n)
+    (%sigue, %p1, %e1) = gamma(%dentro, then = {
+      %w = call js_u64<X>(x, %p)
+      ; El primer byte marcado es el primero que es comilla, barra, control o no ASCII; los de detrás pueden estar marcados de más.
+      %comi = u64.xor(%w, 2459565876494606882:u64<wrap>)
+      %barra = u64.xor(%w, 6655295901103053916:u64<wrap>)
+      %m_1 = u64.sub<wrap>(%comi, 72340172838076673:u64<wrap>)
+      %m_2 = u64.xor(%comi, 18446744073709551615:u64<wrap>)
+      %m_3 = u64.and(%m_1, %m_2)
+      %m_4 = u64.sub<wrap>(%barra, 72340172838076673:u64<wrap>)
+      %m_5 = u64.xor(%barra, 18446744073709551615:u64<wrap>)
+      %m_6 = u64.and(%m_4, %m_5)
+      %m_7 = u64.or(%m_3, %m_6)
+      %m_8 = u64.sub<wrap>(%w, 2314885530818453536:u64<wrap>)
+      %m_9 = u64.xor(%w, 18446744073709551615:u64<wrap>)
+      %m_10 = u64.and(%m_8, %m_9)
+      %m_11 = u64.or(%m_7, %m_10)
+      %m_12 = u64.or(%m_11, %w)
+      %m = u64.and(%m_12, 9259542123273814144:u64<wrap>)
+      %limpio = u64.eq(%m, 0:u64<wrap>)
+      (%s2, %p2, %e2) = gamma(%limpio, then = {
+        %v_1 = u64.add<wrap>(%p, 8:u64<wrap>)
+        yield (true, %v_1, %e)
+      }, else = {
+        %z_1 = u64.ctz(%m)
+        %z_2 = u64.shr<wrap>(%z_1, 3:u64<wrap>)
+        %z = u64.add<wrap>(%p, %z_2)
+        %c_1 = u64.min(%z, n)
+        %c = cast<u64<wrap>>(x[%c_1])
+        %alto = u64.ge(%c, 128:u64<wrap>)
+        (%s3, %p3, %e3) = gamma(%alto, then = {
+          %k = call js_utf8<X>(x, %z, n)
+          %v_2 = u64.gt(%k, 0:u64<wrap>)
+          %v_3 = u64.add<wrap>(%z, %k)
+          yield (%v_2, %v_3, %e)
+        }, else = {
+          %escapa_1 = u64.eq(%c, 92:u64<wrap>)
+          %escapa_2 = u64.lt(%z, n)
+          %escapa = bool.and(%escapa_1, %escapa_2)
+          (%s4, %p4, %e4) = gamma(%escapa, then = {
+            %k = call js_escape<X>(x, %z)
+            %v_4 = u64.gt(%k, 0:u64<wrap>)
+            %v_5 = u64.add<wrap>(%z, %k)
+            %v_6 = u64.gt(%k, 0:u64<wrap>)
+            %v_7 = select(%v_6, 1:u64<wrap>, 0:u64<wrap>)
+            %v_8 = u64.add<wrap>(%v_5, %v_7)
+            yield (%v_4, %v_8, 1:u64<wrap>)
+          }, else = {
+            yield (false, %z, %e)
+          })
+          yield (%s4, %p4, %e4)
+        })
+        yield (%s3, %p3, %e3)
+      })
+      yield (%s2, %p2, %e2)
+    }, else = {
+      yield (false, %p, %e)
+    })
+    yield (continue = %sigue, next_p = %p1, next_e = %e1)
+  }
+  %bien_1 = u64.lt(%q9, n)
+  %bien_2 = u64.min(%q9, n)
+  %bien_3 = cast<u64<wrap>>(x[%bien_2])
+  %bien_4 = u64.eq(%bien_3, 34:u64<wrap>)
+  %bien = bool.and(%bien_1, %bien_4)
+  %mal = select(%bien, 0:u64<wrap>, 1:u64<wrap>)
+  return (%q9, %e9, %mal)
+}
+
+; La primera posición desde p que no es una cifra.
+fn js_cifras<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>) -> (q: u64<wrap>)
+{
+  %q = theta_while(max = n, init = p) |%i, %a| {
+    %cifra_1 = u64.lt(%a, n)
+    %cifra_2 = u64.min(%a, n)
+    %cifra_3 = cast<u64<wrap>>(x[%cifra_2])
+    %cifra_4 = u64.sub<wrap>(%cifra_3, 48:u64<wrap>)
+    %cifra_5 = u64.lt(%cifra_4, 10:u64<wrap>)
+    %cifra = bool.and(%cifra_1, %cifra_5)
+    %v_1 = select(%cifra, 1:u64<wrap>, 0:u64<wrap>)
+    %v_2 = u64.add<wrap>(%a, %v_1)
+    yield (continue = %cifra, next_acc = %v_2)
+  }
+  return (%q)
+}
+
+; Un número desde p. `q` es donde acaba y `que` 3 si es entero, 4 si lleva decimales o exponente y 0 si no vale.
+fn js_numero<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>) -> (q: u64<wrap>, que: u64<wrap>)
+{
+  %a_1 = cast<u64<wrap>>(x[p])
+  %a_2 = u64.eq(%a_1, 45:u64<wrap>)
+  %a_3 = select(%a_2, 1:u64<wrap>, 0:u64<wrap>)
+  %a = u64.add<wrap>(p, %a_3)
+  %b = call js_cifras<X>(x, %a, n)
+  ; Sin ceros delante: un 0 va solo.
+  %bien0_1 = u64.add<wrap>(%a, 1:u64<wrap>)
+  %bien0_2 = u64.eq(%b, %bien0_1)
+  %bien0_3 = u64.gt(%b, %a)
+  %bien0_4 = cast<u64<wrap>>(x[%a])
+  %bien0_5 = u64.ne(%bien0_4, 48:u64<wrap>)
+  %bien0_6 = bool.and(%bien0_3, %bien0_5)
+  %bien0 = bool.or(%bien0_2, %bien0_6)
+  %punto_1 = u64.lt(%b, n)
+  %punto_2 = u64.min(%b, n)
+  %punto_3 = cast<u64<wrap>>(x[%punto_2])
+  %punto_4 = u64.eq(%punto_3, 46:u64<wrap>)
+  %punto = bool.and(%punto_1, %punto_4)
+  %c = gamma(%punto, then = {
+    %v_1 = u64.add<wrap>(%b, 1:u64<wrap>)
+    %v_2 = call js_cifras<X>(x, %v_1, n)
+    yield %v_2
+  }, else = {
+    yield %b
+  })
+  %bien1_1 = bool.not(%punto)
+  %bien1_2 = u64.add<wrap>(%b, 1:u64<wrap>)
+  %bien1_3 = u64.gt(%c, %bien1_2)
+  %bien1 = bool.or(%bien1_1, %bien1_3)
+  %expo_1 = u64.lt(%c, n)
+  %expo_2 = u64.min(%c, n)
+  %expo_3 = cast<u64<wrap>>(x[%expo_2])
+  %expo_4 = u64.or(%expo_3, 32:u64<wrap>)
+  %expo_5 = u64.eq(%expo_4, 101:u64<wrap>)
+  %expo = bool.and(%expo_1, %expo_5)
+  (%d, %bien2) = gamma(%expo, then = {
+    %s_1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %s = cast<u64<wrap>>(x[%s_1])
+    %e_1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %e_2 = u64.eq(%s, 43:u64<wrap>)
+    %e_3 = u64.eq(%s, 45:u64<wrap>)
+    %e_4 = bool.or(%e_2, %e_3)
+    %e_5 = select(%e_4, 1:u64<wrap>, 0:u64<wrap>)
+    %e = u64.add<wrap>(%e_1, %e_5)
+    %f = call js_cifras<X>(x, %e, n)
+    %v_3 = u64.gt(%f, %e)
+    yield (%f, %v_3)
+  }, else = {
+    yield (%c, true)
+  })
+  %real = bool.or(%punto, %expo)
+  %bien_1 = bool.and(%bien0, %bien1)
+  %bien = bool.and(%bien_1, %bien2)
+  %que_1 = select(%real, 4:u64<wrap>, 3:u64<wrap>)
+  %que = select(%bien, %que_1, 0:u64<wrap>)
+  return (%d, %que)
+}
+
+; true, false o null desde p, o `que` 9 si no es ninguno.
+fn js_palabra<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>) -> (q: u64<wrap>, que: u64<wrap>)
+{
+  %w = call js_u64<X>(x, p)
+  %w4 = u64.and(%w, 4294967295:u64<wrap>)
+  %w5 = u64.and(%w, 1099511627775:u64<wrap>)
+  %si = u64.eq(%w4, 1702195828:u64<wrap>)
+  %nada = u64.eq(%w4, 1819047278:u64<wrap>)
+  %no = u64.eq(%w5, 435728179558:u64<wrap>)
+  %q_1 = select(%no, 5:u64<wrap>, 4:u64<wrap>)
+  %q = u64.add<wrap>(p, %q_1)
+  %que0_1 = select(%no, 1:u64<wrap>, 9:u64<wrap>)
+  %que0_2 = select(%nada, 0:u64<wrap>, %que0_1)
+  %que0 = select(%si, 2:u64<wrap>, %que0_2)
+  %que_1 = u64.le(%q, n)
+  %que = select(%que_1, %que0, 9:u64<wrap>)
+  return (%q, %que)
+}
+
+; Un valor que no es una comilla y empieza en x[p], cuyo primer byte es c. Una lista o un objeto acaban, por ahora, en su corchete.
+fn js_valor<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, n: u64<wrap>, c: u64<wrap>) -> (q: u64<wrap>, que: u64<wrap>)
+{
+  %abre_1 = u64.eq(c, 91:u64<wrap>)
+  %abre_2 = u64.eq(c, 123:u64<wrap>)
+  %abre = bool.or(%abre_1, %abre_2)
+  (%q, %que) = gamma(%abre, then = {
+    %v_1 = u64.add<wrap>(p, 1:u64<wrap>)
+    %v_2 = u64.eq(c, 91:u64<wrap>)
+    %v_3 = select(%v_2, 7:u64<wrap>, 8:u64<wrap>)
+    yield (%v_1, %v_3)
+  }, else = {
+    %num_1 = u64.eq(c, 45:u64<wrap>)
+    %num_2 = u64.sub<wrap>(c, 48:u64<wrap>)
+    %num_3 = u64.lt(%num_2, 10:u64<wrap>)
+    %num = bool.or(%num_1, %num_3)
+    (%q1, %que1) = gamma(%num, then = {
+      (%q2, %k2) = call js_numero<X>(x, p, n)
+      %v_4 = u64.gt(%k2, 0:u64<wrap>)
+      %v_5 = select(%v_4, %k2, 9:u64<wrap>)
+      yield (%q2, %v_5)
+    }, else = {
+      (%q2, %k2) = call js_palabra<X>(x, p, n)
+      yield (%q2, %k2)
+    })
+    yield (%q1, %que1)
+  })
+  return (%q, %que)
+}
+
+; Lee los n primeros bytes de x. `nodos` es cuántos valores hay en la tabla, o 0 si no es JSON válido; entonces t[0] dice por dónde
+; iba, o n + 1 si la tabla se queda corta. len(t) >= 2.
+fn json_lee<X, T>(x: slice<X, shr, u8<wrap>>, n: u64<wrap>, t: slice<T, mut, u64<wrap>>, st: st<T>) -> (nodos: u64<wrap>, st': st<T>)
+where disjoint(X, T)
+{
+  ; `est`, qué puede venir: 0 un valor, 1 un valor o ], 2 una clave o }, 3 una clave, 4 dos puntos, 5 una coma o el cierre, 6 nada más.
+  ; `par` es 1 + el nodo de la lista o el objeto en que está, que mientras tanto guarda en 2k + 1 el suyo, y `hon`, cuántos hay abiertos.
+  %sitio_1 = slice.len(t)
+  %sitio = u64.shr<wrap>(%sitio_1, 1:u64<wrap>)
+  %v_1 = u64.mul<wrap>(2:u64<wrap>, n)
+  %v_2 = u64.add<wrap>(%v_1, 1:u64<wrap>)
+  (%p9, %k9, %par9, %hon9, %est9, %t9) = theta_while(max = %v_2, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, st)) |%i, (%p, %k, %par, %hon, %est, %s)| {
+    %q = call js_blancos<X>(x, %p, n)
+    %cabe = u64.lt(%k, %sitio)
+    %va_1 = u64.lt(%q, n)
+    %va_2 = u64.lt(%est, 6:u64<wrap>)
+    %va_3 = bool.and(%va_1, %va_2)
+    %va = bool.and(%va_3, %cabe)
+    (%sigue, %p1, %k1, %par1, %hon1, %est1, %s1) = gamma(%va, then = {
+      %c = cast<u64<wrap>>(x[%q])
+      %pasa = u64.ge(%est, 4:u64<wrap>)
+      %cierra_1 = u64.eq(%c, 93:u64<wrap>)
+      %cierra_2 = u64.eq(%est, 1:u64<wrap>)
+      %cierra_3 = bool.and(%cierra_1, %cierra_2)
+      %cierra_4 = u64.eq(%c, 125:u64<wrap>)
+      %cierra_5 = u64.eq(%est, 2:u64<wrap>)
+      %cierra_6 = bool.and(%cierra_4, %cierra_5)
+      %cierra = bool.or(%cierra_3, %cierra_6)
+      %suelto = bool.or(%pasa, %cierra)
+      (%g2, %p2, %k2, %par2, %hon2, %est2, %s2) = gamma(%suelto, then = {
+        ; Un signo: no hay valor nuevo.
+        %dosp = u64.eq(%est, 4:u64<wrap>)
+        (%g3, %par3, %hon3, %est3, %s3) = gamma(%dosp, then = {
+          %v_3 = u64.eq(%c, 58:u64<wrap>)
+          yield (%v_3, %par, %hon, 0:u64<wrap>, %s)
+        }, else = {
+          %ip_1 = u64.sub<wrap>(%par, 1:u64<wrap>)
+          %ip = u64.shl<wrap>(%ip_1, 1:u64<wrap>)
+          (%w0, %sa) = load<T>(t, %ip, %s)
+          %lista_1 = u64.and(%w0, 255:u64<wrap>)
+          %lista = u64.eq(%lista_1, 7:u64<wrap>)
+          %coma_1 = u64.eq(%c, 44:u64<wrap>)
+          %coma_2 = u64.eq(%est, 5:u64<wrap>)
+          %coma = bool.and(%coma_1, %coma_2)
+          (%g4, %par4, %hon4, %est4, %s4) = gamma(%coma, then = {
+            %v_4 = select(%lista, 0:u64<wrap>, 3:u64<wrap>)
+            yield (true, %par, %hon, %v_4, %sa)
+          }, else = {
+            %casa_1 = u64.eq(%c, 93:u64<wrap>)
+            %casa_2 = bool.and(%casa_1, %lista)
+            %casa_3 = u64.eq(%c, 125:u64<wrap>)
+            %casa_4 = bool.not(%lista)
+            %casa_5 = bool.and(%casa_3, %casa_4)
+            %casa = bool.or(%casa_2, %casa_5)
+            (%par5, %hon5, %est5, %s5) = gamma(%casa, then = {
+              %v_5 = u64.add<wrap>(%ip, 1:u64<wrap>)
+              (%fuera, %sb) = load<T>(t, %v_5, %sa)
+              %sc_1 = u64.add<wrap>(%ip, 1:u64<wrap>)
+              %sc_2 = u64.add<wrap>(%q, 1:u64<wrap>)
+              %sc_3 = u64.shl<wrap>(%k, 32:u64<wrap>)
+              %sc_4 = u64.or(%sc_2, %sc_3)
+              %sc = store<T>(t, %sc_1, %sc_4, %sb)
+              %v_6 = u64.sub<wrap>(%hon, 1:u64<wrap>)
+              %v_7 = u64.eq(%fuera, 0:u64<wrap>)
+              %v_8 = select(%v_7, 6:u64<wrap>, 5:u64<wrap>)
+              yield (%fuera, %v_6, %v_8, %sc)
+            }, else = {
+              yield (%par, %hon, %est, %sa)
+            })
+            yield (%casa, %par5, %hon5, %est5, %s5)
+          })
+          yield (%g4, %par4, %hon4, %est4, %s4)
+        })
+        %v_9 = select(%g3, 1:u64<wrap>, 0:u64<wrap>)
+        %v_10 = u64.add<wrap>(%q, %v_9)
+        yield (%g3, %v_10, %k, %par3, %hon3, %est3, %s3)
+      }, else = {
+        %comi = u64.eq(%c, 34:u64<wrap>)
+        (%fin, %que, %ini) = gamma(%comi, then = {
+          %v_11 = u64.add<wrap>(%q, 1:u64<wrap>)
+          (%qc, %esc, %mal) = call js_cadena<X>(x, %v_11, n)
+          %v_12 = u64.gt(%mal, 0:u64<wrap>)
+          %v_13 = u64.add<wrap>(5:u64<wrap>, %esc)
+          %v_14 = select(%v_12, 9:u64<wrap>, %v_13)
+          %v_15 = u64.add<wrap>(%q, 1:u64<wrap>)
+          yield (%qc, %v_14, %v_15)
+        }, else = {
+          %vale = u64.lt(%est, 2:u64<wrap>)
+          (%qv, %kv) = gamma(%vale, then = {
+            (%qw, %kw) = call js_valor<X>(x, %q, n, %c)
+            yield (%qw, %kw)
+          }, else = {
+            yield (%q, 9:u64<wrap>)
+          })
+          yield (%qv, %kv, %q)
+        })
+        %abre_1 = u64.eq(%que, 7:u64<wrap>)
+        %abre_2 = u64.eq(%que, 8:u64<wrap>)
+        %abre = bool.or(%abre_1, %abre_2)
+        %bien_1 = u64.lt(%que, 9:u64<wrap>)
+        %bien_2 = u64.lt(%hon, 512:u64<wrap>)
+        %bien = bool.and(%bien_1, %bien_2)
+        %ik = u64.shl<wrap>(%k, 1:u64<wrap>)
+        %sa_1 = u64.shl<wrap>(%ini, 8:u64<wrap>)
+        %sa_2 = u64.or(%que, %sa_1)
+        %sa = store<T>(t, %ik, %sa_2, %s)
+        %sb_1 = u64.add<wrap>(%ik, 1:u64<wrap>)
+        %sb_2 = u64.add<wrap>(%k, 1:u64<wrap>)
+        %sb_3 = u64.shl<wrap>(%sb_2, 32:u64<wrap>)
+        %sb_4 = u64.or(%fin, %sb_3)
+        %sb_5 = select(%abre, %par, %sb_4)
+        %sb = store<T>(t, %sb_1, %sb_5, %sa)
+        %tras_1 = u64.eq(%par, 0:u64<wrap>)
+        %tras = select(%tras_1, 6:u64<wrap>, 5:u64<wrap>)
+        %clave = u64.ge(%est, 2:u64<wrap>)
+        %e1_1 = u64.sub<wrap>(%que, 6:u64<wrap>)
+        %e1_2 = select(%clave, 4:u64<wrap>, %tras)
+        %e1 = select(%abre, %e1_1, %e1_2)
+        %v_16 = select(%comi, 1:u64<wrap>, 0:u64<wrap>)
+        %v_17 = u64.add<wrap>(%fin, %v_16)
+        %v_18 = select(%bien, %v_17, %q)
+        %v_19 = u64.add<wrap>(%k, 1:u64<wrap>)
+        %v_20 = u64.add<wrap>(%k, 1:u64<wrap>)
+        %v_21 = select(%abre, %v_20, %par)
+        %v_22 = select(%abre, 1:u64<wrap>, 0:u64<wrap>)
+        %v_23 = u64.add<wrap>(%hon, %v_22)
+        yield (%bien, %v_18, %v_19, %v_21, %v_23, %e1, %sb)
+      })
+      yield (%g2, %p2, %k2, %par2, %hon2, %est2, %s2)
+    }, else = {
+      %v_24 = u64.add<wrap>(n, 1:u64<wrap>)
+      %v_25 = select(%cabe, %q, %v_24)
+      yield (false, %v_25, %k, %par, %hon, %est, %s)
+    })
+    yield (continue = %sigue, next_p = %p1, next_k = %k1, next_par = %par1, next_hon = %hon1, next_est = %est1, next_s = %s1)
+  }
+  %bien_3 = u64.eq(%est9, 6:u64<wrap>)
+  %bien_4 = u64.eq(%p9, n)
+  %bien = bool.and(%bien_3, %bien_4)
+  %nodos = select(%bien, %k9, 0:u64<wrap>)
+  %tf = gamma(%bien, then = {
+    yield %t9
+  }, else = {
+    %tm = store<T>(t, 0:u64<wrap>, %p9, %t9)
+    yield %tm
+  })
+  return (%nodos, %tf)
+}
+
+; Qué valor viene detrás del k, saltando lo que haya dentro.
+fn json_sigue<T>(t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (s: u64<wrap>)
+{
+  %s_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %s_2 = u64.add<wrap>(%s_1, 1:u64<wrap>)
+  %s_3 = cast<u64<wrap>>(t[%s_2])
+  %s = u64.shr<wrap>(%s_3, 32:u64<wrap>)
+  return (%s)
+}
+
+; El carácter que empieza en x[p] dentro de un texto JSON ya comprobado, con sus escapes, y dónde empieza el siguiente. Una mitad suelta
+; de un par UTF-16 sale tal cual, de 0xD800 a 0xDFFF: no es un carácter y quien llama decide.
+fn json_letra<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>) -> (c: u64<wrap>, q: u64<wrap>)
+{
+  %a = cast<u64<wrap>>(x[p])
+  %escapa = u64.eq(%a, 92:u64<wrap>)
+  (%c, %q) = gamma(%escapa, then = {
+    %e_1 = u64.add<wrap>(p, 1:u64<wrap>)
+    %e = cast<u64<wrap>>(x[%e_1])
+    %es_u = u64.eq(%e, 117:u64<wrap>)
+    (%c1, %q1) = gamma(%es_u, then = {
+      %h_1 = u64.add<wrap>(p, 2:u64<wrap>)
+      %h = call js_hex4<X>(x, %h_1)
+      %alta_1 = u64.shr<wrap>(%h, 10:u64<wrap>)
+      %alta_2 = u64.eq(%alta_1, 54:u64<wrap>)
+      %alta_3 = u64.add<wrap>(p, 6:u64<wrap>)
+      %alta_4 = cast<u64<wrap>>(x[%alta_3])
+      %alta_5 = u64.eq(%alta_4, 92:u64<wrap>)
+      %alta_6 = bool.and(%alta_2, %alta_5)
+      %alta_7 = u64.add<wrap>(p, 7:u64<wrap>)
+      %alta_8 = cast<u64<wrap>>(x[%alta_7])
+      %alta_9 = u64.eq(%alta_8, 117:u64<wrap>)
+      %alta = bool.and(%alta_6, %alta_9)
+      %l = gamma(%alta, then = {
+        %v_1 = u64.add<wrap>(p, 8:u64<wrap>)
+        %v_2 = call js_hex4<X>(x, %v_1)
+        yield %v_2
+      }, else = {
+        yield 0:u64<wrap>
+      })
+      %par_1 = u64.shr<wrap>(%l, 10:u64<wrap>)
+      %par = u64.eq(%par_1, 55:u64<wrap>)
+      %v_3 = u64.and(%h, 1023:u64<wrap>)
+      %v_4 = u64.shl<wrap>(%v_3, 10:u64<wrap>)
+      %v_5 = u64.add<wrap>(65536:u64<wrap>, %v_4)
+      %v_6 = u64.and(%l, 1023:u64<wrap>)
+      %v_7 = u64.add<wrap>(%v_5, %v_6)
+      %v_8 = select(%par, %v_7, %h)
+      %v_9 = select(%par, 12:u64<wrap>, 6:u64<wrap>)
+      %v_10 = u64.add<wrap>(p, %v_9)
+      yield (%v_8, %v_10)
+    }, else = {
+      %r_1 = u64.eq(%e, 110:u64<wrap>)
+      %r_2 = u64.eq(%e, 116:u64<wrap>)
+      %r_3 = u64.eq(%e, 114:u64<wrap>)
+      %r_4 = u64.eq(%e, 98:u64<wrap>)
+      %r_5 = u64.eq(%e, 102:u64<wrap>)
+      %r_6 = select(%r_5, 12:u64<wrap>, %e)
+      %r_7 = select(%r_4, 8:u64<wrap>, %r_6)
+      %r_8 = select(%r_3, 13:u64<wrap>, %r_7)
+      %r_9 = select(%r_2, 9:u64<wrap>, %r_8)
+      %r = select(%r_1, 10:u64<wrap>, %r_9)
+      %v_11 = u64.add<wrap>(p, 2:u64<wrap>)
+      yield (%r, %v_11)
+    })
+    yield (%c1, %q1)
+  }, else = {
+    (%c1, %k1) = call uni_letra<X>(x, p)
+    %v_12 = u64.add<wrap>(p, %k1)
+    yield (%c1, %v_12)
+  })
+  return (%c, %q)
+}
+
+; Si el valor k es un texto que dice `nom`.
+fn json_es<X, T, W>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>, nom: slice<W, shr, u8<wrap>>) -> (si: bool)
+{
+  %d_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %d = cast<u64<wrap>>(t[%d_1])
+  %que = u64.and(%d, 255:u64<wrap>)
+  %fin_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %fin_2 = u64.add<wrap>(%fin_1, 1:u64<wrap>)
+  %fin_3 = cast<u64<wrap>>(t[%fin_2])
+  %fin = u64.and(%fin_3, 4294967295:u64<wrap>)
+  %n = slice.len(nom)
+  %es_1 = u64.eq(%que, 5:u64<wrap>)
+  %es_2 = u64.eq(%que, 6:u64<wrap>)
+  %es = bool.or(%es_1, %es_2)
+  %max_1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %max = select(%es, %max_1, 0:u64<wrap>)
+  %v_1 = u64.shr<wrap>(%d, 8:u64<wrap>)
+  (%p9, %j9, %bien9) = theta_while(max = %max, init = (%v_1, 0:u64<wrap>, true)) |%i, (%p, %j, %bien)| {
+    %mas_1 = u64.lt(%p, %fin)
+    %mas_2 = u64.lt(%j, %n)
+    %mas = bool.and(%mas_1, %mas_2)
+    (%p1, %j1, %b1) = gamma(%mas, then = {
+      (%c, %q) = call json_letra<X>(x, %p)
+      (%cn, %kn) = call json_letra_de<W>(nom, %j)
+      %v_2 = u64.add<wrap>(%j, %kn)
+      %v_3 = u64.eq(%c, %cn)
+      yield (%q, %v_2, %v_3)
+    }, else = {
+      yield (%p, %j, %bien)
+    })
+    %v_4 = bool.and(%mas, %b1)
+    yield (continue = %v_4, next_p = %p1, next_j = %j1, next_bien = %b1)
+  }
+  %si_1 = bool.and(%es, %bien9)
+  %si_2 = u64.eq(%p9, %fin)
+  %si_3 = bool.and(%si_1, %si_2)
+  %si_4 = u64.eq(%j9, %n)
+  %si = bool.and(%si_3, %si_4)
+  return (%si)
+}
+
+; Como uni_letra, sin margen detrás.
+fn json_letra_de<W>(x: slice<W, shr, u8<wrap>>, p: u64<wrap>) -> (c: u64<wrap>, k: u64<wrap>)
+{
+  %a = cast<u64<wrap>>(x[p])
+  %ascii = u64.lt(%a, 128:u64<wrap>)
+  (%c, %k) = gamma(%ascii, then = {
+    yield (%a, 1:u64<wrap>)
+  }, else = {
+    %k0_1 = u64.lt(%a, 224:u64<wrap>)
+    %k0_2 = u64.lt(%a, 240:u64<wrap>)
+    %k0_3 = select(%k0_2, 3:u64<wrap>, 4:u64<wrap>)
+    %k0 = select(%k0_1, 2:u64<wrap>, %k0_3)
+    %v = fold<+, u64<wrap>>(1:u64<wrap>..%k0, init = 0:u64<wrap>) |%i| {
+      %v_1 = u64.add<wrap>(p, %i)
+      %v_2 = cast<u64<wrap>>(x[%v_1])
+      %v_3 = u64.and(%v_2, 63:u64<wrap>)
+      %v_4 = u64.sub<wrap>(%k0, 1:u64<wrap>)
+      %v_5 = u64.sub<wrap>(%v_4, %i)
+      %v_6 = u64.mul<wrap>(6:u64<wrap>, %v_5)
+      %v_7 = u64.shl<wrap>(%v_3, %v_6)
+      yield %v_7
+    }
+    %v_8 = u64.shr<wrap>(127:u64<wrap>, %k0)
+    %v_9 = u64.and(%a, %v_8)
+    %v_10 = u64.sub<wrap>(%k0, 1:u64<wrap>)
+    %v_11 = u64.mul<wrap>(6:u64<wrap>, %v_10)
+    %v_12 = u64.shl<wrap>(%v_9, %v_11)
+    %v_13 = u64.add<wrap>(%v, %v_12)
+    yield (%v_13, %k0)
+  })
+  return (%c, %k)
+}
+
+; El valor que tiene la clave `nom` en el objeto k, o 0 si k no es un objeto o no la tiene. Si se repite, vale la última.
+fn json_clave<X, T, W>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>, nom: slice<W, shr, u8<wrap>>) -> (v: u64<wrap>)
+{
+  %es_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %es_2 = cast<u64<wrap>>(t[%es_1])
+  %es_3 = u64.and(%es_2, 255:u64<wrap>)
+  %es = u64.eq(%es_3, 8:u64<wrap>)
+  %fin = call json_sigue<T>(t, k)
+  %max = select(%es, %fin, 0:u64<wrap>)
+  %v_1 = u64.add<wrap>(k, 1:u64<wrap>)
+  (%c9, %v9) = theta_while(max = %max, init = (%v_1, 0:u64<wrap>)) |%i, (%c, %v)| {
+    %mas = u64.lt(%c, %fin)
+    (%c1, %v1) = gamma(%mas, then = {
+      %si = call json_es<X, T, W>(x, t, %c, nom)
+      %v_2 = u64.add<wrap>(%c, 1:u64<wrap>)
+      %v_3 = call json_sigue<T>(t, %v_2)
+      %v_4 = u64.add<wrap>(%c, 1:u64<wrap>)
+      %v_5 = select(%si, %v_4, %v)
+      yield (%v_3, %v_5)
+    }, else = {
+      yield (%c, %v)
+    })
+    yield (continue = %mas, next_c = %c1, next_v = %v1)
+  }
+  return (%v9)
+}
+
+; El valor k si es un entero sin signo de menos de 2^63, o 2^64 - 1.
+fn json_natural<X, T>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (v: u64<wrap>)
+{
+  %d_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %d = cast<u64<wrap>>(t[%d_1])
+  %p = u64.shr<wrap>(%d, 8:u64<wrap>)
+  %n_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %n_2 = u64.add<wrap>(%n_1, 1:u64<wrap>)
+  %n_3 = cast<u64<wrap>>(t[%n_2])
+  %n_4 = u64.and(%n_3, 4294967295:u64<wrap>)
+  %n = u64.sub<wrap>(%n_4, %p)
+  %bien_1 = u64.and(%d, 255:u64<wrap>)
+  %bien_2 = u64.eq(%bien_1, 3:u64<wrap>)
+  %bien_3 = u64.lt(%n, 19:u64<wrap>)
+  %bien = bool.and(%bien_2, %bien_3)
+  %max = select(%bien, %n, 0:u64<wrap>)
+  (%a, %c9) = theta_while(max = %max, init = (0:u64<wrap>, true)) |%i, (%a, %c)| {
+    %y_1 = u64.add<wrap>(%p, %i)
+    %y_2 = cast<u64<wrap>>(x[%y_1])
+    %y = u64.sub<wrap>(%y_2, 48:u64<wrap>)
+    %cifra = u64.lt(%y, 10:u64<wrap>)
+    %v_1 = u64.mul<wrap>(%a, 10:u64<wrap>)
+    %v_2 = u64.add<wrap>(%v_1, %y)
+    yield (continue = %cifra, next_a = %v_2, next_c = %cifra)
+  }
+  %v_3 = bool.and(%bien, %c9)
+  %v = select(%v_3, %a, 18446744073709551615:u64<wrap>)
+  return (%v)
+}
+
+; Escribe los 8 bytes de w en b[q..q+8).
+fn js_pon8<D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, sd: st<D>) -> (sd': st<D>)
+{
+  (%a, %o, %sa, %so) = region.split<D -> A, B>(out, p, sd)
+  %b0 = cast<u8<wrap>>(v)
+  %v1 = u64.shr<wrap>(v, 8:u64<wrap>)
+  %b1 = cast<u8<wrap>>(%v1)
+  %v2 = u64.shr<wrap>(v, 16:u64<wrap>)
+  %b2 = cast<u8<wrap>>(%v2)
+  %v3 = u64.shr<wrap>(v, 24:u64<wrap>)
+  %b3 = cast<u8<wrap>>(%v3)
+  %v4 = u64.shr<wrap>(v, 32:u64<wrap>)
+  %b4 = cast<u8<wrap>>(%v4)
+  %v5 = u64.shr<wrap>(v, 40:u64<wrap>)
+  %b5 = cast<u8<wrap>>(%v5)
+  %v6 = u64.shr<wrap>(v, 48:u64<wrap>)
+  %b6 = cast<u8<wrap>>(%v6)
+  %v7 = u64.shr<wrap>(v, 56:u64<wrap>)
+  %b7 = cast<u8<wrap>>(%v7)
+  %s7 = store<B>(%o, 7:u64<wrap>, %b7, %so)
+  %s0 = store<B>(%o, 0:u64<wrap>, %b0, %s7)
+  %s1 = store<B>(%o, 1:u64<wrap>, %b1, %s0)
+  %s2 = store<B>(%o, 2:u64<wrap>, %b2, %s1)
+  %s3 = store<B>(%o, 3:u64<wrap>, %b3, %s2)
+  %s4 = store<B>(%o, 4:u64<wrap>, %b4, %s3)
+  %s5 = store<B>(%o, 5:u64<wrap>, %b5, %s4)
+  %s6 = store<B>(%o, 6:u64<wrap>, %b6, %s5)
+  %sf = region.join<A, B -> D>(%sa, %s6)
+  return (%sf)
+}
+
+; Copia los bytes x[p..fin) en out desde q. Necesita 8 de margen en los dos.
+fn json_pega<X, O>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, fin: u64<wrap>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, so: st<O>) -> (q': u64<wrap>, so': st<O>)
+where disjoint(X, O)
+{
+  %l = u64.sub<wrap>(fin, p)
+  %redondeado = u64.add<wrap>(%l, 7:u64<wrap>)
+  %n = u64.and(%redondeado, 18446744073709551608:u64<wrap>)
+  ; La copia original también escribe el margen hasta el múltiplo de ocho.
+  ; Para tramos pequeños evitamos preparar una copia general.
+  %corto = u64.le(%n, 48:u64<wrap>)
+  %sf = gamma(%corto, then = {
+    %bloques = u64.shr<wrap>(%n, 3:u64<wrap>)
+    %sc = theta_while(max = %bloques, init = so) |%i, %s| {
+      %offset = u64.mul<wrap>(8:u64<wrap>, %i)
+      %a = u64.add<wrap>(p, %offset)
+      %b = u64.add<wrap>(q, %offset)
+      %w = call js_u64<X>(x, %a)
+      %t = call js_pon8<O>(out, %b, %w, %s)
+      yield (continue = true, next_acc = %t)
+    }
+    yield %sc
+  }, else = {
+    ; Exponemos solo grupos completos para que un margen insuficiente atrape
+    ; antes de copiar nada del primer grupo incompleto.
+    %nx = slice.len(x)
+    %no = slice.len(out)
+    %rx = u64.sub<wrap>(%nx, p)
+    %ro = u64.sub<wrap>(%no, q)
+    %cx = u64.and(%rx, 18446744073709551608:u64<wrap>)
+    %co = u64.and(%ro, 18446744073709551608:u64<wrap>)
+    %src = slice.sub(x, p, %cx)
+    %dst = slice.sub(out, q, %co)
+    %s2 = theta_while(max = %n, init = so) |%i, %s| {
+      %t = store<O>(%dst, %i, %src[%i], %s)
+      yield (continue = true, next_acc = %t)
+    }
+    yield %s2
+  })
+  %fin_out = u64.add<wrap>(q, %l)
+  return (%fin_out, %sf)
+}
+
+; Escribe en out, desde q, lo que dice el valor k, que es un texto, sin sus escapes. `mal` es 1 si lleva media pareja UTF-16 suelta. Necesita 8
+; bytes de margen.
+fn json_texto<X, T, O>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, so: st<O>) -> (q': u64<wrap>, mal: u64<wrap>, so': st<O>)
+where disjoint(X, T, O)
+{
+  %d_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %d = cast<u64<wrap>>(t[%d_1])
+  %p = u64.shr<wrap>(%d, 8:u64<wrap>)
+  %fin_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %fin_2 = u64.add<wrap>(%fin_1, 1:u64<wrap>)
+  %fin_3 = cast<u64<wrap>>(t[%fin_2])
+  %fin = u64.and(%fin_3, 4294967295:u64<wrap>)
+  %tal_1 = u64.and(%d, 255:u64<wrap>)
+  %tal = u64.eq(%tal_1, 5:u64<wrap>)
+  (%q9, %m9, %s9) = gamma(%tal, then = {
+    (%q1, %s1) = call json_pega<X, O>(x, %p, %fin, out, q, so)
+    yield (%q1, 0:u64<wrap>, %s1)
+  }, else = {
+    %v_1 = u64.sub<wrap>(%fin, %p)
+    (%p1, %q1, %m1, %s1) = theta_while(max = %v_1, init = (%p, q, 0:u64<wrap>, so)) |%i, (%a, %b, %m, %s)| {
+      %mas = u64.lt(%a, %fin)
+      (%a1, %b1, %m2, %s2) = gamma(%mas, then = {
+        ; De ocho en ocho hasta la siguiente barra.
+        %w = call js_u64<X>(x, %a)
+        %y = u64.xor(%w, 6655295901103053916:u64<wrap>)
+        %n_1 = u64.sub<wrap>(%y, 72340172838076673:u64<wrap>)
+        %n_2 = u64.xor(%y, 18446744073709551615:u64<wrap>)
+        %n_3 = u64.and(%n_1, %n_2)
+        %n_4 = u64.and(%n_3, 9259542123273814144:u64<wrap>)
+        %n_5 = u64.ctz(%n_4)
+        %n_6 = u64.shr<wrap>(%n_5, 3:u64<wrap>)
+        %n_7 = u64.sub<wrap>(%fin, %a)
+        %n = u64.min(%n_6, %n_7)
+        %hay = u64.gt(%n, 0:u64<wrap>)
+        (%a2, %b2, %m3, %s3) = gamma(%hay, then = {
+          %s4 = call js_pon8<O>(out, %b, %w, %s)
+          %v_2 = u64.add<wrap>(%a, %n)
+          %v_3 = u64.add<wrap>(%b, %n)
+          yield (%v_2, %v_3, 0:u64<wrap>, %s4)
+        }, else = {
+          (%c, %a3) = call json_letra<X>(x, %a)
+          (%b3, %s4) = call uni_pon<O>(out, %b, %c, %s)
+          %v_4 = u64.shr<wrap>(%c, 11:u64<wrap>)
+          %v_5 = u64.eq(%v_4, 27:u64<wrap>)
+          %v_6 = select(%v_5, 1:u64<wrap>, 0:u64<wrap>)
+          yield (%a3, %b3, %v_6, %s4)
+        })
+        yield (%a2, %b2, %m3, %s3)
+      }, else = {
+        yield (%a, %b, %m, %s)
+      })
+      %v_7 = u64.eq(%m2, 0:u64<wrap>)
+      %v_8 = bool.and(%mas, %v_7)
+      yield (continue = %v_8, next_a = %a1, next_b = %b1, next_m = %m2, next_s = %s2)
+    }
+    yield (%q1, %m1, %s1)
+  })
+  return (%q9, %m9, %s9)
+}
+
+; Escribe un byte.
+fn json_byte<O>(out: slice<O, mut, u8<wrap>>, q: u64<wrap>, c: u64<wrap>, so: st<O>) -> (q': u64<wrap>, so': st<O>)
+{
+  %c8 = cast<u8<wrap>>(c)
+  %s = store<O>(out, q, %c8, so)
+  %v_1 = u64.add<wrap>(q, 1:u64<wrap>)
+  return (%v_1, %s)
+}
+
+; Escribe entre comillas los bytes x[p..fin), UTF-8, con los escapes que hacen falta y ninguno más, como `json.dumps(..., ensure_ascii=False)`.
+; Ocupa hasta 6 (fin - p) + 2, y necesita 8 de margen.
+fn json_cita<X, O>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, fin: u64<wrap>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, so: st<O>) -> (q': u64<wrap>, so': st<O>)
+where disjoint(X, O)
+{
+  (%q0, %s0) = call json_byte<O>(out, q, 34:u64<wrap>, so)
+  %v_1 = u64.sub<wrap>(fin, p)
+  (%p9, %q9, %s9) = theta_while(max = %v_1, init = (p, %q0, %s0)) |%i, (%a, %b, %s)| {
+    %mas = u64.lt(%a, fin)
+    (%a1, %b1, %s1) = gamma(%mas, then = {
+      %w = call js_u64<X>(x, %a)
+      %comi = u64.xor(%w, 2459565876494606882:u64<wrap>)
+      %barra = u64.xor(%w, 6655295901103053916:u64<wrap>)
+      %m_1 = u64.sub<wrap>(%comi, 72340172838076673:u64<wrap>)
+      %m_2 = u64.xor(%comi, 18446744073709551615:u64<wrap>)
+      %m_3 = u64.and(%m_1, %m_2)
+      %m_4 = u64.sub<wrap>(%barra, 72340172838076673:u64<wrap>)
+      %m_5 = u64.xor(%barra, 18446744073709551615:u64<wrap>)
+      %m_6 = u64.and(%m_4, %m_5)
+      %m_7 = u64.or(%m_3, %m_6)
+      %m_8 = u64.sub<wrap>(%w, 2314885530818453536:u64<wrap>)
+      %m_9 = u64.xor(%w, 18446744073709551615:u64<wrap>)
+      %m_10 = u64.and(%m_8, %m_9)
+      %m_11 = u64.or(%m_7, %m_10)
+      %m = u64.and(%m_11, 9259542123273814144:u64<wrap>)
+      %s2 = call js_pon8<O>(out, %b, %w, %s)
+      ; Sin marcas avanzamos directamente, sin esperar al recuento de ceros.
+      %marcado = u64.ne(%m, 0:u64<wrap>)
+      %resto = u64.sub<wrap>(fin, %a)
+      (%a2, %b2, %s3) = gamma(%marcado, then = {
+        %bit = u64.ctz(%m)
+        %n = u64.shr<wrap>(%bit, 3:u64<wrap>)
+        ; La primera marca puede estar en el margen de la última palabra.
+        %dentro = u64.lt(%n, %resto)
+        (%a3, %b3, %s4) = gamma(%dentro, then = {
+          %c_1 = u64.add<wrap>(%a, %n)
+          %c = cast<u64<wrap>>(x[%c_1])
+          %r_1 = u64.eq(%c, 10:u64<wrap>)
+          %r_2 = u64.eq(%c, 9:u64<wrap>)
+          %r_3 = u64.eq(%c, 13:u64<wrap>)
+          %r_4 = u64.eq(%c, 8:u64<wrap>)
+          %r_5 = u64.eq(%c, 12:u64<wrap>)
+          %r_6 = u64.ge(%c, 32:u64<wrap>)
+          %r_7 = select(%r_6, %c, 117:u64<wrap>)
+          %r_8 = select(%r_5, 102:u64<wrap>, %r_7)
+          %r_9 = select(%r_4, 98:u64<wrap>, %r_8)
+          %r_10 = select(%r_3, 114:u64<wrap>, %r_9)
+          %r_11 = select(%r_2, 116:u64<wrap>, %r_10)
+          %r = select(%r_1, 110:u64<wrap>, %r_11)
+          %d = u64.add<wrap>(%b, %n)
+          (%d1, %s4) = call json_byte<O>(out, %d, 92:u64<wrap>, %s2)
+          (%d2, %s5) = call json_byte<O>(out, %d1, %r, %s4)
+          %hexa_1 = u64.eq(%r, 117:u64<wrap>)
+          %hexa_2 = u64.lt(%c, 32:u64<wrap>)
+          %hexa = bool.and(%hexa_1, %hexa_2)
+          (%d3, %s6) = gamma(%hexa, then = {
+            %h = u64.and(%c, 15:u64<wrap>)
+            %v_2 = u64.shr<wrap>(%c, 4:u64<wrap>)
+            %v_3 = u64.add<wrap>(48:u64<wrap>, %v_2)
+            %v_4 = u64.shl<wrap>(%v_3, 16:u64<wrap>)
+            %v_5 = u64.or(12336:u64<wrap>, %v_4)
+            %v_6 = u64.lt(%h, 10:u64<wrap>)
+            %v_7 = u64.add<wrap>(%h, 48:u64<wrap>)
+            %v_8 = u64.add<wrap>(%h, 87:u64<wrap>)
+            %v_9 = select(%v_6, %v_7, %v_8)
+            %v_10 = u64.shl<wrap>(%v_9, 24:u64<wrap>)
+            %v = u64.or(%v_5, %v_10)
+            %s7 = call js_pon8<O>(out, %d2, %v, %s5)
+            %v_11 = u64.add<wrap>(%d2, 4:u64<wrap>)
+            yield (%v_11, %s7)
+          }, else = {
+            yield (%d2, %s5)
+          })
+          %siguiente = u64.add<wrap>(%c_1, 1:u64<wrap>)
+          yield (%siguiente, %d3, %s6)
+        }, else = {
+          %ultimo = u64.add<wrap>(%b, %resto)
+          yield (fin, %ultimo, %s2)
+        })
+        yield (%a3, %b3, %s4)
+      }, else = {
+        %paso = u64.min(%resto, 8:u64<wrap>)
+        %avance = u64.add<wrap>(%a, %paso)
+        %escrito = u64.add<wrap>(%b, %paso)
+        yield (%avance, %escrito, %s2)
+      })
+      yield (%a2, %b2, %s3)
+    }, else = {
+      yield (%a, %b, %s)
+    })
+    %v_16 = u64.lt(%a1, fin)
+    yield (continue = %v_16, next_a = %a1, next_b = %b1, next_s = %s1)
+  }
+  (%q8, %s8) = call json_byte<O>(out, %q9, 34:u64<wrap>, %s9)
+  return (%q8, %s8)
+}
+
+; Si el número k, con decimales, se escribe en Python tal como está: menos de 16 cifras, sin exponente ni ceros de más, y ni enorme ni diminuto.
+fn json_llano<X, T>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (si: bool)
+{
+  %d_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %d = cast<u64<wrap>>(t[%d_1])
+  %p0 = u64.shr<wrap>(%d, 8:u64<wrap>)
+  %p_1 = cast<u64<wrap>>(x[%p0])
+  %p_2 = u64.eq(%p_1, 45:u64<wrap>)
+  %p_3 = select(%p_2, 1:u64<wrap>, 0:u64<wrap>)
+  %p = u64.add<wrap>(%p0, %p_3)
+  %fin_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %fin_2 = u64.add<wrap>(%fin_1, 1:u64<wrap>)
+  %fin_3 = cast<u64<wrap>>(t[%fin_2])
+  %fin = u64.and(%fin_3, 4294967295:u64<wrap>)
+  %v_1 = u64.sub<wrap>(%fin, %p)
+  (%punto, %algo) = theta_while(max = %v_1, init = (0:u64<wrap>, 0:u64<wrap>)) |%i, (%u, %v)| {
+    %c_1 = u64.add<wrap>(%p, %i)
+    %c = cast<u64<wrap>>(x[%c_1])
+    %v_2 = u64.eq(%c, 46:u64<wrap>)
+    %v_3 = u64.gt(%c, 57:u64<wrap>)
+    %v_4 = select(%v_3, 99:u64<wrap>, %u)
+    %v_5 = select(%v_2, %i, %v_4)
+    %v_6 = u64.eq(%c, 46:u64<wrap>)
+    %v_7 = u64.eq(%c, 48:u64<wrap>)
+    %v_8 = u64.eq(%v, 0:u64<wrap>)
+    %v_9 = bool.and(%v_7, %v_8)
+    %v_10 = bool.or(%v_6, %v_9)
+    %v_11 = u64.add<wrap>(%v, 1:u64<wrap>)
+    %v_12 = select(%v_10, %v, %v_11)
+    yield (continue = true, next_u = %v_5, next_v = %v_12)
+  }
+  %largo = u64.sub<wrap>(%fin, %p)
+  %ultimo_1 = u64.sub<wrap>(%fin, 1:u64<wrap>)
+  %ultimo = cast<u64<wrap>>(x[%ultimo_1])
+  ; 0.0001 es el menor que Python escribe sin exponente.
+  %pequeno_1 = cast<u64<wrap>>(x[%p])
+  %pequeno_2 = u64.eq(%pequeno_1, 48:u64<wrap>)
+  %pequeno_3 = u64.eq(%punto, 1:u64<wrap>)
+  %pequeno_4 = bool.and(%pequeno_2, %pequeno_3)
+  %pequeno_5 = u64.gt(%largo, 5:u64<wrap>)
+  %pequeno_6 = bool.and(%pequeno_4, %pequeno_5)
+  %pequeno_7 = u64.add<wrap>(%p, 2:u64<wrap>)
+  %pequeno_8 = cast<u64<wrap>>(x[%pequeno_7])
+  %pequeno_9 = u64.eq(%pequeno_8, 48:u64<wrap>)
+  %pequeno_10 = bool.and(%pequeno_6, %pequeno_9)
+  %pequeno_11 = u64.add<wrap>(%p, 3:u64<wrap>)
+  %pequeno_12 = cast<u64<wrap>>(x[%pequeno_11])
+  %pequeno_13 = u64.eq(%pequeno_12, 48:u64<wrap>)
+  %pequeno_14 = bool.and(%pequeno_10, %pequeno_13)
+  %pequeno_15 = u64.add<wrap>(%p, 4:u64<wrap>)
+  %pequeno_16 = cast<u64<wrap>>(x[%pequeno_15])
+  %pequeno_17 = u64.eq(%pequeno_16, 48:u64<wrap>)
+  %pequeno_18 = bool.and(%pequeno_14, %pequeno_17)
+  %pequeno_19 = u64.add<wrap>(%p, 5:u64<wrap>)
+  %pequeno_20 = cast<u64<wrap>>(x[%pequeno_19])
+  %pequeno_21 = u64.eq(%pequeno_20, 48:u64<wrap>)
+  %pequeno = bool.and(%pequeno_18, %pequeno_21)
+  %si_1 = u64.gt(%punto, 0:u64<wrap>)
+  %si_2 = u64.lt(%punto, 16:u64<wrap>)
+  %si_3 = bool.and(%si_1, %si_2)
+  %si_4 = u64.lt(%largo, 17:u64<wrap>)
+  %si_5 = bool.and(%si_3, %si_4)
+  %si_6 = u64.ne(%ultimo, 48:u64<wrap>)
+  %si_7 = u64.add<wrap>(%punto, 2:u64<wrap>)
+  %si_8 = u64.eq(%si_7, %largo)
+  %si_9 = bool.or(%si_6, %si_8)
+  %si_10 = bool.and(%si_5, %si_9)
+  %si_11 = u64.gt(%algo, 0:u64<wrap>)
+  %si_12 = u64.eq(%largo, 3:u64<wrap>)
+  %si_13 = bool.or(%si_11, %si_12)
+  %si_14 = bool.and(%si_10, %si_13)
+  %si_15 = bool.not(%pequeno)
+  %si = bool.and(%si_14, %si_15)
+  return (%si)
+}
+
+; Si el objeto k no repite ninguna clave. Compara todas con todas, así que con más de 64 también dice que no.
+fn json_unicas<X, T>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (si: bool)
+{
+  %fin = call json_sigue<T>(t, k)
+  %v_1 = u64.add<wrap>(k, 1:u64<wrap>)
+  (%a9, %c9, %bien) = theta_while(max = 65:u64<wrap>, init = (%v_1, 0:u64<wrap>, true)) |%i, (%a, %c, %b)| {
+    %mas = u64.lt(%a, %fin)
+    (%a1, %b1) = gamma(%mas, then = {
+      %sig_1 = u64.add<wrap>(%a, 1:u64<wrap>)
+      %sig = call json_sigue<T>(t, %sig_1)
+      %p_1 = u64.mul<wrap>(2:u64<wrap>, %a)
+      %p_2 = cast<u64<wrap>>(t[%p_1])
+      %p = u64.shr<wrap>(%p_2, 8:u64<wrap>)
+      %z_1 = u64.mul<wrap>(2:u64<wrap>, %a)
+      %z_2 = u64.add<wrap>(%z_1, 1:u64<wrap>)
+      %z_3 = cast<u64<wrap>>(t[%z_2])
+      %z = u64.and(%z_3, 4294967295:u64<wrap>)
+      (%d9, %igual) = theta_while(max = 65:u64<wrap>, init = (%sig, false)) |%r, (%d, %e)| {
+        %va = u64.lt(%d, %fin)
+        (%d1, %e1) = gamma(%va, then = {
+          %si_1 = u64.mul<wrap>(2:u64<wrap>, %d)
+          %si_2 = cast<u64<wrap>>(t[%si_1])
+          %si_3 = u64.shr<wrap>(%si_2, 8:u64<wrap>)
+          %si_4 = u64.mul<wrap>(2:u64<wrap>, %d)
+          %si_5 = u64.add<wrap>(%si_4, 1:u64<wrap>)
+          %si_6 = cast<u64<wrap>>(t[%si_5])
+          %si_7 = u64.and(%si_6, 4294967295:u64<wrap>)
+          %si = call js_iguales<X>(x, %p, %z, %si_3, %si_7)
+          %v_2 = u64.add<wrap>(%d, 1:u64<wrap>)
+          %v_3 = call json_sigue<T>(t, %v_2)
+          yield (%v_3, %si)
+        }, else = {
+          yield (%d, false)
+        })
+        %v_4 = bool.not(%e1)
+        %v_5 = bool.and(%va, %v_4)
+        yield (continue = %v_5, next_d = %d1, next_e = %e1)
+      }
+      %v_6 = bool.not(%igual)
+      yield (%sig, %v_6)
+    }, else = {
+      yield (%a, true)
+    })
+    %v_7 = bool.and(%mas, %b1)
+    %v_8 = select(%mas, 1:u64<wrap>, 0:u64<wrap>)
+    %v_9 = u64.add<wrap>(%c, %v_8)
+    yield (continue = %v_7, next_a = %a1, next_c = %v_9, next_b = %b1)
+  }
+  %si_8 = u64.lt(%c9, 65:u64<wrap>)
+  %si = bool.and(%bien, %si_8)
+  return (%si)
+}
+
+; Si dos textos del fichero, x[p..z) y x[q..y), dicen lo mismo, con escapes o sin ellos.
+fn js_iguales<X>(x: slice<X, shr, u8<wrap>>, p: u64<wrap>, z: u64<wrap>, q: u64<wrap>, y: u64<wrap>) -> (si: bool)
+{
+  %v_1 = u64.sub<wrap>(z, p)
+  (%a9, %b9, %bien) = theta_while(max = %v_1, init = (p, q, true)) |%i, (%a, %b, %v)| {
+    %mas_1 = u64.lt(%a, z)
+    %mas_2 = u64.lt(%b, y)
+    %mas = bool.and(%mas_1, %mas_2)
+    (%a1, %b1, %v1) = gamma(%mas, then = {
+      (%c, %a2) = call json_letra<X>(x, %a)
+      (%d, %b2) = call json_letra<X>(x, %b)
+      %v_2 = u64.eq(%c, %d)
+      yield (%a2, %b2, %v_2)
+    }, else = {
+      yield (%a, %b, %v)
+    })
+    %v_3 = bool.and(%mas, %v1)
+    yield (continue = %v_3, next_a = %a1, next_b = %b1, next_v = %v1)
+  }
+  %si_1 = u64.eq(%a9, z)
+  %si_2 = bool.and(%bien, %si_1)
+  %si_3 = u64.eq(%b9, y)
+  %si = bool.and(%si_2, %si_3)
+  return (%si)
+}
+
+; Escribe el valor k como `json.dumps(..., ensure_ascii=False)`: ", " y ": " entre los suyos. `mal` es 1 si algo no se sabe escribir
+; igual que Python: un número raro, una clave repetida, un objeto con más de 64 claves o media pareja UTF-16. `aux` y `out` necesitan seis veces lo que ocupa en x, y 16 más.
+fn json_escribe<X, T, A, O>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>, aux: slice<A, mut, u8<wrap>>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, sa: st<A>, so: st<O>, w: st<world>) -> (q': u64<wrap>, mal: u64<wrap>, sa': st<A>, so': st<O>, w': st<world>)
+where disjoint(X, T, A, O)
+{
+  %tope = call json_sigue<T>(t, k)
+  ; Los que están abiertos: dónde acaban y si son objetos. `par` dice si lo siguiente en un objeto es un valor.
+  (%z, %z0) = region.alloc<Z>(520:u64<wrap>, u64<wrap>)
+  %v_1 = u64.sub<wrap>(%tope, k)
+  (%q9, %h9, %par9, %pri9, %m9, %a9, %o9, %z9) = theta_while(max = %v_1, init = (q, 0:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, sa, so, %z0)) |%i, (%b, %h, %par, %pri, %m, %a, %o, %y)| {
+    %n = u64.add<wrap>(k, %i)
+    %d_1 = u64.mul<wrap>(2:u64<wrap>, %n)
+    %d = cast<u64<wrap>>(t[%d_1])
+    %que = u64.and(%d, 255:u64<wrap>)
+    %p = u64.shr<wrap>(%d, 8:u64<wrap>)
+    %fin_1 = u64.mul<wrap>(2:u64<wrap>, %n)
+    %fin_2 = u64.add<wrap>(%fin_1, 1:u64<wrap>)
+    %fin_3 = cast<u64<wrap>>(t[%fin_2])
+    %fin = u64.and(%fin_3, 4294967295:u64<wrap>)
+    ; Lo que va delante: nada si es el primero, ": " tras una clave, ", " si no.
+    %o1_1 = u64.eq(%par, 1:u64<wrap>)
+    %o1_2 = select(%o1_1, 8250:u64<wrap>, 8236:u64<wrap>)
+    %o1 = call js_pon8<O>(out, %b, %o1_2, %o)
+    %b1_1 = u64.eq(%pri, 1:u64<wrap>)
+    %b1_2 = u64.add<wrap>(%b, 2:u64<wrap>)
+    %b1 = select(%b1_1, %b, %b1_2)
+    %texto_1 = u64.eq(%que, 5:u64<wrap>)
+    %texto_2 = u64.eq(%que, 6:u64<wrap>)
+    %texto = bool.or(%texto_1, %texto_2)
+    (%b2, %m2, %a2, %o2) = gamma(%texto, then = {
+      ; El lector ya validó las comillas y el contenido del texto de tipo 5.
+      ; Solo el tipo 6 necesita descodificar y volver a escapar en formato canónico.
+      (%b4, %m4, %aux4, %o4) = gamma(%texto_1, then = {
+        %desde = u64.sub<wrap>(%p, 1:u64<wrap>)
+        %hasta = u64.add<wrap>(%fin, 1:u64<wrap>)
+        (%q3, %s3) = call json_pega<X, O>(x, %desde, %hasta, out, %b1, %o1)
+        yield (%q3, 0:u64<wrap>, %a, %s3)
+      }, else = {
+        (%l, %m3, %a3) = call json_texto<X, T, A>(x, t, %n, aux, 0:u64<wrap>, %a)
+        (%b3, %o3, %a4) = call json_cita<A, O>(aux, 0:u64<wrap>, %l, out, %b1, %o1) lend(%a3)
+        yield (%b3, %m3, %a4, %o3)
+      })
+      yield (%b4, %m4, %aux4, %o4)
+    }, else = {
+      %abre = u64.ge(%que, 7:u64<wrap>)
+      (%b3, %m3, %o3) = gamma(%abre, then = {
+        %v_2 = u64.eq(%que, 7:u64<wrap>)
+        %v_3 = select(%v_2, 91:u64<wrap>, 123:u64<wrap>)
+        (%b4, %o4) = call json_byte<O>(out, %b1, %v_3, %o1)
+        %objeto = u64.eq(%que, 8:u64<wrap>)
+        %solas = gamma(%objeto, then = {
+          %u = call json_unicas<X, T>(x, t, %n)
+          yield %u
+        }, else = {
+          yield true
+        })
+        %v_4 = u64.ge(%h, 512:u64<wrap>)
+        %v_5 = bool.not(%solas)
+        %v_6 = bool.or(%v_4, %v_5)
+        %v_7 = select(%v_6, 1:u64<wrap>, 0:u64<wrap>)
+        yield (%b4, %v_7, %o4)
+      }, else = {
+        %real = u64.eq(%que, 4:u64<wrap>)
+        %vale = gamma(%real, then = {
+          %v_8 = call json_llano<X, T>(x, t, %n)
+          yield %v_8
+        }, else = {
+          ; -0 es 0 en Python.
+          %v_9 = u64.eq(%que, 3:u64<wrap>)
+          %v_10 = cast<u64<wrap>>(x[%p])
+          %v_11 = u64.eq(%v_10, 45:u64<wrap>)
+          %v_12 = u64.add<wrap>(%p, 1:u64<wrap>)
+          %v_13 = cast<u64<wrap>>(x[%v_12])
+          %v_14 = u64.eq(%v_13, 48:u64<wrap>)
+          %v_15 = bool.and(%v_11, %v_14)
+          %v_16 = u64.sub<wrap>(%fin, %p)
+          %v_17 = u64.gt(%v_16, 4000:u64<wrap>)
+          %v_18 = bool.or(%v_15, %v_17)
+          %v_19 = bool.and(%v_9, %v_18)
+          %v_20 = bool.not(%v_19)
+          yield %v_20
+        })
+        (%b4, %o4) = call json_pega<X, O>(x, %p, %fin, out, %b1, %o1)
+        %v_21 = bool.not(%vale)
+        %v_22 = select(%v_21, 1:u64<wrap>, 0:u64<wrap>)
+        yield (%b4, %v_22, %o4)
+      })
+      yield (%b3, %m3, %a, %o3)
+    })
+    %abre = u64.ge(%que, 7:u64<wrap>)
+    %y1 = gamma(%abre, then = {
+      %y2_1 = u64.min(%h, 512:u64<wrap>)
+      %y2_2 = u64.mul<wrap>(2:u64<wrap>, %n)
+      %y2_3 = u64.add<wrap>(%y2_2, 1:u64<wrap>)
+      %y2_4 = cast<u64<wrap>>(t[%y2_3])
+      %y2_5 = u64.shr<wrap>(%y2_4, 32:u64<wrap>)
+      %y2_6 = u64.shl<wrap>(%y2_5, 1:u64<wrap>)
+      %y2_7 = u64.and(%que, 1:u64<wrap>)
+      %y2_8 = u64.xor(%y2_7, 1:u64<wrap>)
+      %y2_9 = u64.or(%y2_6, %y2_8)
+      %y2 = store<Z>(%z, %y2_1, %y2_9, %y)
+      yield %y2
+    }, else = {
+      yield %y
+    })
+    %h1_1 = select(%abre, 1:u64<wrap>, 0:u64<wrap>)
+    %h1 = u64.add<wrap>(%h, %h1_1)
+    ; Cierra todos los que acaban aquí.
+    %v_23 = u64.add<wrap>(%h1, 1:u64<wrap>)
+    (%b9, %h9a, %o9a, %y9) = theta_while(max = %v_23, init = (%b2, %h1, %o2, %y1)) |%r, (%b5, %h5, %o5, %y5)| {
+      %hay = u64.gt(%h5, 0:u64<wrap>)
+      (%va, %b6, %o6, %y6) = gamma(%hay, then = {
+        %v_24 = u64.sub<wrap>(%h5, 1:u64<wrap>)
+        %v_25 = u64.min(%v_24, 512:u64<wrap>)
+        (%e, %y7) = load<Z>(%z, %v_25, %y5)
+        %acaba_1 = u64.shr<wrap>(%e, 1:u64<wrap>)
+        %acaba_2 = u64.add<wrap>(%n, 1:u64<wrap>)
+        %acaba = u64.eq(%acaba_1, %acaba_2)
+        (%b7, %o7) = gamma(%acaba, then = {
+          %v_26 = u64.and(%e, 1:u64<wrap>)
+          %v_27 = u64.eq(%v_26, 1:u64<wrap>)
+          %v_28 = select(%v_27, 125:u64<wrap>, 93:u64<wrap>)
+          (%b8, %o8) = call json_byte<O>(out, %b5, %v_28, %o5)
+          yield (%b8, %o8)
+        }, else = {
+          yield (%b5, %o5)
+        })
+        yield (%acaba, %b7, %o7, %y7)
+      }, else = {
+        yield (false, %b5, %o5, %y5)
+      })
+      %v_29 = select(%va, 1:u64<wrap>, 0:u64<wrap>)
+      %v_30 = u64.sub<wrap>(%h5, %v_29)
+      yield (continue = %va, next_b5 = %b6, next_h5 = %v_30, next_o5 = %o6, next_y5 = %y6)
+    }
+    %dentro = u64.gt(%h9a, 0:u64<wrap>)
+    (%obj, %y8) = gamma(%dentro, then = {
+      %v_31 = u64.sub<wrap>(%h9a, 1:u64<wrap>)
+      %v_32 = u64.min(%v_31, 512:u64<wrap>)
+      (%e, %ya) = load<Z>(%z, %v_32, %y9)
+      %v_33 = u64.and(%e, 1:u64<wrap>)
+      yield (%v_33, %ya)
+    }, else = {
+      yield (0:u64<wrap>, %y9)
+    })
+    ; Tras una clave viene su valor; tras cerrar o tras un valor, otra clave.
+    %clave_1 = u64.eq(%obj, 1:u64<wrap>)
+    %clave_2 = u64.eq(%par, 0:u64<wrap>)
+    %clave_3 = bool.and(%clave_1, %clave_2)
+    %clave_4 = bool.not(%abre)
+    %clave_5 = bool.and(%clave_3, %clave_4)
+    %clave_6 = u64.eq(%h9a, %h1)
+    %clave = bool.and(%clave_5, %clave_6)
+    %vacia_1 = u64.eq(%h9a, %h1)
+    %vacia = bool.and(%abre, %vacia_1)
+    %v_34 = u64.eq(%m2, 0:u64<wrap>)
+    %v_35 = select(%clave, 1:u64<wrap>, 0:u64<wrap>)
+    %v_36 = select(%vacia, 1:u64<wrap>, 0:u64<wrap>)
+    yield (continue = %v_34, next_b = %b9, next_h = %h9a, next_par = %v_35, next_pri = %v_36, next_m = %m2, next_a = %a2, next_o = %o9a, next_y = %y8)
+  }
+  %w1 = region.escape(Z -> world, %z9, w)
+  return (%q9, %m9, %a9, %o9, %w1)
+}
+
+; 10^k, con k de 0 a 19.
+fn js_pot10(k: u64<wrap>) -> (p: u64<wrap>)
+{
+  %p_1 = u64.min(k, 19:u64<wrap>)
+  %p = theta_while(max = %p_1, init = 1:u64<wrap>) |%i, %a| {
+    %v_1 = u64.mul<wrap>(%a, 10:u64<wrap>)
+    yield (continue = true, next_acc = %v_1)
+  }
+  return (%p)
+}
+
+; El valor k si es un entero que cabe en 64 bits con signo, en complemento a 2. `bien` dice si lo es.
+fn json_entero<X, T>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (v: u64<wrap>, bien: bool)
+{
+  %d_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %d = cast<u64<wrap>>(t[%d_1])
+  %p0 = u64.shr<wrap>(%d, 8:u64<wrap>)
+  %menos_1 = cast<u64<wrap>>(x[%p0])
+  %menos = u64.eq(%menos_1, 45:u64<wrap>)
+  %p_1 = select(%menos, 1:u64<wrap>, 0:u64<wrap>)
+  %p = u64.add<wrap>(%p0, %p_1)
+  %n_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %n_2 = u64.add<wrap>(%n_1, 1:u64<wrap>)
+  %n_3 = cast<u64<wrap>>(t[%n_2])
+  %n_4 = u64.and(%n_3, 4294967295:u64<wrap>)
+  %n = u64.sub<wrap>(%n_4, %p)
+  %es_1 = u64.and(%d, 255:u64<wrap>)
+  %es_2 = u64.eq(%es_1, 3:u64<wrap>)
+  %es_3 = u64.lt(%n, 20:u64<wrap>)
+  %es = bool.and(%es_2, %es_3)
+  %a_1 = select(%es, %n, 0:u64<wrap>)
+  %a = theta_while(max = %a_1, init = 0:u64<wrap>) |%i, %b| {
+    %v_1 = u64.mul<wrap>(%b, 10:u64<wrap>)
+    %v_2 = u64.add<wrap>(%p, %i)
+    %v_3 = cast<u64<wrap>>(x[%v_2])
+    %v_4 = u64.sub<wrap>(%v_3, 48:u64<wrap>)
+    %v_5 = u64.add<wrap>(%v_1, %v_4)
+    yield (continue = true, next_acc = %v_5)
+  }
+  %bien_1 = select(%menos, 1:u64<wrap>, 0:u64<wrap>)
+  %bien_2 = u64.add<wrap>(9223372036854775808:u64<wrap>, %bien_1)
+  %bien_3 = u64.lt(%a, %bien_2)
+  %bien = bool.and(%es, %bien_3)
+  %v_6 = u64.sub<wrap>(0:u64<wrap>, %a)
+  %v = select(%menos, %v_6, %a)
+  return (%v, %bien)
+}
+
+; El número k en doble precisión, redondeado como en Python si no pasa de 19 cifras y su exponente no baja de -19; detrás de la cifra 19 se
+; corta. Lo que no cabe en 64 bits da 1e60 con su signo: quien llama mira si se sale de lo que admite.
+fn json_real<X, T>(x: slice<X, shr, u8<wrap>>, t: slice<T, shr, u64<wrap>>, k: u64<wrap>) -> (v: f64<ieee754>)
+{
+  %p0_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %p0_2 = cast<u64<wrap>>(t[%p0_1])
+  %p0 = u64.shr<wrap>(%p0_2, 8:u64<wrap>)
+  %fin_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %fin_2 = u64.add<wrap>(%fin_1, 1:u64<wrap>)
+  %fin_3 = cast<u64<wrap>>(t[%fin_2])
+  %fin = u64.and(%fin_3, 4294967295:u64<wrap>)
+  %menos_1 = cast<u64<wrap>>(x[%p0])
+  %menos = u64.eq(%menos_1, 45:u64<wrap>)
+  %p_1 = select(%menos, 1:u64<wrap>, 0:u64<wrap>)
+  %p = u64.add<wrap>(%p0, %p_1)
+  ; m, las cifras; c, cuántas; e, lo que corre la coma; `zona`, 0 enteras, 1 decimales, 2 exponente; x10 y s10, el exponente y su signo.
+  %v_1 = u64.sub<wrap>(%fin, %p)
+  (%m, %c, %e, %zona, %x10, %s10) = theta_while(max = %v_1, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>)) |%i, (%m0, %c0, %e0, %z0, %y0, %s0)| {
+    %b_1 = u64.add<wrap>(%p, %i)
+    %b = cast<u64<wrap>>(x[%b_1])
+    %num_1 = u64.sub<wrap>(%b, 48:u64<wrap>)
+    %num = u64.lt(%num_1, 10:u64<wrap>)
+    %cifra_1 = u64.lt(%z0, 2:u64<wrap>)
+    %cifra = bool.and(%num, %cifra_1)
+    %cabe = u64.lt(%c0, 19:u64<wrap>)
+    %entra = bool.and(%cifra, %cabe)
+    %cuenta_1 = u64.ne(%m0, 0:u64<wrap>)
+    %cuenta_2 = u64.ne(%b, 48:u64<wrap>)
+    %cuenta_3 = bool.or(%cuenta_1, %cuenta_2)
+    %cuenta = bool.and(%entra, %cuenta_3)
+    %exp_1 = u64.eq(%z0, 2:u64<wrap>)
+    %exp_2 = bool.and(%num, %exp_1)
+    %exp_3 = u64.lt(%y0, 100000:u64<wrap>)
+    %exp = bool.and(%exp_2, %exp_3)
+    %v_2 = u64.mul<wrap>(%m0, 10:u64<wrap>)
+    %v_3 = u64.sub<wrap>(%b, 48:u64<wrap>)
+    %v_4 = u64.add<wrap>(%v_2, %v_3)
+    %v_5 = select(%entra, %v_4, %m0)
+    %v_6 = select(%cuenta, 1:u64<wrap>, 0:u64<wrap>)
+    %v_7 = u64.add<wrap>(%c0, %v_6)
+    %v_8 = u64.eq(%z0, 1:u64<wrap>)
+    %v_9 = bool.and(%entra, %v_8)
+    %v_10 = select(%v_9, 1:u64<wrap>, 0:u64<wrap>)
+    %v_11 = u64.sub<wrap>(%e0, %v_10)
+    %v_12 = bool.not(%cabe)
+    %v_13 = bool.and(%cifra, %v_12)
+    %v_14 = u64.eq(%z0, 0:u64<wrap>)
+    %v_15 = bool.and(%v_13, %v_14)
+    %v_16 = select(%v_15, 1:u64<wrap>, 0:u64<wrap>)
+    %v_17 = u64.add<wrap>(%v_11, %v_16)
+    %v_18 = u64.eq(%b, 46:u64<wrap>)
+    %v_19 = u64.or(%b, 32:u64<wrap>)
+    %v_20 = u64.eq(%v_19, 101:u64<wrap>)
+    %v_21 = select(%v_20, 2:u64<wrap>, %z0)
+    %v_22 = select(%v_18, 1:u64<wrap>, %v_21)
+    %v_23 = u64.mul<wrap>(%y0, 10:u64<wrap>)
+    %v_24 = u64.sub<wrap>(%b, 48:u64<wrap>)
+    %v_25 = u64.add<wrap>(%v_23, %v_24)
+    %v_26 = select(%exp, %v_25, %y0)
+    %v_27 = u64.eq(%z0, 2:u64<wrap>)
+    %v_28 = u64.eq(%b, 45:u64<wrap>)
+    %v_29 = bool.and(%v_27, %v_28)
+    %v_30 = select(%v_29, 1:u64<wrap>, %s0)
+    yield (continue = true, next_m0 = %v_5, next_c0 = %v_7, next_e0 = %v_17, next_z0 = %v_22, next_y0 = %v_26, next_s0 = %v_30)
+  }
+  %ex_1 = u64.eq(%s10, 1:u64<wrap>)
+  %ex_2 = u64.sub<wrap>(%e, %x10)
+  %ex_3 = u64.add<wrap>(%e, %x10)
+  %ex = select(%ex_1, %ex_2, %ex_3)
+  %abajo_1 = u64.shr<wrap>(%ex, 63:u64<wrap>)
+  %abajo = u64.eq(%abajo_1, 1:u64<wrap>)
+  %v0 = gamma(%abajo, then = {
+    %q = u64.sub<wrap>(0:u64<wrap>, %ex)
+    %corto_1 = u64.lt(%m, 9007199254740992:u64<wrap>)
+    %corto_2 = u64.lt(%q, 20:u64<wrap>)
+    %corto = bool.and(%corto_1, %corto_2)
+    %va = gamma(%corto, then = {
+      %a = cast<f64<ieee754>>(%m)
+      %b_2 = call js_pot10(%q)
+      %b = cast<f64<ieee754>>(%b_2)
+      %r = f64.div<ieee754>(%a, %b)
+      yield %r
+    }, else = {
+      ; División larga, bit a bit, hasta tener 55, y el último recoge si sobra algo: así pasarlo a doble redondea bien.
+      %den = call js_pot10(%q)
+      %ini = u64.div<wrap>(%m, %den)
+      %v_31 = u64.rem<wrap>(%m, %den)
+      (%y9, %r9, %f9) = theta_while(max = 200:u64<wrap>, init = (%ini, %v_31, 1.0:f64<ieee754>)) |%i, (%y, %r, %f)| {
+        %falta_1 = u64.lt(%y, 18014398509481984:u64<wrap>)
+        %falta_2 = u64.ne(%m, 0:u64<wrap>)
+        %falta = bool.and(%falta_1, %falta_2)
+        %r2 = u64.shl<wrap>(%r, 1:u64<wrap>)
+        %sube_1 = u64.shr<wrap>(%r, 63:u64<wrap>)
+        %sube_2 = u64.eq(%sube_1, 1:u64<wrap>)
+        %sube_3 = u64.ge(%r2, %den)
+        %sube = bool.or(%sube_2, %sube_3)
+        %fm = f64.mul<ieee754>(%f, 0.5:f64<ieee754>)
+        %f1 = select(%falta, %fm, %f)
+        %v_32 = u64.shl<wrap>(%y, 1:u64<wrap>)
+        %v_33 = select(%sube, 1:u64<wrap>, 0:u64<wrap>)
+        %v_34 = u64.or(%v_32, %v_33)
+        %v_35 = select(%falta, %v_34, %y)
+        %v_36 = u64.sub<wrap>(%r2, %den)
+        %v_37 = select(%sube, %v_36, %r2)
+        %v_38 = select(%falta, %v_37, %r)
+        yield (continue = %falta, next_y = %v_35, next_r = %v_38, next_f = %f1)
+      }
+      %a_1 = u64.ne(%r9, 0:u64<wrap>)
+      %a_2 = select(%a_1, 1:u64<wrap>, 0:u64<wrap>)
+      %a_3 = u64.or(%y9, %a_2)
+      %a = cast<f64<ieee754>>(%a_3)
+      %b = f64.mul<ieee754>(%a, %f9)
+      ; Por debajo de 10^-19, lo que falte, dividiendo de 10^19 en 10^19.
+      %c1_1 = u64.min(%q, 19:u64<wrap>)
+      %c1_2 = u64.sub<wrap>(%q, %c1_1)
+      %c1_3 = u64.add<wrap>(%c1_2, 18:u64<wrap>)
+      %c1_4 = u64.div<wrap>(%c1_3, 19:u64<wrap>)
+      %c1 = theta_while(max = %c1_4, init = %b) |%i, %g| {
+        %h_1 = u64.add<wrap>(%i, 1:u64<wrap>)
+        %h_2 = u64.mul<wrap>(19:u64<wrap>, %h_1)
+        %h_3 = u64.sub<wrap>(%q, %h_2)
+        %h_4 = u64.min(%h_3, 19:u64<wrap>)
+        %h_5 = call js_pot10(%h_4)
+        %h = cast<f64<ieee754>>(%h_5)
+        %g1 = f64.div<ieee754>(%g, %h)
+        %v_39 = u64.lt(%i, 40:u64<wrap>)
+        yield (continue = %v_39, next_acc = %g1)
+      }
+      yield %c1
+    })
+    yield %va
+  }, else = {
+    %mult = call js_pot10(%ex)
+    %cabe_1 = u64.eq(%m, 0:u64<wrap>)
+    %cabe_2 = u64.lt(%ex, 20:u64<wrap>)
+    %cabe_3 = u64.div<wrap>(18446744073709551615:u64<wrap>, %mult)
+    %cabe_4 = u64.le(%m, %cabe_3)
+    %cabe_5 = bool.and(%cabe_2, %cabe_4)
+    %cabe = bool.or(%cabe_1, %cabe_5)
+    %a_4 = u64.mul<wrap>(%m, %mult)
+    %a = cast<f64<ieee754>>(%a_4)
+    %r = select(%cabe, %a, 1000000000000000000000000000000000000000000000000000000000000.0:f64<ieee754>)
+    yield %r
+  })
+  %ne = f64.neg<ieee754>(%v0)
+  %v = select(%menos, %ne, %v0)
+  return (%v)
+}

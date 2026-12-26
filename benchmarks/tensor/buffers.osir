@@ -1,0 +1,27 @@
+module scratch v1
+schedule workspace { reuse(buffers) }
+schedule control {}
+pipeline plain using control = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}
+pipeline recycled using workspace = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}
+schedule retained_policy { reuse(buffers,2097152) }
+pipeline retained using retained_policy = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}
+schedule automatic_policy { reuse(auto, rows(4096), bytes(2097152)) }
+pipeline automatic using automatic_policy = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}
+
+schedule fused_policy { reuse(scalars) }
+pipeline fused using fused_policy = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}
+
+schedule overwrite { reuse(inplace) }
+pipeline inplace using overwrite = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x) d = add(c,x) e = mul(d,x) y = add(e,x) output(y)
+}

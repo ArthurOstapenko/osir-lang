@@ -1,0 +1,36 @@
+{
+  "osir_config": 1,
+  "module": "billing.orders",
+  "magnitudes": { "pedidos": "clientes * pedidos_por_cliente" },
+  "scenarios": {
+    "pyme": {
+      "description": "80 clientes",
+      "values": {
+        "clientes": { "typical": 80, "range": [1, 500] },
+        "pedidos_por_cliente": 25,
+        "caracteristicas": 4
+      },
+      "machine": { "threads": 4, "memory_gb": 8, "target": "cpu" },
+      "goal": "latency"
+    },
+    "corporativo": {
+      "description": "10 000 clientes",
+      "values": {
+        "clientes": { "typical": 10000, "range": [1000, 200000] },
+        "pedidos_por_cliente": 25,
+        "caracteristicas": { "typical": 16, "range": [8, 32] }
+      },
+      "machine": { "threads": 16, "memory_gb": 64, "target": "cpu" },
+      "goal": "throughput"
+    },
+    "nube": {
+      "description": "10 000 clientes con GPU",
+      "values": {
+        "clientes": { "typical": 10000, "range": [1000, 200000] },
+        "pedidos_por_cliente": 25,
+        "caracteristicas": { "typical": 16, "range": [8, 32] }
+      },
+      "machine": { "threads": 16, "target": "auto" }
+    }
+  }
+}

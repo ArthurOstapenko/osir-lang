@@ -1,0 +1,11 @@
+; A proof may expand a term before simplifying it. Only the final form runs.
+law distribute_relu = relu(minimum(a,b)) -> minimum(relu(a),relu(b)) by lattice
+law once_positive = relu(relu(a)) -> relu(a) by signs
+law positive_sum = relu(add(relu(a),relu(b))) -> add(relu(a),relu(b)) by signs
+law positive_min = relu(minimum(relu(a),relu(b))) -> minimum(relu(a),relu(b))
+    by laws(distribute_relu,once_positive,once_positive)
+rewrite fold_min = apply(positive_min)
+rewrite fold_sum = apply(positive_sum)
+law complementary_square = add(minimum(relu(x),relu(neg(x))),mul(x,x)) -> mul(x,x) by signs
+rewrite zero_square = apply(complementary_square)
+schedule positive_rows { rewrite(fold_min,fold_sum) reuse(common) }

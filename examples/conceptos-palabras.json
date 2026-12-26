@@ -1,0 +1,22 @@
+{
+  "suma": [
+    "3 más 2 =",
+    "4 más 1 =",
+    "5 más 2 =",
+    "6 más 3 =",
+    "3 plus 2 =",
+    "4 plus 1 =",
+    "5 plus 2 =",
+    "6 plus 3 ="
+  ],
+  "resta": [
+    "3 menos 2 =",
+    "4 menos 1 =",
+    "5 menos 2 =",
+    "6 menos 3 =",
+    "3 minus 2 =",
+    "4 minus 1 =",
+    "5 minus 2 =",
+    "6 minus 3 ="
+  ]
+}

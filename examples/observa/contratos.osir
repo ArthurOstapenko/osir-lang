@@ -1,0 +1,15 @@
+module ejemplo.contratos v1
+
+fn divide<X>(x: slice<X, shr, u64<wrap>>, k: u64<wrap>, b: u64<wrap>) -> (r: u64<wrap>)
+where k < len(x), b != 0
+{
+  %q = u64.div<wrap>(x[k], b)
+  return (%q)
+}
+
+fn consulta<Y>(y: slice<Y, shr, u64<wrap>>, i: u64<wrap>, d: u64<wrap>) -> (r: u64<wrap>)
+where i < len(y), d != 0
+{
+  %q = call divide<Y>(y, i, d)
+  return (%q)
+}

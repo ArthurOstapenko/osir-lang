@@ -1,0 +1,520 @@
+module osir.llm.reparte_mide v1
+
+; Lo que hace falta alrededor de `gr_pasada` (reparte_glimmer.osir) para repartir un modelo entre equipos: medir lo rápido
+; que va cada uno y lo que cuesta reunirse, decidir el reparto, y abrir y cerrar la tanda de la GPU en todos a la vez. Lo usan
+; examples/red/modelo_filas.osir y el servidor (servidor_cluster.osir). El programa declara las funciones de C que se llaman
+; aquí: `osir_rt_lote_inicio`, `_sin_gpu` y `_fin`, `osir_rt_residente`, `_suelta`, `_trae` y `_cambia`, y `memset`, con la que
+; se saca la dirección de un búfer.
+
+fn rm_registra32<X>(si: bool, x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    (%r, %w1, %sb1) = foreign.call "C" osir_rt_residente<B>(%b, w) lend(%sb)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+fn rm_suelta32<X>(si: bool, x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    %nada = slice.sub(%b, 0:u64<wrap>, 0:u64<wrap>)
+    (%d, %w0, %sb1) = foreign.call "C" memset<B>(%nada, 0:u64<wrap>, w) lend(%sb)
+    %w1 = foreign.call "C" osir_rt_residente_suelta(%d, %w0)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+fn rm_registra16<X>(si: bool, x: slice<X, mut, f16<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    (%r, %w1, %sb1) = foreign.call "C" osir_rt_residente<B>(%b, w) lend(%sb)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+fn rm_suelta16<X>(si: bool, x: slice<X, mut, f16<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    %nada = slice.sub(%b, 0:u64<wrap>, 0:u64<wrap>)
+    (%d, %w0, %sb1) = foreign.call "C" memset<B>(%nada, 0:u64<wrap>, w) lend(%sb)
+    %w1 = foreign.call "C" osir_rt_residente_suelta(%d, %w0)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+fn rm_registrau<X>(si: bool, x: slice<X, mut, u32<wrap>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    (%r, %w1, %sb1) = foreign.call "C" osir_rt_residente<B>(%b, w) lend(%sb)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+fn rm_sueltau<X>(si: bool, x: slice<X, mut, u32<wrap>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    %nada = slice.sub(%b, 0:u64<wrap>, 0:u64<wrap>)
+    (%d, %w0, %sb1) = foreign.call "C" memset<B>(%nada, 0:u64<wrap>, w) lend(%sb)
+    %w1 = foreign.call "C" osir_rt_residente_suelta(%d, %w0)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+; Lo que ha escrito la GPU, a la vista de la CPU. En un Mac ya lo está.
+fn rm_trae<X>(si: bool, x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    (%w1, %sb1) = foreign.call "C" osir_rt_residente_trae<B>(%b, w) lend(%sb)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+; Y lo que ha escrito la CPU, a la de la GPU. En un Mac ya lo está.
+fn rm_cambia<X>(si: bool, x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%s, %v) = gamma(si, then = {
+    (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+    (%w1, %sb1) = foreign.call "C" osir_rt_residente_cambia<B>(%b, w) lend(%sb)
+    %sx1 = region.unview<B -> X>(%sb1)
+    yield (%sx1, %w1)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%s, %v)
+}
+
+; Abre una tanda si `pide`. En un equipo sin GPU no encola nada, pero hay que abrirla igual: al cerrarla, todos se dicen
+; si les ha ido bien, y si no, repiten a la vez.
+fn rm_abre<>(pide: bool, gpu: bool, w: st<world>) -> (abierta: bool, w': st<world>)
+{
+  (%si, %v) = gamma(pide, then = {
+    (%q, %w0) = gamma(gpu, then = {
+      (%a, %b) = foreign.call "C" osir_rt_lote_inicio(w)
+      yield (%a, %b)
+    }, else = {
+      yield (1:i32<wrap>, w)
+    })
+    %va = i32.eq(%q, 0:i32<wrap>)
+    (%r, %w1) = gamma(%va, then = {
+      yield (%q, %w0)
+    }, else = {
+      (%a, %b) = foreign.call "C" osir_rt_lote_sin_gpu(%w0)
+      yield (%a, %b)
+    })
+    %b = i32.eq(%r, 0:i32<wrap>)
+    yield (%b, %w1)
+  }, else = {
+    yield (false, w)
+  })
+  return (%si, %v)
+}
+
+; `mal`: la tanda no vale, en ningún equipo.
+fn rm_cierra<>(abierta: bool, w: st<world>) -> (mal: bool, w': st<world>)
+{
+  (%m, %v) = gamma(abierta, then = {
+    (%r, %w1) = foreign.call "C" osir_rt_lote_fin(w)
+    %b = i32.ne(%r, 0:i32<wrap>)
+    yield (%b, %w1)
+  }, else = {
+    yield (false, w)
+  })
+  return (%m, %v)
+}
+
+; Un número cualquiera, siempre el mismo para `i`.
+fn rm_azar<>(i: u64<wrap>) -> (z: u64<wrap>)
+{
+  %a = u64.add<wrap>(i, 1:u64<wrap>)
+  %b = u64.mul<wrap>(%a, 11400714819323198485:u64<wrap>)
+  %c = u64.shr<wrap>(%b, 32:u64<wrap>)
+  %d = u64.xor(%b, %c)
+  %e = u64.mul<wrap>(%d, 15485907386658061715:u64<wrap>)
+  %f = u64.shr<wrap>(%e, 32:u64<wrap>)
+  %z = u64.xor(%e, %f)
+  return (%z)
+}
+
+; Y uno entre `a` y `b`.
+fn rm_real<>(i: u64<wrap>, a: f32<ieee754>, b: f32<ieee754>) -> (v: f32<ieee754>)
+{
+  %z = call rm_azar<>(i)
+  %c = u64.and(%z, 65535:u64<wrap>)
+  %d = cast<f32<ieee754>>(%c)
+  %e = f32.div<ieee754>(%d, 65536.0:f32<ieee754>)
+  %f = f32.sub<ieee754>(b, a)
+  %g = f32.mul<ieee754>(%e, %f)
+  %v = f32.add<ieee754>(a, %g)
+  return (%v)
+}
+
+fn rm_llena<X>(x: slice<X, mut, f32<ieee754>>, semilla: u64<wrap>, a: f32<ieee754>, b: f32<ieee754>, sx: st<X>) -> (sx': st<X>)
+{
+  %s = par_for<X>(out = (x, sx)) |%i| {
+    %k = u64.add<wrap>(%i, semilla)
+    %v = call rm_real<>(%k, a, b)
+    yield %v
+  }
+  return (%s)
+}
+
+; Los códigos de las palabras del modelo desde la `de`, y las escalas y los ceros desde el grupo `de`.
+fn rm_codigos<Q>(q: slice<Q, mut, u32<wrap>>, de: u64<wrap>, sq: st<Q>) -> (sq': st<Q>)
+{
+  %s = par_for<Q>(out = (q, sq)) |%i| {
+    %k = u64.add<wrap>(%i, de)
+    %z = call rm_azar<>(%k)
+    %v = cast<u32<wrap>>(%z)
+    yield %v
+  }
+  return (%s)
+}
+
+fn rm_grupos<S>(x: slice<S, mut, f16<ieee754>>, de: u64<wrap>, semilla: u64<wrap>, a: f32<ieee754>, b: f32<ieee754>, ss: st<S>) -> (ss': st<S>)
+{
+  %d = u64.add<wrap>(de, semilla)
+  %s = par_for<S>(out = (x, ss)) |%i| {
+    %k = u64.add<wrap>(%i, %d)
+    %v = call rm_real<>(%k, a, b)
+    %h = cast<f16<ieee754>>(%v)
+    yield %h
+  }
+  return (%s)
+}
+
+fn rm_mediana<X>(x: slice<X, mut, u64<wrap>>, n: u64<wrap>, sx: st<X>) -> (m: u64<wrap>, p95: u64<wrap>, sx': st<X>)
+{
+  %s9 = theta_while(max = n, init = sx) |%i, %s| {
+    %s8 = theta_while(max = %i, init = %s) |%k, %a| {
+      %p = u64.sub<wrap>(%i, %k)
+      %q = u64.sub<wrap>(%p, 1:u64<wrap>)
+      (%u, %a1) = load<X>(x, %p, %a)
+      (%v, %a2) = load<X>(x, %q, %a1)
+      %mal = u64.lt(%u, %v)
+      %u1 = select(%mal, %v, %u)
+      %v1 = select(%mal, %u, %v)
+      %a3 = store<X>(x, %p, %u1, %a2)
+      %a4 = store<X>(x, %q, %v1, %a3)
+      yield (continue = %mal, next_acc = %a4)
+    }
+    yield (continue = true, next_acc = %s8)
+  }
+  %hay = u64.gt(n, 0:u64<wrap>)
+  (%m, %p9, %s7) = gamma(%hay, then = {
+    %c = u64.shr<wrap>(n, 1:u64<wrap>)
+    %n95 = u64.mul<wrap>(n, 95:u64<wrap>)
+    %d = u64.div<wrap>(%n95, 100:u64<wrap>)
+    (%v, %s6) = load<X>(x, %c, %s9)
+    (%u, %s5) = load<X>(x, %d, %s6)
+    yield (%v, %u, %s5)
+  }, else = {
+    yield (0:u64<wrap>, 0:u64<wrap>, %s9)
+  })
+  return (%m, %p9, %s7)
+}
+
+; Los ns por byte de este equipo: lo que tarda el producto de la pasada con 64 MiB de pesos, que no caben en ninguna
+; caché. Es la mediana de 9, con 4 productos cada una; la primera prepara los kernels.
+fn rm_mide_equipo<>(gpu: bool, dim: u64<wrap>, w: st<world>) -> (ns: f64<ieee754>, w': st<world>)
+{
+  %b = u64.div<wrap>(134217728:u64<wrap>, dim)
+  %b1 = u64.shr<wrap>(%b, 4:u64<wrap>)
+  %n = u64.shl<wrap>(%b1, 4:u64<wrap>)
+  %nk = u64.mul<wrap>(%n, dim)
+  %nw = u64.shr<wrap>(%nk, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(%nk, 8:u64<wrap>)
+  (%q, %q0) = region.alloc<Q>(%nw, u32<wrap>)
+  (%s, %s0) = region.alloc<S>(%ng, f16<ieee754>)
+  (%z, %z0) = region.alloc<Z>(%ng, f16<ieee754>)
+  (%x, %x0) = region.alloc<X>(dim, f32<ieee754>)
+  (%y, %y0) = region.alloc<Y>(%n, f32<ieee754>)
+  (%t, %t0) = region.alloc<T>(16:u64<wrap>, u64<wrap>)
+  %q1 = call rm_codigos<Q>(%q, 0:u64<wrap>, %q0)
+  %s1 = call rm_grupos<S>(%s, 0:u64<wrap>, 0:u64<wrap>, 0.002:f32<ieee754>, 0.006:f32<ieee754>, %s0)
+  %z1 = call rm_grupos<Z>(%z, 0:u64<wrap>, 0:u64<wrap>, -8.5:f32<ieee754>, -6.5:f32<ieee754>, %z0)
+  %x1 = call rm_llena<X>(%x, 0:u64<wrap>, -1.0:f32<ieee754>, 1.0:f32<ieee754>, %x0)
+  (%q2, %w1) = call rm_registrau<Q>(gpu, %q, %q1, w)
+  (%s2, %w2) = call rm_registra16<S>(gpu, %s, %s1, %w1)
+  (%z2, %w3) = call rm_registra16<Z>(gpu, %z, %z1, %w2)
+  (%x2, %w4) = call rm_registra32<X>(gpu, %x, %x1, %w3)
+  (%y2, %w5) = call rm_registra32<Y>(gpu, %y, %y0, %w4)
+  (%q9, %s9, %z9, %x9, %y9, %t9, %w9) = theta_while(max = 9:u64<wrap>, init = (%q2, %s2, %z2, %x2, %y2, %t0, %w5)) |%i, (%a, %b2, %c, %d, %e, %f, %v)| {
+    (%r0, %v1) = io.clock(%v)
+    (%ab, %v2) = call rm_abre<>(gpu, true, %v1)
+    (%a9, %b9, %c9, %d9, %e9) = theta_while(max = 4:u64<wrap>, init = (%a, %b2, %c, %d, %e)) |%j, (%g, %h, %k, %l, %m)| {
+      (%m1, %l1, %g1, %h1, %k1) = call gl_lineal<X, Q, S, Z, Y>(%x, %q, %s, %z, 0:u64<wrap>, %y, dim, %n, %m) lend(%l, %g, %h, %k)
+      yield (continue = true, next_g = %g1, next_h = %h1, next_k = %k1, next_l = %l1, next_m = %m1)
+    }
+    (%mal, %v3) = call rm_cierra<>(%ab, %v2)
+    (%r1, %v4) = io.clock(%v3)
+    %ns = u64.sub<wrap>(%r1, %r0)
+    %f1 = store<T>(%t, %i, %ns, %f)
+    yield (continue = true, next_a = %a9, next_b2 = %b9, next_c = %c9, next_d = %d9, next_e = %e9, next_f = %f1, next_v = %v4)
+  }
+  (%med, %p95, %t10) = call rm_mediana<T>(%t, 9:u64<wrap>, %t9)
+  %mf = cast<f64<ieee754>>(%med)
+  %nf = cast<f64<ieee754>>(%nk)
+  %by = f64.mul<ieee754>(%nf, 2.0625:f64<ieee754>)
+  %ns1 = f64.div<ieee754>(%mf, %by)
+  (%q10, %w10) = call rm_sueltau<Q>(gpu, %q, %q9, %w9)
+  (%s10, %w11) = call rm_suelta16<S>(gpu, %s, %s9, %w10)
+  (%z10, %w12) = call rm_suelta16<Z>(gpu, %z, %z9, %w11)
+  (%x10, %w13) = call rm_suelta32<X>(gpu, %x, %x9, %w12)
+  (%y10, %w14) = call rm_suelta32<Y>(gpu, %y, %y9, %w13)
+  %u1 = region.escape(Q -> world, %q10, %w14)
+  %u2 = region.escape(S -> world, %s10, %u1)
+  %u3 = region.escape(Z -> world, %z10, %u2)
+  %u4 = region.escape(X -> world, %x10, %u3)
+  %u5 = region.escape(Y -> world, %y10, %u4)
+  %u6 = region.escape(T -> world, %t10, %u5)
+  return (%ns1, %u6)
+}
+
+; Lo que añade reunirse `n` números a un kernel que ya se hacía: 32 veces en una tanda, menos los mismos kernels sin
+; reunirse. En ns por reunión, la mediana de 9.
+fn rm_mide_red<N>(gpu: bool, yo: u64<wrap>, fds: slice<N, shr, i32<wrap>>, n: u64<wrap>, w: st<world>) -> (err: u32<wrap>, ns: f64<ieee754>, w': st<world>)
+{
+  %m = slice.len(fds)
+  %m1 = u64.add<wrap>(%m, 1:u64<wrap>)
+  (%k0, %sk0) = region.alloc<K0>(%m1, u64<wrap>)
+  %sk1 = theta_while(max = %m1, init = %sk0) |%i, %s| {
+    %a = u64.mul<wrap>(%i, n)
+    %b = u64.div<wrap>(%a, %m)
+    %s1 = store<K0>(%k0, %i, %b, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%k, %tk) = region.freeze<K0 -> K>(%k0, %sk1)
+  %de = cast<u64<wrap>>(%k[yo])
+  %yo1 = u64.add<wrap>(yo, 1:u64<wrap>)
+  %a9 = cast<u64<wrap>>(%k[%yo1])
+  %mio = u64.sub<wrap>(%a9, %de)
+  (%x, %x0) = region.alloc<X>(n, f32<ieee754>)
+  (%y, %y0) = region.alloc<Y>(n, f32<ieee754>)
+  (%ta, %ta0) = region.alloc<TA>(16:u64<wrap>, u64<wrap>)
+  (%tb, %tb0) = region.alloc<TB>(16:u64<wrap>, u64<wrap>)
+  %x1 = call rm_llena<X>(%x, 0:u64<wrap>, -1.0:f32<ieee754>, 1.0:f32<ieee754>, %x0)
+  %y1 = call rm_llena<Y>(%y, 0:u64<wrap>, -1.0:f32<ieee754>, 1.0:f32<ieee754>, %y0)
+  (%x2, %w1) = call rm_registra32<X>(gpu, %x, %x1, w)
+  (%y2, %w2) = call rm_registra32<Y>(gpu, %y, %y1, %w1)
+  %xm = slice.sub(%x, %de, %mio)
+  %ym = slice.sub(%y, %de, %mio)
+  ; Las pares, con reuniones; las impares, sin ellas.
+  (%err, %x9, %y9, %ta9, %tb9, %w9) = theta_while(max = 18:u64<wrap>, init = (0:u32<wrap>, %x2, %y2, %ta0, %tb0, %w2)) |%i, (%e, %a, %b, %c, %d, %v)| {
+    %r = u64.and(%i, 1:u64<wrap>)
+    %q = u64.shr<wrap>(%i, 1:u64<wrap>)
+    %con = u64.eq(%r, 0:u64<wrap>)
+    (%r0, %v1) = io.clock(%v)
+    (%ab, %v2) = call rm_abre<>(true, gpu, %v1)
+    (%e9, %a10, %b10, %v9) = theta_while(max = 16:u64<wrap>, init = (%e, %a, %b, %v2)) |%j, (%f, %g, %h, %u)| {
+      (%h1, %g1) = call q35_copy<X, Y>(%xm, %ym, %h) lend(%g)
+      (%f2, %g3, %h3, %u3) = gamma(%con, then = {
+        (%f1, %h2, %u1) = io.allgather(fds, yo, %y, %k, 60000000000:u64<wrap>, %h1, %u)
+        (%g2, %h4) = call q35_copy<Y, X>(%ym, %xm, %g1) lend(%h2)
+        (%f3, %g4, %u2) = io.allgather(fds, yo, %x, %k, 60000000000:u64<wrap>, %g2, %u1)
+        %f4 = u32.max(%f1, %f3)
+        %f5 = u32.max(%f, %f4)
+        yield (%f5, %g4, %h4, %u2)
+      }, else = {
+        (%g2, %h4) = call q35_copy<Y, X>(%ym, %xm, %g1) lend(%h1)
+        yield (%f, %g2, %h4, %u)
+      })
+      yield (continue = true, next_f = %f2, next_g = %g3, next_h = %h3, next_u = %u3)
+    }
+    (%mal, %v10) = call rm_cierra<>(%ab, %v9)
+    (%r1, %v11) = io.clock(%v10)
+    %ns = u64.sub<wrap>(%r1, %r0)
+    (%c1, %d1) = gamma(%con, then = {
+      %s1 = store<TA>(%ta, %q, %ns, %c)
+      yield (%s1, %d)
+    }, else = {
+      %s1 = store<TB>(%tb, %q, %ns, %d)
+      yield (%c, %s1)
+    })
+    yield (continue = true, next_e = %e9, next_a = %a10, next_b = %b10, next_c = %c1, next_d = %d1, next_v = %v11)
+  }
+  (%con1, %p1, %ta10) = call rm_mediana<TA>(%ta, 9:u64<wrap>, %ta9)
+  (%sin1, %p2, %tb10) = call rm_mediana<TB>(%tb, 9:u64<wrap>, %tb9)
+  %c1 = cast<f64<ieee754>>(%con1)
+  %c2 = cast<f64<ieee754>>(%sin1)
+  %c3 = f64.sub<ieee754>(%c1, %c2)
+  %c4 = f64.max<ieee754>(%c3, 0.0:f64<ieee754>)
+  %ns = f64.div<ieee754>(%c4, 32.0:f64<ieee754>)
+  (%x10, %w10) = call rm_suelta32<X>(gpu, %x, %x9, %w9)
+  (%y10, %w11) = call rm_suelta32<Y>(gpu, %y, %y9, %w10)
+  %u1 = region.escape(X -> world, %x10, %w11)
+  %u2 = region.escape(Y -> world, %y10, %u1)
+  %u3 = region.escape(TA -> world, %ta10, %u2)
+  %u4 = region.escape(TB -> world, %tb10, %u3)
+  %u5 = region.escape(K -> world, %tk, %u4)
+  return (%err, %ns, %u5)
+}
+
+; Mide este equipo y la red, junta lo de todos y decide: todos tienen las mismas medidas y llegan a lo mismo. `vistas` y
+; `guarda`, como en `gr_tramos`; `obliga` y `fija`, como en `rp_decide`. `mem`: los MiB que puede ocupar en este equipo; 0,
+; sin límite. `que`: con 64 no mide, y con 128 además cada puesto cuenta como más lento que el anterior. `med`: lo medido en
+; el más lento y en la peor red, para contarlo.
+fn rm_decide<N, C, R, D>(yo: u64<wrap>, gpu: bool, que: u64<wrap>, vistas: u64<wrap>, guarda: u64<wrap>, obliga: u64<wrap>, fija: u64<wrap>, mem: u64<wrap>, fds: slice<N, shr, i32<wrap>>, cfg: slice<C, shr, u64<wrap>>, rep: slice<R, mut, u64<wrap>>, med: slice<D, mut, f64<ieee754>>, sr: st<R>, sd: st<D>, w: st<world>) -> (err: u32<wrap>, sr': st<R>, sd': st<D>, w': st<world>)
+where disjoint(N, C, R, D)
+{
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %red = u64.gt(%n, 1:u64<wrap>)
+  ; Reunirse por turnos: la velocidad se mide sin que la red moleste.
+  %q64 = u64.and(que, 64:u64<wrap>)
+  %mide = u64.eq(%q64, 0:u64<wrap>)
+  %mired = bool.and(%mide, %red)
+  (%ns, %w1) = gamma(%mide, then = {
+    (%x, %v) = call rm_mide_equipo<>(gpu, %dim, w)
+    yield (%x, %v)
+  }, else = {
+    %q128 = u64.and(que, 128:u64<wrap>)
+    %iguales = u64.eq(%q128, 0:u64<wrap>)
+    %vez = u64.add<wrap>(yo, 1:u64<wrap>)
+    %vez2 = u64.mul<wrap>(%vez, %vez)
+    %cada = select(%iguales, 1:u64<wrap>, %vez2)
+    %cf = cast<f64<ieee754>>(%cada)
+    %x = f64.mul<ieee754>(%cf, 0.02:f64<ieee754>)
+    yield (%x, w)
+  })
+  (%err, %poco, %mucho, %w2) = gamma(%mired, then = {
+    (%e1, %x, %v1) = call rm_mide_red<N>(gpu, yo, fds, 4096:u64<wrap>, %w1)
+    (%e2, %y, %v2) = call rm_mide_red<N>(gpu, yo, fds, 262144:u64<wrap>, %v1)
+    %e = u32.max(%e1, %e2)
+    yield (%e, %x, %y, %v2)
+  }, else = {
+    yield (0:u32<wrap>, 50000.0:f64<ieee754>, 200000.0:f64<ieee754>, %w1)
+  })
+  ; Cada equipo recibe lo de los demás: (n - 1) / n de lo que se reúne.
+  %nf = cast<f64<ieee754>>(%n)
+  %nm = f64.sub<ieee754>(%nf, 1.0:f64<ieee754>)
+  %fr = f64.div<ieee754>(%nm, %nf)
+  %fr1 = f64.max<ieee754>(%fr, 0.01:f64<ieee754>)
+  %dif = f64.sub<ieee754>(%mucho, %poco)
+  %dif1 = f64.max<ieee754>(%dif, 0.0:f64<ieee754>)
+  %by = f64.mul<ieee754>(%fr1, 1032192.0:f64<ieee754>)
+  %beta = f64.div<ieee754>(%dif1, %by)
+  %pq0 = f64.mul<ieee754>(%fr1, 16384.0:f64<ieee754>)
+  %pq1 = f64.mul<ieee754>(%pq0, %beta)
+  %al = f64.sub<ieee754>(%poco, %pq1)
+  %alfa = f64.max<ieee754>(%al, 0.0:f64<ieee754>)
+  %tot = u64.mul<wrap>(%n, 4:u64<wrap>)
+  (%t, %t0) = region.alloc<T>(%tot, f64<ieee754>)
+  (%k0, %sk0) = region.alloc<K0>(%n1, u64<wrap>)
+  %sk1 = theta_while(max = %n1, init = %sk0) |%i, %s| {
+    %v = u64.mul<wrap>(%i, 4:u64<wrap>)
+    %s1 = store<K0>(%k0, %i, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  (%k, %tk) = region.freeze<K0 -> K>(%k0, %sk1)
+  %sinl = u64.eq(mem, 0:u64<wrap>)
+  %mf = cast<f64<ieee754>>(mem)
+  %mb = f64.mul<ieee754>(%mf, 1048576.0:f64<ieee754>)
+  %memo = select(%sinl, 1000000000000000000.0:f64<ieee754>, %mb)
+  %b = u64.mul<wrap>(yo, 4:u64<wrap>)
+  %t1 = call rp_pon<T>(%t, %b, 0:u64<wrap>, %ns, %t0)
+  %t2 = call rp_pon<T>(%t, %b, 1:u64<wrap>, %memo, %t1)
+  %t3 = call rp_pon<T>(%t, %b, 2:u64<wrap>, %alfa, %t2)
+  %t4 = call rp_pon<T>(%t, %b, 3:u64<wrap>, %beta, %t3)
+  (%e3, %t5, %w3) = gamma(%red, then = {
+    (%e, %s, %v) = io.allgather(fds, yo, %t, %k, 60000000000:u64<wrap>, %t4, %w2)
+    yield (%e, %s, %v)
+  }, else = {
+    yield (0:u32<wrap>, %t4, %w2)
+  })
+  %n2 = u64.mul<wrap>(%n, 2:u64<wrap>)
+  (%eq0, %se0) = region.alloc<E0>(%n2, f64<ieee754>)
+  (%re0, %sr0) = region.alloc<RE0>(3:u64<wrap>, f64<ieee754>)
+  (%tr0, %st0) = region.alloc<TR0>(30:u64<wrap>, f64<ieee754>)
+  (%ma, %mb1, %ml, %se1, %t6) = theta_while(max = %n, init = (0.0:f64<ieee754>, 0.0:f64<ieee754>, 0.0:f64<ieee754>, %se0, %t5)) |%i, (%x, %y, %z, %s, %u)| {
+    %j = u64.mul<wrap>(%i, 4:u64<wrap>)
+    %l = u64.mul<wrap>(%i, 2:u64<wrap>)
+    (%v0, %u1) = call rp_ve<T>(%t, %j, 0:u64<wrap>, %u)
+    (%v1, %u2) = call rp_ve<T>(%t, %j, 1:u64<wrap>, %u1)
+    (%v2, %u3) = call rp_ve<T>(%t, %j, 2:u64<wrap>, %u2)
+    (%v3, %u4) = call rp_ve<T>(%t, %j, 3:u64<wrap>, %u3)
+    %x1 = f64.max<ieee754>(%x, %v2)
+    %y1 = f64.max<ieee754>(%y, %v3)
+    %z1 = f64.max<ieee754>(%z, %v0)
+    %s1 = call rp_pon<E0>(%eq0, %l, 0:u64<wrap>, %v0, %s)
+    %s2 = call rp_pon<E0>(%eq0, %l, 1:u64<wrap>, %v1, %s1)
+    yield (continue = true, next_x = %x1, next_y = %y1, next_z = %z1, next_s = %s2, next_u = %u4)
+  }
+  %sr1 = store<RE0>(%re0, 0:u64<wrap>, %ma, %sr0)
+  %sr1b = store<RE0>(%re0, 1:u64<wrap>, %mb1, %sr1)
+  %sr2 = store<RE0>(%re0, 2:u64<wrap>, 0.05:f64<ieee754>, %sr1b)
+  %st1 = call gr_tramos<C, TR0>(cfg, vistas, guarda, %tr0, %st0)
+  (%eq, %te) = region.freeze<E0 -> E>(%eq0, %se1)
+  (%re, %tre) = region.freeze<RE0 -> RE>(%re0, %sr2)
+  (%tr, %ttr) = region.freeze<TR0 -> TR>(%tr0, %st1)
+  %e4 = u32.max(%err, %e3)
+  %juntos = u32.eq(%e4, 0:u32<wrap>)
+  (%sr3, %w4) = gamma(%juntos, then = {
+    (%s, %v) = call rp_decide<E, RE, TR, R>(%n, 5:u64<wrap>, obliga, fija, %eq, %re, %tr, rep, sr, %w3)
+    yield (%s, %v)
+  }, else = {
+    yield (sr, %w3)
+  })
+  %sd0 = store<D>(med, 0:u64<wrap>, %ns, sd)
+  %sd1 = store<D>(med, 1:u64<wrap>, %ml, %sd0)
+  %sd2 = store<D>(med, 2:u64<wrap>, %ma, %sd1)
+  %sd3 = store<D>(med, 3:u64<wrap>, %mb1, %sd2)
+  %u1 = region.escape(T -> world, %t6, %w4)
+  %u2 = region.escape(K -> world, %tk, %u1)
+  %u3 = region.escape(E -> world, %te, %u2)
+  %u4 = region.escape(RE -> world, %tre, %u3)
+  %u5 = region.escape(TR -> world, %ttr, %u4)
+  return (%e4, %sr3, %sd3, %u5)
+}
+
+; Los sockets de los que ayudan, en el orden de `rep`, y el puesto de este entre ellos; `n` si no ayuda.
+fn rm_ayudan<N, R, F>(yo: u64<wrap>, fds: slice<N, shr, i32<wrap>>, rep: slice<R, shr, u64<wrap>>, y: slice<F, mut, i32<wrap>>, sy: st<F>) -> (puesto: u64<wrap>, sy': st<F>)
+where disjoint(N, F), disjoint(R, F)
+{
+  %n = slice.len(fds)
+  %m = slice.len(y)
+  (%p9, %s9) = theta_while(max = %m, init = (%n, sy)) |%i, (%p, %s)| {
+    %q = call gl_lee<R>(rep, %i, 8:u64<wrap>)
+    %f = cast<i32<wrap>>(fds[%q])
+    %si = u64.eq(%q, yo)
+    %p1 = select(%si, %i, %p)
+    %s1 = store<F>(y, %i, %f, %s)
+    yield (continue = true, next_p = %p1, next_s = %s1)
+  }
+  return (%p9, %s9)
+}

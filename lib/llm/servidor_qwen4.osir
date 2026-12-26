@@ -1,0 +1,2774 @@
+module osir.llm.servidor_qwen4 v1
+
+; Qwen4 (engine/qwen4.py) en `osir-llm`: qué modelo es, prepararlo desde sus Safetensors como engine/qwen4_cuantiza.py, abrirlo y hacer las filas de cada
+; vuelta. Lo demás es lo de servidor.osir, que entra aquí por `s4_prepara`, `s4_pesos`, `s4_filas` y poco más; con otro modelo, todas hacen lo de siempre.
+;
+; Se reconoce por lo que dice su config.json: cuatro corrientes, expertos y n-gramas. Su número en `e[37]` es el 2.
+;
+; preparado.pesos lleva lo que se calcula en cada token, en cinco zonas: los códigos de 4 bits, sus escalas, sus ceros, las matrices en bf16 y los vectores.
+; El embedding y las tablas de n-gramas, 41 GB en Qwen4-35B-A3B, no se copian: de ellos se leen unas filas por token, de los Safetensors originales, que
+; tienen que seguir en su sitio. Por eso el fichero vale solo con los originales de los que salió.
+;
+; El contexto llega a 2048 tokens: con más, el modelo elige a cuáles atiende, y eso no está hecho aquí ni en engine/qwen4.py.
+
+; Lo que se lee de una vez al preparar: 64 MiB.
+
+; --- Qué modelo es
+; ¿Es Qwen4 el modelo de ese directorio? Por su config.json.
+fn s4_es<D>(d: slice<D, shr, u8<wrap>>, w: st<world>) -> (si: bool, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("config.jsontext_confighc_countnum_expertsple_layer_ids")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 11:u64<wrap>)
+  (%fd, %n, %err, %w_2) = call sv_abre<D, PAL>(d, %pal_2, %w0)
+  %si = u64.eq(%err, 0:u64<wrap>)
+  %si_2 = u64.shl<wrap>(1:u64<wrap>, 24:u64<wrap>)
+  %si_3 = u64.lt(%n, %si_2)
+  %si_4 = bool.and(%si, %si_3)
+  (%si_19, %w_6) = gamma(%si_4, then = {
+    %v = u64.add<wrap>(%n, 16:u64<wrap>)
+    (%x, %srx) = region.alloc<RX>(%v, u8<wrap>)
+    %v_2 = u64.add<wrap>(%n, 4:u64<wrap>)
+    (%j, %srj) = region.alloc<RJ>(%v_2, u64<wrap>)
+    (%si_5, %srx_2, %w_3) = call sv_lee<RX>(%fd, %n, %x, %srx, %w_2)
+    %si_6 = u64.eq(%si_5, 0:u64<wrap>)
+    (%si_18, %srx_11, %srj_10) = gamma(%si_6, then = {
+      (%si_7, %srj_2, %srx_3) = call json_lee<RX, RJ>(%x, %n, %j, %srj) lend(%srx_2)
+      %si_8 = u64.ne(%si_7, 0:u64<wrap>)
+      (%si_17, %srx_10, %srj_9) = gamma(%si_8, then = {
+        %pal_3 = slice.sub(%pal, 11:u64<wrap>, 11:u64<wrap>)
+        (%k, %srx_4, %srj_3) = call json_clave<RX, RJ, PAL>(%x, %j, 0:u64<wrap>, %pal_3) lend(%srx_3, %srj_2)
+        %pal_4 = slice.sub(%pal, 22:u64<wrap>, 8:u64<wrap>)
+        (%si_9, %srx_5, %srj_4) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_4) lend(%srx_4, %srj_3)
+        %si_10 = u64.ne(%si_9, 0:u64<wrap>)
+        (%si_16, %srx_9, %srj_8) = gamma(%si_10, then = {
+          %pal_5 = slice.sub(%pal, 30:u64<wrap>, 11:u64<wrap>)
+          (%si_11, %srx_6, %srj_5) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_5) lend(%srx_5, %srj_4)
+          %si_12 = u64.ne(%si_11, 0:u64<wrap>)
+          (%si_15, %srx_8, %srj_7) = gamma(%si_12, then = {
+            %pal_6 = slice.sub(%pal, 41:u64<wrap>, 13:u64<wrap>)
+            (%si_13, %srx_7, %srj_6) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_6) lend(%srx_6, %srj_5)
+            %si_14 = u64.ne(%si_13, 0:u64<wrap>)
+            yield (%si_14, %srx_7, %srj_6)
+          }, else = {
+            yield (false, %srx_6, %srj_5)
+          })
+          yield (%si_15, %srx_8, %srj_7)
+        }, else = {
+          yield (false, %srx_5, %srj_4)
+        })
+        yield (%si_16, %srx_9, %srj_8)
+      }, else = {
+        yield (false, %srx_3, %srj_2)
+      })
+      yield (%si_17, %srx_10, %srj_9)
+    }, else = {
+      yield (false, %srx_2, %srj)
+    })
+    %w_4 = region.escape(RJ -> world, %srj_10, %w_3)
+    %w_5 = region.escape(RX -> world, %srx_11, %w_4)
+    yield (%si_18, %w_5)
+  }, else = {
+    yield (false, %w_2)
+  })
+  return (%si_19, %w_6)
+}
+
+; El contexto, si no se ha dicho: 4096 o, con Qwen4, todo lo que puede.
+fn s4_contexto<D, E>(d: slice<D, shr, u8<wrap>>, e: slice<E, mut, u64<wrap>>, se: st<E>, w: st<world>) -> (se': st<E>, w': st<world>)
+where disjoint(D, E)
+{
+  (%si, %se_2) = load<E>(e, 3:u64<wrap>, se)
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%se_4, %w_3) = gamma(%si_2, then = {
+    (%v, %w_2) = call s4_es<D>(d, w)
+    %v_2 = select(%v, 2048:u64<wrap>, 4096:u64<wrap>)
+    %se_3 = store<E>(e, 3:u64<wrap>, %v_2, %se_2)
+    yield (%se_3, %w_2)
+  }, else = {
+    yield (%se_2, w)
+  })
+  return (%se_4, %w_3)
+}
+
+; El tokenizador: tokenizer.json o, si no está en la carpeta, el de tokenizer-compat, que es donde lo trae Qwen4.
+fn s4_tokenizador<D, NOM>(d: slice<D, shr, u8<wrap>>, nom: slice<NOM, shr, u8<wrap>>, w: st<world>) -> (fd: u64<wrap>, n: u64<wrap>, err: u64<wrap>, w': st<world>)
+where disjoint(D, NOM)
+{
+  (%pal, %tpal) = region.bytes<PAL>("tokenizer-compat/tokenizer.json")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%fd, %n, %err, %w_2) = call sv_abre<D, NOM>(d, nom, %w0)
+  %si = u64.ne(%err, 0:u64<wrap>)
+  (%fd_3, %n_3, %err_3, %w_4) = gamma(%si, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 31:u64<wrap>)
+    (%fd_2, %n_2, %err_2, %w_3) = call sv_abre<D, PAL>(d, %pal_2, %w_2)
+    yield (%fd_2, %n_2, %err_2, %w_3)
+  }, else = {
+    yield (%fd, %n, %err, %w_2)
+  })
+  return (%fd_3, %n_3, %err_3, %w_4)
+}
+
+; La plantilla de chat, igual: la de la carpeta o la de tokenizer-compat.
+fn s4_plantilla<D>(d: slice<D, shr, u8<wrap>>, w: st<world>) -> (que: u64<wrap>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("/tokenizer-compat")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%que, %w_2) = call sv_plantilla<D>(d, %w0)
+  %si = u64.eq(%que, 0:u64<wrap>)
+  (%que_3, %w_5) = gamma(%si, then = {
+    %v = slice.len(d)
+    %v_2 = u64.add<wrap>(%v, 32:u64<wrap>)
+    (%y, %sry) = region.alloc<RY>(%v_2, u8<wrap>)
+    (%q, %sry_2) = call ht_pon<RY, D>(%y, 0:u64<wrap>, d, %sry)
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 17:u64<wrap>)
+    (%q_2, %sry_3) = call ht_pon<RY, PAL>(%y, %q, %pal_2, %sry_2)
+    %z = slice.sub(%y, 0:u64<wrap>, %q_2)
+    (%que_2, %w_3, %sry_4) = call sv_plantilla<RY>(%z, %w_2) lend(%sry_3)
+    %w_4 = region.escape(RY -> world, %sry_4, %w_3)
+    yield (%que_2, %w_4)
+  }, else = {
+    yield (%que, %w_2)
+  })
+  return (%que_3, %w_5)
+}
+
+; El número natural que hay en la clave `nom`, o -1.
+fn s4_medida<X, J, NOM>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, nom: slice<NOM, shr, u8<wrap>>) -> (v: u64<wrap>)
+where disjoint(X, J, NOM)
+{
+  %a = call json_clave<X, J, NOM>(x, j, k, nom)
+  %si = u64.ne(%a, 0:u64<wrap>)
+  %v_2 = gamma(%si, then = {
+    %v = call json_natural<X, J>(x, j, %a)
+    yield %v
+  }, else = {
+    yield 18446744073709551615:u64<wrap>
+  })
+  return (%v_2)
+}
+
+; De config.json, las medidas, en el orden de `cfg` (paso_qwen4.osir); en `r`, theta, la parte de cada cabeza que gira y eps; en `tipos`, 1 por cada capa
+; de atención. 1 si no se puede leer, 2 si no es de este modelo o pide algo que no está hecho.
+fn s4_config<D, CFG, R, TIP>(d: slice<D, shr, u8<wrap>>, cfg: slice<CFG, mut, u64<wrap>>, r: slice<R, mut, f64<ieee754>>, tipos: slice<TIP, mut, u64<wrap>>, scfg: st<CFG>, sr: st<R>, stip: st<TIP>, w: st<world>) -> (mal: u64<wrap>, scfg': st<CFG>, sr': st<R>, stip': st<TIP>, w': st<world>)
+where disjoint(D, CFG, R, TIP)
+{
+  (%pal, %tpal) = region.bytes<PAL>("config.jsontext_confignum_hidden_layershidden_sizelinear_num_key_headslinear_num_value_headslinear_key_head_dimlinear_value_head_dimnum_attention_headsnum_key_value_headsnum_expertsnum_experts_per_tokmoe_intermediate_sizeheads_per_ngramsplit_ngram_partshc_countrope_parametersrope_thetapartial_rotary_factorrms_norm_epslayer_typesple_layer_idseos_token_idfull_attentionlinear_attention")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 11:u64<wrap>)
+  (%fd, %n, %err, %w_2) = call sv_abre<D, PAL>(d, %pal_2, %w0)
+  %scfg_4 = theta_while(max = 12288:u64<wrap>, init = scfg) |%i, %scfg_2| {
+    %scfg_3 = store<CFG>(cfg, %i, 0:u64<wrap>, %scfg_2)
+    yield (continue = true, next_acc = %scfg_3)
+  }
+  %si = u64.eq(%err, 0:u64<wrap>)
+  %si_2 = u64.shl<wrap>(1:u64<wrap>, 24:u64<wrap>)
+  %si_3 = u64.lt(%n, %si_2)
+  %si_4 = bool.and(%si, %si_3)
+  (%mal_4, %scfg_65, %sr_7, %stip_8, %w_6) = gamma(%si_4, then = {
+    %v = u64.add<wrap>(%n, 16:u64<wrap>)
+    (%x, %srx) = region.alloc<RX>(%v, u8<wrap>)
+    %v_2 = u64.add<wrap>(%n, 4:u64<wrap>)
+    (%j, %srj) = region.alloc<RJ>(%v_2, u64<wrap>)
+    (%si_5, %srx_2, %w_3) = call sv_lee<RX>(%fd, %n, %x, %srx, %w_2)
+    %si_6 = u64.eq(%si_5, 0:u64<wrap>)
+    (%bien_3, %srx_4, %srj_3) = gamma(%si_6, then = {
+      (%bien, %srj_2, %srx_3) = call json_lee<RX, RJ>(%x, %n, %j, %srj) lend(%srx_2)
+      %bien_2 = u64.ne(%bien, 0:u64<wrap>)
+      yield (%bien_2, %srx_3, %srj_2)
+    }, else = {
+      yield (false, %srx_2, %srj)
+    })
+    (%mal_3, %scfg_64, %sr_6, %stip_7, %srx_43, %srj_50) = gamma(%bien_3, then = {
+      %pal_3 = slice.sub(%pal, 11:u64<wrap>, 11:u64<wrap>)
+      (%k, %srx_5, %srj_4) = call json_clave<RX, RJ, PAL>(%x, %j, 0:u64<wrap>, %pal_3) lend(%srx_4, %srj_3)
+      %pal_4 = slice.sub(%pal, 22:u64<wrap>, 17:u64<wrap>)
+      (%v_3, %srx_6, %srj_5) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_4) lend(%srx_5, %srj_4)
+      %scfg_5 = store<CFG>(cfg, 0:u64<wrap>, %v_3, %scfg_4)
+      %pal_5 = slice.sub(%pal, 39:u64<wrap>, 11:u64<wrap>)
+      (%v_4, %srx_7, %srj_6) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_5) lend(%srx_6, %srj_5)
+      %scfg_6 = store<CFG>(cfg, 1:u64<wrap>, %v_4, %scfg_5)
+      %scfg_7 = store<CFG>(cfg, 2:u64<wrap>, 1:u64<wrap>, %scfg_6)
+      %pal_6 = slice.sub(%pal, 50:u64<wrap>, 20:u64<wrap>)
+      (%v_5, %srx_8, %srj_7) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_6) lend(%srx_7, %srj_6)
+      %scfg_8 = store<CFG>(cfg, 3:u64<wrap>, %v_5, %scfg_7)
+      %pal_7 = slice.sub(%pal, 70:u64<wrap>, 22:u64<wrap>)
+      (%v_6, %srx_9, %srj_8) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_7) lend(%srx_8, %srj_7)
+      %scfg_9 = store<CFG>(cfg, 4:u64<wrap>, %v_6, %scfg_8)
+      %pal_8 = slice.sub(%pal, 92:u64<wrap>, 19:u64<wrap>)
+      (%v_7, %srx_10, %srj_9) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_8) lend(%srx_9, %srj_8)
+      %scfg_10 = store<CFG>(cfg, 5:u64<wrap>, %v_7, %scfg_9)
+      %pal_9 = slice.sub(%pal, 111:u64<wrap>, 21:u64<wrap>)
+      (%v_8, %srx_11, %srj_10) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_9) lend(%srx_10, %srj_9)
+      %scfg_11 = store<CFG>(cfg, 6:u64<wrap>, %v_8, %scfg_10)
+      %pal_10 = slice.sub(%pal, 132:u64<wrap>, 19:u64<wrap>)
+      (%v_9, %srx_12, %srj_11) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_10) lend(%srx_11, %srj_10)
+      %scfg_12 = store<CFG>(cfg, 7:u64<wrap>, %v_9, %scfg_11)
+      %pal_11 = slice.sub(%pal, 151:u64<wrap>, 19:u64<wrap>)
+      (%v_10, %srx_13, %srj_12) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_11) lend(%srx_12, %srj_11)
+      %scfg_13 = store<CFG>(cfg, 8:u64<wrap>, %v_10, %scfg_12)
+      %pal_12 = slice.sub(%pal, 103:u64<wrap>, 8:u64<wrap>)
+      (%v_11, %srx_14, %srj_13) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_12) lend(%srx_13, %srj_12)
+      %scfg_14 = store<CFG>(cfg, 9:u64<wrap>, %v_11, %scfg_13)
+      (%bien_12, %scfg_20) = theta_while(max = 10:u64<wrap>, init = (%bien_3, %scfg_14)) |%i_2, (%bien_4, %scfg_15)| {
+        (%bien_11, %scfg_19) = gamma(%bien_4, then = {
+          (%bien_5, %scfg_16) = load<CFG>(cfg, %i_2, %scfg_15)
+          %bien_6 = u64.gt(%bien_5, 0:u64<wrap>)
+          (%bien_10, %scfg_18) = gamma(%bien_6, then = {
+            (%bien_7, %scfg_17) = load<CFG>(cfg, %i_2, %scfg_16)
+            %bien_8 = u64.shl<wrap>(1:u64<wrap>, 20:u64<wrap>)
+            %bien_9 = u64.lt(%bien_7, %bien_8)
+            yield (%bien_9, %scfg_17)
+          }, else = {
+            yield (false, %scfg_16)
+          })
+          yield (%bien_10, %scfg_18)
+        }, else = {
+          yield (false, %scfg_15)
+        })
+        yield (continue = true, next_bien_4 = %bien_11, next_scfg_15 = %scfg_19)
+      }
+      %pal_13 = slice.sub(%pal, 170:u64<wrap>, 11:u64<wrap>)
+      (%v_12, %srx_15, %srj_14) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_13) lend(%srx_14, %srj_13)
+      %scfg_21 = store<CFG>(cfg, 41:u64<wrap>, %v_12, %scfg_20)
+      %pal_14 = slice.sub(%pal, 181:u64<wrap>, 19:u64<wrap>)
+      (%v_13, %srx_16, %srj_15) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_14) lend(%srx_15, %srj_14)
+      %scfg_22 = store<CFG>(cfg, 42:u64<wrap>, %v_13, %scfg_21)
+      %pal_15 = slice.sub(%pal, 200:u64<wrap>, 21:u64<wrap>)
+      (%v_14, %srx_17, %srj_16) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_15) lend(%srx_16, %srj_15)
+      %scfg_23 = store<CFG>(cfg, 43:u64<wrap>, %v_14, %scfg_22)
+      %pal_16 = slice.sub(%pal, 221:u64<wrap>, 15:u64<wrap>)
+      (%v_15, %srx_18, %srj_17) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_16) lend(%srx_17, %srj_16)
+      %scfg_24 = store<CFG>(cfg, 56:u64<wrap>, %v_15, %scfg_23)
+      %pal_17 = slice.sub(%pal, 236:u64<wrap>, 17:u64<wrap>)
+      (%v_16, %srx_19, %srj_18) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_17) lend(%srx_18, %srj_17)
+      %scfg_25 = store<CFG>(cfg, 57:u64<wrap>, %v_16, %scfg_24)
+      %n_2 = u64.sub<wrap>(44:u64<wrap>, 41:u64<wrap>)
+      (%bien_21, %scfg_31) = theta_while(max = %n_2, init = (%bien_12, %scfg_25)) |%i_3, (%bien_13, %scfg_26)| {
+        %i_4 = u64.add<wrap>(41:u64<wrap>, %i_3)
+        (%bien_20, %scfg_30) = gamma(%bien_13, then = {
+          (%bien_14, %scfg_27) = load<CFG>(cfg, %i_4, %scfg_26)
+          %bien_15 = u64.gt(%bien_14, 0:u64<wrap>)
+          (%bien_19, %scfg_29) = gamma(%bien_15, then = {
+            (%bien_16, %scfg_28) = load<CFG>(cfg, %i_4, %scfg_27)
+            %bien_17 = u64.shl<wrap>(1:u64<wrap>, 20:u64<wrap>)
+            %bien_18 = u64.lt(%bien_16, %bien_17)
+            yield (%bien_18, %scfg_28)
+          }, else = {
+            yield (false, %scfg_27)
+          })
+          yield (%bien_19, %scfg_29)
+        }, else = {
+          yield (false, %scfg_26)
+        })
+        yield (continue = true, next_bien_13 = %bien_20, next_scfg_26 = %scfg_30)
+      }
+      %n_3 = u64.sub<wrap>(58:u64<wrap>, 56:u64<wrap>)
+      (%bien_29, %scfg_37) = theta_while(max = %n_3, init = (%bien_21, %scfg_31)) |%i_5, (%bien_22, %scfg_32)| {
+        %i_6 = u64.add<wrap>(56:u64<wrap>, %i_5)
+        (%bien_28, %scfg_36) = gamma(%bien_22, then = {
+          (%bien_23, %scfg_33) = load<CFG>(cfg, %i_6, %scfg_32)
+          %bien_24 = u64.gt(%bien_23, 0:u64<wrap>)
+          (%bien_27, %scfg_35) = gamma(%bien_24, then = {
+            (%bien_25, %scfg_34) = load<CFG>(cfg, %i_6, %scfg_33)
+            %bien_26 = u64.lt(%bien_25, 1024:u64<wrap>)
+            yield (%bien_26, %scfg_34)
+          }, else = {
+            yield (false, %scfg_33)
+          })
+          yield (%bien_27, %scfg_35)
+        }, else = {
+          yield (false, %scfg_32)
+        })
+        yield (continue = true, next_bien_22 = %bien_28, next_scfg_32 = %scfg_36)
+      }
+      (%bien_46, %scfg_47, %srx_21, %srj_20) = gamma(%bien_29, then = {
+        %pal_18 = slice.sub(%pal, 253:u64<wrap>, 8:u64<wrap>)
+        (%bien_30, %srx_20, %srj_19) = call s4_medida<RX, RJ, PAL>(%x, %j, %k, %pal_18) lend(%srx_19, %srj_18)
+        %bien_31 = u64.eq(%bien_30, 4:u64<wrap>)
+        (%bien_45, %scfg_46) = gamma(%bien_31, then = {
+          (%bien_32, %scfg_38) = load<CFG>(cfg, 0:u64<wrap>, %scfg_37)
+          %bien_33 = u64.le(%bien_32, 255:u64<wrap>)
+          (%bien_44, %scfg_45) = gamma(%bien_33, then = {
+            (%bien_34, %scfg_39) = load<CFG>(cfg, 42:u64<wrap>, %scfg_38)
+            (%bien_35, %scfg_40) = load<CFG>(cfg, 41:u64<wrap>, %scfg_39)
+            %bien_36 = u64.le(%bien_34, %bien_35)
+            (%bien_43, %scfg_44) = gamma(%bien_36, then = {
+              (%bien_37, %scfg_41) = load<CFG>(cfg, 42:u64<wrap>, %scfg_40)
+              %bien_38 = u64.lt(%bien_37, 48:u64<wrap>)
+              (%bien_42, %scfg_43) = gamma(%bien_38, then = {
+                (%bien_39, %scfg_42) = load<CFG>(cfg, 1:u64<wrap>, %scfg_41)
+                %bien_40 = u64.rem<wrap>(%bien_39, 2:u64<wrap>)
+                %bien_41 = u64.eq(%bien_40, 0:u64<wrap>)
+                yield (%bien_41, %scfg_42)
+              }, else = {
+                yield (false, %scfg_41)
+              })
+              yield (%bien_42, %scfg_43)
+            }, else = {
+              yield (false, %scfg_40)
+            })
+            yield (%bien_43, %scfg_44)
+          }, else = {
+            yield (false, %scfg_38)
+          })
+          yield (%bien_44, %scfg_45)
+        }, else = {
+          yield (false, %scfg_37)
+        })
+        yield (%bien_45, %scfg_46, %srx_20, %srj_19)
+      }, else = {
+        yield (false, %scfg_37, %srx_19, %srj_18)
+      })
+      %pal_19 = slice.sub(%pal, 261:u64<wrap>, 15:u64<wrap>)
+      (%g, %srx_22, %srj_21) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_19) lend(%srx_21, %srj_20)
+      %pal_20 = slice.sub(%pal, 276:u64<wrap>, 10:u64<wrap>)
+      (%a, %srx_23, %srj_22) = call json_clave<RX, RJ, PAL>(%x, %j, %g, %pal_20) lend(%srx_22, %srj_21)
+      %pal_21 = slice.sub(%pal, 286:u64<wrap>, 21:u64<wrap>)
+      (%b, %srx_24, %srj_23) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_21) lend(%srx_23, %srj_22)
+      %si_7 = u64.eq(%b, 0:u64<wrap>)
+      %si_8 = u64.ne(%g, 0:u64<wrap>)
+      %si_9 = bool.and(%si_7, %si_8)
+      (%b_3, %srx_26, %srj_25) = gamma(%si_9, then = {
+        %pal_22 = slice.sub(%pal, 286:u64<wrap>, 21:u64<wrap>)
+        (%b_2, %srx_25, %srj_24) = call json_clave<RX, RJ, PAL>(%x, %j, %g, %pal_22) lend(%srx_24, %srj_23)
+        yield (%b_2, %srx_25, %srj_24)
+      }, else = {
+        yield (%b, %srx_24, %srj_23)
+      })
+      %pal_23 = slice.sub(%pal, 307:u64<wrap>, 12:u64<wrap>)
+      (%c, %srx_27, %srj_26) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_23) lend(%srx_26, %srj_25)
+      %pal_24 = slice.sub(%pal, 319:u64<wrap>, 11:u64<wrap>)
+      (%t, %srx_28, %srj_27) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_24) lend(%srx_27, %srj_26)
+      %pal_25 = slice.sub(%pal, 330:u64<wrap>, 13:u64<wrap>)
+      (%p, %srx_29, %srj_28) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_25) lend(%srx_28, %srj_27)
+      %pal_26 = slice.sub(%pal, 343:u64<wrap>, 12:u64<wrap>)
+      (%o, %srx_30, %srj_29) = call json_clave<RX, RJ, PAL>(%x, %j, %k, %pal_26) lend(%srx_29, %srj_28)
+      %si_10 = u64.ne(%g, 0:u64<wrap>)
+      %si_11 = bool.and(%bien_46, %si_10)
+      %si_12 = u64.ne(%a, 0:u64<wrap>)
+      %si_13 = bool.and(%si_11, %si_12)
+      %si_14 = u64.ne(%b_3, 0:u64<wrap>)
+      %si_15 = bool.and(%si_13, %si_14)
+      %si_16 = u64.ne(%c, 0:u64<wrap>)
+      %si_17 = bool.and(%si_15, %si_16)
+      %si_18 = u64.ne(%t, 0:u64<wrap>)
+      %si_19 = bool.and(%si_17, %si_18)
+      %si_20 = u64.ne(%p, 0:u64<wrap>)
+      %si_21 = bool.and(%si_19, %si_20)
+      %si_22 = u64.ne(%o, 0:u64<wrap>)
+      %si_23 = bool.and(%si_21, %si_22)
+      (%mal_2, %scfg_63, %sr_5, %stip_6, %srx_42, %srj_49) = gamma(%si_23, then = {
+        (%v_17, %srx_31, %srj_30) = call json_real<RX, RJ>(%x, %j, %a) lend(%srx_30, %srj_29)
+        %sr_2 = store<R>(r, 0:u64<wrap>, %v_17, sr)
+        (%v_18, %srx_32, %srj_31) = call json_real<RX, RJ>(%x, %j, %b_3) lend(%srx_31, %srj_30)
+        %sr_3 = store<R>(r, 1:u64<wrap>, %v_18, %sr_2)
+        (%v_19, %srx_33, %srj_32) = call json_real<RX, RJ>(%x, %j, %c) lend(%srx_32, %srj_31)
+        %sr_4 = store<R>(r, 2:u64<wrap>, %v_19, %sr_3)
+        %bien_47 = u64.mul<wrap>(2:u64<wrap>, %t)
+        (%bien_48, %srj_33) = load<RJ>(%j, %bien_47, %srj_32)
+        %bien_49 = u64.and(%bien_48, 255:u64<wrap>)
+        %bien_50 = u64.eq(%bien_49, 7:u64<wrap>)
+        (%bien_55, %scfg_50) = gamma(%bien_50, then = {
+          (%bien_51, %scfg_48) = load<CFG>(cfg, 4:u64<wrap>, %scfg_47)
+          (%bien_52, %scfg_49) = load<CFG>(cfg, 3:u64<wrap>, %scfg_48)
+          %bien_53 = u64.rem<wrap>(%bien_51, %bien_52)
+          %bien_54 = u64.eq(%bien_53, 0:u64<wrap>)
+          yield (%bien_54, %scfg_49)
+        }, else = {
+          yield (false, %scfg_47)
+        })
+        (%fin, %srj_34) = call json_sigue<RJ>(%j, %t) lend(%srj_33)
+        %i_7 = u64.add<wrap>(%t, 1:u64<wrap>)
+        (%bien_60, %i_12, %van_4, %scfg_54, %stip_5, %srx_39, %srj_41) = theta_while(max = 256:u64<wrap>, init = (%bien_55, %i_7, 0:u64<wrap>, %scfg_50, stip, %srx_33, %srj_34)) |%i_8, (%bien_56, %i_9, %van, %scfg_51, %stip_2, %srx_34, %srj_35)| {
+          %sigue = u64.lt(%i_9, %fin)
+          (%sigue_5, %scfg_53) = gamma(%sigue, then = {
+            (%sigue_2, %scfg_52) = load<CFG>(cfg, 0:u64<wrap>, %scfg_51)
+            %sigue_3 = u64.lt(%van, %sigue_2)
+            %sigue_4 = bool.and(%sigue_3, %bien_56)
+            yield (%sigue_4, %scfg_52)
+          }, else = {
+            yield (false, %scfg_51)
+          })
+          (%bien_59, %i_11, %van_3, %stip_4, %srx_38, %srj_40) = gamma(%sigue_5, then = {
+            %pal_27 = slice.sub(%pal, 355:u64<wrap>, 14:u64<wrap>)
+            (%si_24, %srx_35, %srj_36) = call json_es<RX, RJ, PAL>(%x, %j, %i_9, %pal_27) lend(%srx_34, %srj_35)
+            %v_20 = select(%si_24, 1:u64<wrap>, 0:u64<wrap>)
+            %stip_3 = store<TIP>(tipos, %van, %v_20, %stip_2)
+            %si_25 = bool.not(%si_24)
+            (%bien_58, %srx_37, %srj_38) = gamma(%si_25, then = {
+              %pal_28 = slice.sub(%pal, 369:u64<wrap>, 16:u64<wrap>)
+              (%bien_57, %srx_36, %srj_37) = call json_es<RX, RJ, PAL>(%x, %j, %i_9, %pal_28) lend(%srx_35, %srj_36)
+              yield (%bien_57, %srx_36, %srj_37)
+            }, else = {
+              yield (%bien_56, %srx_35, %srj_36)
+            })
+            %van_2 = u64.add<wrap>(%van, 1:u64<wrap>)
+            (%i_10, %srj_39) = call json_sigue<RJ>(%j, %i_9) lend(%srj_38)
+            yield (%bien_58, %i_10, %van_2, %stip_3, %srx_37, %srj_39)
+          }, else = {
+            yield (%bien_56, %i_9, %van, %stip_2, %srx_34, %srj_35)
+          })
+          yield (continue = %sigue_5, next_bien_56 = %bien_59, next_i_9 = %i_11, next_van = %van_3, next_scfg_51 = %scfg_53, next_stip_2 = %stip_4, next_srx_34 = %srx_38, next_srj_35 = %srj_40)
+        }
+        (%bien_63, %scfg_56) = gamma(%bien_60, then = {
+          (%bien_61, %scfg_55) = load<CFG>(cfg, 0:u64<wrap>, %scfg_54)
+          %bien_62 = u64.eq(%van_4, %bien_61)
+          yield (%bien_62, %scfg_55)
+        }, else = {
+          yield (false, %scfg_54)
+        })
+        ; Los n-gramas entran en una sola capa.
+        %si_26 = u64.mul<wrap>(2:u64<wrap>, %p)
+        (%si_27, %srj_42) = load<RJ>(%j, %si_26, %srj_41)
+        %si_28 = u64.and(%si_27, 255:u64<wrap>)
+        %si_29 = u64.eq(%si_28, 7:u64<wrap>)
+        (%bien_68, %p_3, %srj_45) = gamma(%si_29, then = {
+          (%bien_67, %srj_44) = gamma(%bien_63, then = {
+            (%bien_64, %srj_43) = call json_sigue<RJ>(%j, %p) lend(%srj_42)
+            %bien_65 = u64.add<wrap>(%p, 2:u64<wrap>)
+            %bien_66 = u64.eq(%bien_64, %bien_65)
+            yield (%bien_66, %srj_43)
+          }, else = {
+            yield (false, %srj_42)
+          })
+          %p_2 = u64.add<wrap>(%p, 1:u64<wrap>)
+          yield (%bien_67, %p_2, %srj_44)
+        }, else = {
+          yield (%bien_63, %p, %srj_42)
+        })
+        (%v_21, %srx_40, %srj_46) = call json_natural<RX, RJ>(%x, %j, %p_3) lend(%srx_39, %srj_45)
+        %bien_69 = u64.ge(%v_21, 1:u64<wrap>)
+        %bien_70 = bool.and(%bien_68, %bien_69)
+        (%bien_73, %scfg_58) = gamma(%bien_70, then = {
+          (%bien_71, %scfg_57) = load<CFG>(cfg, 0:u64<wrap>, %scfg_56)
+          %bien_72 = u64.le(%v_21, %bien_71)
+          yield (%bien_72, %scfg_57)
+        }, else = {
+          yield (false, %scfg_56)
+        })
+        %v_22 = u64.sub<wrap>(%v_21, 1:u64<wrap>)
+        %scfg_59 = store<CFG>(cfg, 45:u64<wrap>, %v_22, %scfg_58)
+        %si_30 = u64.mul<wrap>(2:u64<wrap>, %o)
+        (%si_31, %srj_47) = load<RJ>(%j, %si_30, %srj_46)
+        %si_32 = u64.and(%si_31, 255:u64<wrap>)
+        %si_33 = u64.eq(%si_32, 7:u64<wrap>)
+        %o_3 = gamma(%si_33, then = {
+          %o_2 = u64.add<wrap>(%o, 1:u64<wrap>)
+          yield %o_2
+        }, else = {
+          yield %o
+        })
+        (%v_23, %srx_41, %srj_48) = call json_natural<RX, RJ>(%x, %j, %o_3) lend(%srx_40, %srj_47)
+        %scfg_60 = store<CFG>(cfg, 59:u64<wrap>, %v_23, %scfg_59)
+        (%bien_77, %scfg_62) = gamma(%bien_73, then = {
+          (%bien_74, %scfg_61) = load<CFG>(cfg, 59:u64<wrap>, %scfg_60)
+          %bien_75 = u64.shl<wrap>(1:u64<wrap>, 32:u64<wrap>)
+          %bien_76 = u64.lt(%bien_74, %bien_75)
+          yield (%bien_76, %scfg_61)
+        }, else = {
+          yield (false, %scfg_60)
+        })
+        %mal = select(%bien_77, 0:u64<wrap>, 2:u64<wrap>)
+        yield (%mal, %scfg_62, %sr_4, %stip_5, %srx_41, %srj_48)
+      }, else = {
+        yield (2:u64<wrap>, %scfg_47, sr, stip, %srx_30, %srj_29)
+      })
+      yield (%mal_2, %scfg_63, %sr_5, %stip_6, %srx_42, %srj_49)
+    }, else = {
+      yield (1:u64<wrap>, %scfg_4, sr, stip, %srx_4, %srj_3)
+    })
+    %w_4 = region.escape(RJ -> world, %srj_50, %w_3)
+    %w_5 = region.escape(RX -> world, %srx_43, %w_4)
+    yield (%mal_3, %scfg_64, %sr_6, %stip_7, %w_5)
+  }, else = {
+    yield (1:u64<wrap>, %scfg_4, sr, stip, %w_2)
+  })
+  return (%mal_4, %scfg_65, %sr_7, %stip_8, %w_6)
+}
+
+; --- Sus tensores
+; El nombre `t` del tensor en y[0..q): un & al principio es el de la capa, y un %, el del modelo de texto.
+fn s4_nombre<T, Y>(capa: u64<wrap>, t: slice<T, shr, u8<wrap>>, y: slice<Y, mut, u8<wrap>>, q: u64<wrap>, sy: st<Y>, w: st<world>) -> (q2: u64<wrap>, sy': st<Y>, w': st<world>)
+where disjoint(T, Y)
+{
+  (%pal, %tpal) = region.bytes<PAL>("model.language_model.layers.")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %si = slice.len(t)
+  %si_2 = u64.gt(%si, 0:u64<wrap>)
+  (%a_3, %q2_7, %sy_8) = gamma(%si_2, then = {
+    %si_3 = cast<u64<wrap>>(t[0:u64<wrap>])
+    %si_4 = u64.eq(%si_3, 38:u64<wrap>)
+    (%a_2, %q2_6, %sy_7) = gamma(%si_4, then = {
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 28:u64<wrap>)
+      (%q2, %sy_2) = call ht_pon<Y, PAL>(y, q, %pal_2, sy)
+      (%q2_2, %sy_3) = call ht_num<Y>(y, %q2, capa, %sy_2)
+      %pal_3 = slice.sub(%pal, 5:u64<wrap>, 1:u64<wrap>)
+      (%q2_3, %sy_4) = call ht_pon<Y, PAL>(y, %q2_2, %pal_3, %sy_3)
+      yield (1:u64<wrap>, %q2_3, %sy_4)
+    }, else = {
+      %si_5 = cast<u64<wrap>>(t[0:u64<wrap>])
+      %si_6 = u64.eq(%si_5, 37:u64<wrap>)
+      (%a, %q2_5, %sy_6) = gamma(%si_6, then = {
+        %pal_4 = slice.sub(%pal, 0:u64<wrap>, 21:u64<wrap>)
+        (%q2_4, %sy_5) = call ht_pon<Y, PAL>(y, q, %pal_4, sy)
+        yield (1:u64<wrap>, %q2_4, %sy_5)
+      }, else = {
+        yield (0:u64<wrap>, q, sy)
+      })
+      yield (%a, %q2_5, %sy_6)
+    })
+    yield (%a_2, %q2_6, %sy_7)
+  }, else = {
+    yield (0:u64<wrap>, q, sy)
+  })
+  %v = slice.len(t)
+  %v_2 = u64.sub<wrap>(%v, %a_3)
+  %z = slice.sub(t, %a_3, %v_2)
+  (%q2_8, %sy_9) = call ht_pon<Y, T>(y, %q2_7, %z, %sy_8)
+  return (%q2_8, %sy_9, %w0)
+}
+
+; Dónde está en el índice `g` el tensor que se llama así, o 0.
+fn s4_busca<X, G, T>(x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, capa: u64<wrap>, t: slice<T, shr, u8<wrap>>, w: st<world>) -> (o: u64<wrap>, w': st<world>)
+where disjoint(X, G, T)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sry) = region.alloc<RY>(512:u64<wrap>, u8<wrap>)
+  (%q, %sry_2, %w_2) = call s4_nombre<T, RY>(capa, t, %y, 0:u64<wrap>, %sry, %w0)
+  %z = slice.sub(%y, 0:u64<wrap>, %q)
+  (%o, %sry_3) = call sg_busca<X, G, RY>(x, g, %z, %q) lend(%sry_2)
+  %w_3 = region.escape(RY -> world, %sry_3, %w_2)
+  return (%o, %w_3)
+}
+
+; Las cabeceras de los Safetensors, una detrás de otra en x, y su índice en g: 3 es dónde empiezan los datos en su fichero, y 7, cuál es. Los ficheros quedan
+; abiertos en `fds`. 3 si alguno está cortado o estropeado.
+fn s4_indice<NOM, F, X, J, G, FDS>(nom: slice<NOM, shr, u8<wrap>>, f: slice<F, shr, u64<wrap>>, x: slice<X, mut, u8<wrap>>, j: slice<J, mut, u64<wrap>>, g: slice<G, mut, u64<wrap>>, fds: slice<FDS, mut, u32<wrap>>, sx: st<X>, sj: st<J>, sg: st<G>, sfds: st<FDS>, w: st<world>) -> (que: u64<wrap>, sx': st<X>, sj': st<J>, sg': st<G>, sfds': st<FDS>, w': st<world>)
+where disjoint(NOM, F, X, J, G, FDS)
+{
+  %cabe = cast<u64<wrap>>(f[3:u64<wrap>])
+  %cabe_2 = u64.add<wrap>(%cabe, 16:u64<wrap>)
+  %sg_4 = theta_while(max = 8:u64<wrap>, init = sg) |%i, %sg_2| {
+    %sg_3 = store<G>(g, %i, 0:u64<wrap>, %sg_2)
+    yield (continue = true, next_acc = %sg_3)
+  }
+  %v = cast<u64<wrap>>(f[0:u64<wrap>])
+  (%que_5, %sx_8, %sj_6, %sg_16, %sfds_5, %w_9) = theta_while(max = %v, init = (0:u64<wrap>, sx, sj, %sg_4, sfds, w)) |%i_2, (%que, %sx_2, %sj_2, %sg_5, %sfds_2, %w_2)| {
+    %si = u64.eq(%que, 0:u64<wrap>)
+    (%que_4, %sx_7, %sj_5, %sg_15, %sfds_4, %w_8) = gamma(%si, then = {
+      %o = u64.mul<wrap>(4:u64<wrap>, %i_2)
+      %o_2 = u64.add<wrap>(8:u64<wrap>, %o)
+      %v_2 = cast<u64<wrap>>(f[%o_2])
+      %v_3 = u64.add<wrap>(%o_2, 1:u64<wrap>)
+      %v_4 = cast<u64<wrap>>(f[%v_3])
+      %z = slice.sub(nom, %v_2, %v_4)
+      (%fd, %err, %w_3) = call st_puerta<NOM>(%z, %w_2)
+      %v_5 = cast<u32<wrap>>(%fd)
+      %sfds_3 = store<FDS>(fds, %i_2, %v_5, %sfds_2)
+      %si_2 = u64.eq(%err, 0:u64<wrap>)
+      (%err_3, %sx_4, %w_5) = gamma(%si_2, then = {
+        %a = u64.add<wrap>(%o_2, 2:u64<wrap>)
+        %a_2 = cast<u64<wrap>>(f[%a])
+        %a_3 = u64.min(%a_2, %cabe_2)
+        %a_4 = u64.mul<wrap>(%i_2, %cabe_2)
+        (%err_2, %sx_3, %w_4) = call cu_lee<X>(%fd, 0:u64<wrap>, %a_3, x, %a_4, %sx_2, %w_3)
+        yield (%err_2, %sx_3, %w_4)
+      }, else = {
+        yield (%err, %sx_2, %w_3)
+      })
+      (%a_5, %sg_6) = load<G>(g, 1:u64<wrap>, %sg_5)
+      %si_3 = u64.eq(%err_3, 0:u64<wrap>)
+      (%que_3, %sx_6, %sj_4, %sg_8, %w_7) = gamma(%si_3, then = {
+        %a_6 = u64.mul<wrap>(%i_2, %cabe_2)
+        %a_7 = u64.add<wrap>(%o_2, 2:u64<wrap>)
+        %a_8 = cast<u64<wrap>>(f[%a_7])
+        (%que_2, %sj_3, %sg_7, %w_6, %sx_5) = call st_fichero<X, J, G>(x, %a_6, %a_8, j, g, %sj_2, %sg_6, %w_5) lend(%sx_4)
+        yield (%que_2, %sx_5, %sj_3, %sg_7, %w_6)
+      }, else = {
+        yield (3:u64<wrap>, %sx_4, %sj_2, %sg_6, %w_5)
+      })
+      (%n, %sg_9) = load<G>(g, 1:u64<wrap>, %sg_8)
+      %n_2 = u64.sub<wrap>(%n, %a_5)
+      %sg_14 = theta_while(max = %n_2, init = %sg_9) |%t, %sg_10| {
+        %k = u64.add<wrap>(%a_5, %t)
+        %k_2 = u64.mul<wrap>(8:u64<wrap>, %k)
+        %k_3 = u64.add<wrap>(%k_2, 8:u64<wrap>)
+        %i_3 = u64.add<wrap>(%k_3, 3:u64<wrap>)
+        %v_6 = u64.add<wrap>(%k_3, 3:u64<wrap>)
+        (%v_7, %sg_11) = load<G>(g, %v_6, %sg_10)
+        %v_8 = u64.mul<wrap>(%i_2, %cabe_2)
+        %v_9 = u64.sub<wrap>(%v_7, %v_8)
+        %sg_12 = store<G>(g, %i_3, %v_9, %sg_11)
+        %i_4 = u64.add<wrap>(%k_3, 7:u64<wrap>)
+        %sg_13 = store<G>(g, %i_4, %i_2, %sg_12)
+        yield (continue = true, next_acc = %sg_13)
+      }
+      yield (%que_3, %sx_6, %sj_4, %sg_14, %sfds_3, %w_7)
+    }, else = {
+      yield (%que, %sx_2, %sj_2, %sg_5, %sfds_2, %w_2)
+    })
+    yield (continue = true, next_que = %que_4, next_sx_2 = %sx_7, next_sj_2 = %sj_5, next_sg_5 = %sg_15, next_sfds_2 = %sfds_4, next_w_2 = %w_8)
+  }
+  return (%que_5, %sx_8, %sj_6, %sg_16, %sfds_5, %w_9)
+}
+
+; Los `n` enteros de 64 bits de un tensor, en y desde `de`.
+fn s4_enteros<X, G, FDS, T, Y>(x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, fds: slice<FDS, shr, u32<wrap>>, capa: u64<wrap>, t: slice<T, shr, u8<wrap>>, n: u64<wrap>, y: slice<Y, mut, u64<wrap>>, de: u64<wrap>, sy: st<Y>, w: st<world>) -> (bien: bool, sy': st<Y>, w': st<world>)
+where disjoint(X, G, FDS, T, Y)
+{
+  (%pal, %tpal) = region.bytes<PAL>("\"I64\"")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%o, %w_2) = call s4_busca<X, G, T>(x, g, capa, t, %w0)
+  %si = u64.ne(%o, 0:u64<wrap>)
+  (%bien_15, %sy_6, %w_6) = gamma(%si, then = {
+    ; El índice no apunta los tipos que no usa: se mira en la cabecera, detrás del nombre.
+    %a = cast<u64<wrap>>(g[%o])
+    %a_2 = u64.add<wrap>(%o, 1:u64<wrap>)
+    %a_3 = cast<u64<wrap>>(g[%a_2])
+    %a_4 = u64.add<wrap>(%a, %a_3)
+    %a_5 = u64.add<wrap>(%a_4, 512:u64<wrap>)
+    %a_6 = slice.len(x)
+    %a_7 = u64.min(%a_5, %a_6)
+    %z = call ht_hasta<X>(x, %a_4, %a_7, 125:u64<wrap>)
+    (%bien_4, %i_5) = theta_while(max = 512:u64<wrap>, init = (false, %a_4)) |%i, (%bien, %i_2)| {
+      %sigue = u64.add<wrap>(%i_2, 5:u64<wrap>)
+      %sigue_2 = u64.le(%sigue, %z)
+      %sigue_3 = bool.not(%bien)
+      %sigue_4 = bool.and(%sigue_2, %sigue_3)
+      (%bien_3, %i_4) = gamma(%sigue_4, then = {
+        %a_8 = u64.add<wrap>(%i_2, 5:u64<wrap>)
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
+        %bien_2 = call ht_es<X, PAL>(x, %i_2, %a_8, %pal_2)
+        %i_3 = u64.add<wrap>(%i_2, 1:u64<wrap>)
+        yield (%bien_2, %i_3)
+      }, else = {
+        yield (%bien, %i_2)
+      })
+      yield (continue = %sigue_4, next_bien = %bien_3, next_i_2 = %i_4)
+    }
+    %bien_11 = gamma(%bien_4, then = {
+      %bien_5 = u64.add<wrap>(%o, 5:u64<wrap>)
+      %bien_6 = cast<u64<wrap>>(g[%bien_5])
+      %bien_7 = u64.add<wrap>(%o, 6:u64<wrap>)
+      %bien_8 = cast<u64<wrap>>(g[%bien_7])
+      %bien_9 = u64.mul<wrap>(%bien_6, %bien_8)
+      %bien_10 = u64.eq(%bien_9, n)
+      yield %bien_10
+    }, else = {
+      yield false
+    })
+    (%bien_14, %sy_5, %w_5) = gamma(%bien_11, then = {
+      %v = u64.mul<wrap>(8:u64<wrap>, n)
+      (%b, %srb) = region.alloc<RB>(%v, u8<wrap>)
+      %a_9 = u64.add<wrap>(%o, 7:u64<wrap>)
+      %a_10 = cast<u64<wrap>>(g[%a_9])
+      %a_11 = cast<u64<wrap>>(fds[%a_10])
+      %a_12 = u64.add<wrap>(%o, 3:u64<wrap>)
+      %a_13 = cast<u64<wrap>>(g[%a_12])
+      %a_14 = u64.mul<wrap>(8:u64<wrap>, n)
+      (%bien_12, %srb_2, %w_3) = call cu_lee<RB>(%a_11, %a_13, %a_14, %b, 0:u64<wrap>, %srb, %w_2)
+      %bien_13 = u64.eq(%bien_12, 0:u64<wrap>)
+      (%v_2, %srv) = region.view<RB -> RV, u64<wrap>>(%b, %srb_2)
+      (%sy_4, %srv_4) = theta_while(max = n, init = (sy, %srv)) |%i_6, (%sy_2, %srv_2)| {
+        %i_7 = u64.add<wrap>(de, %i_6)
+        (%v_3, %srv_3) = load<RV>(%v_2, %i_6, %srv_2)
+        %sy_3 = store<Y>(y, %i_7, %v_3, %sy_2)
+        yield (continue = true, next_sy_2 = %sy_3, next_srv_2 = %srv_3)
+      }
+      %srb_3 = region.unview<RV -> RB>(%srv_4)
+      %w_4 = region.escape(RB -> world, %srb_3, %w_3)
+      yield (%bien_13, %sy_4, %w_4)
+    }, else = {
+      yield (%bien_11, sy, %w_2)
+    })
+    yield (%bien_14, %sy_5, %w_5)
+  }, else = {
+    yield (false, sy, %w_2)
+  })
+  return (%bien_15, %sy_6, %w_6)
+}
+
+; Lo que dicen los pesos y no config.json: cuántos tokens hay, lo que mide una mezcla por dentro y dónde están el embedding y las tablas de n-gramas. 5 si falta algo.
+fn s4_medidas<CFG, X, G, FDS>(cfg: slice<CFG, mut, u64<wrap>>, x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, fds: slice<FDS, shr, u32<wrap>>, scfg: st<CFG>, w: st<world>) -> (que: u64<wrap>, scfg': st<CFG>, w': st<world>)
+where disjoint(CFG, X, G, FDS)
+{
+  (%pal, %tpal) = region.bytes<PAL>("lm_head.weight%embed_tokens.weight%hyper_connection_mixer.input_mix_weight_down.weight&ple.ple_embedding.ngram_embedding.shard_0.weight&ple.ple_embedding.layer_multipliers&ple.ple_embedding.ngram_heads_vocab_sizes&ple.ple_embedding.ngram_heads_offsets")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%capa, %scfg_2) = load<CFG>(cfg, 45:u64<wrap>, scfg)
+  (%base, %scfg_3) = load<CFG>(cfg, 0:u64<wrap>, %scfg_2)
+  %base_2 = u64.mul<wrap>(40:u64<wrap>, %base)
+  %base_3 = u64.add<wrap>(64:u64<wrap>, %base_2)
+  (%hpn, %scfg_4) = load<CFG>(cfg, 56:u64<wrap>, %scfg_3)
+  (%tr, %scfg_5) = load<CFG>(cfg, 57:u64<wrap>, %scfg_4)
+  (%y, %sry) = region.alloc<RY>(512:u64<wrap>, u8<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 14:u64<wrap>)
+  (%o, %w_2) = call s4_busca<X, G, PAL>(x, g, 0:u64<wrap>, %pal_2, %w0)
+  %pal_3 = slice.sub(%pal, 14:u64<wrap>, 20:u64<wrap>)
+  (%e, %w_3) = call s4_busca<X, G, PAL>(x, g, 0:u64<wrap>, %pal_3, %w_2)
+  %pal_4 = slice.sub(%pal, 34:u64<wrap>, 52:u64<wrap>)
+  (%r, %w_4) = call s4_busca<X, G, PAL>(x, g, 0:u64<wrap>, %pal_4, %w_3)
+  %pal_5 = slice.sub(%pal, 86:u64<wrap>, 49:u64<wrap>)
+  (%s, %w_5) = call s4_busca<X, G, PAL>(x, g, %capa, %pal_5, %w_4)
+  %si = u64.ne(%o, 0:u64<wrap>)
+  %si_2 = u64.ne(%e, 0:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %si_4 = u64.ne(%r, 0:u64<wrap>)
+  %si_5 = bool.and(%si_3, %si_4)
+  %si_6 = u64.ne(%s, 0:u64<wrap>)
+  %si_7 = bool.and(%si_5, %si_6)
+  %si_8 = u64.add<wrap>(%base_3, 3:u64<wrap>)
+  %si_9 = u64.mul<wrap>(4:u64<wrap>, %hpn)
+  %si_10 = u64.add<wrap>(%si_8, %si_9)
+  %si_11 = u64.mul<wrap>(2:u64<wrap>, %tr)
+  %si_12 = u64.add<wrap>(%si_10, %si_11)
+  %si_13 = u64.le(%si_12, 12288:u64<wrap>)
+  %si_14 = bool.and(%si_7, %si_13)
+  (%que_2, %scfg_53, %w_12, %sry_8) = gamma(%si_14, then = {
+    %v = u64.add<wrap>(%o, 6:u64<wrap>)
+    %v_2 = cast<u64<wrap>>(g[%v])
+    %scfg_6 = store<CFG>(cfg, 13:u64<wrap>, %v_2, %scfg_5)
+    %v_3 = u64.add<wrap>(%r, 6:u64<wrap>)
+    %v_4 = cast<u64<wrap>>(g[%v_3])
+    %scfg_7 = store<CFG>(cfg, 40:u64<wrap>, %v_4, %scfg_6)
+    %v_5 = u64.add<wrap>(%s, 5:u64<wrap>)
+    %v_6 = cast<u64<wrap>>(g[%v_5])
+    %scfg_8 = store<CFG>(cfg, 55:u64<wrap>, %v_6, %scfg_7)
+    %v_7 = u64.add<wrap>(%s, 6:u64<wrap>)
+    %v_8 = cast<u64<wrap>>(g[%v_7])
+    %scfg_9 = store<CFG>(cfg, 58:u64<wrap>, %v_8, %scfg_8)
+    %v_9 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+    (%v_10, %scfg_10) = load<CFG>(cfg, 55:u64<wrap>, %scfg_9)
+    %v_11 = u64.mul<wrap>(%v_9, %v_10)
+    %scfg_11 = store<CFG>(cfg, 44:u64<wrap>, %v_11, %scfg_10)
+    %scfg_12 = store<CFG>(cfg, 62:u64<wrap>, %base_3, %scfg_11)
+    %v_12 = u64.add<wrap>(%e, 7:u64<wrap>)
+    %v_13 = cast<u64<wrap>>(g[%v_12])
+    %scfg_13 = store<CFG>(cfg, 60:u64<wrap>, %v_13, %scfg_12)
+    %v_14 = u64.add<wrap>(%e, 3:u64<wrap>)
+    %v_15 = cast<u64<wrap>>(g[%v_14])
+    %scfg_14 = store<CFG>(cfg, 61:u64<wrap>, %v_15, %scfg_13)
+    %bien = u64.add<wrap>(%e, 2:u64<wrap>)
+    %bien_2 = cast<u64<wrap>>(g[%bien])
+    %bien_3 = u64.eq(%bien_2, 30:u64<wrap>)
+    (%bien_24, %scfg_25) = gamma(%bien_3, then = {
+      %bien_4 = u64.add<wrap>(%e, 5:u64<wrap>)
+      %bien_5 = cast<u64<wrap>>(g[%bien_4])
+      (%bien_6, %scfg_15) = load<CFG>(cfg, 1:u64<wrap>, %scfg_14)
+      %bien_7 = u64.eq(%bien_5, %bien_6)
+      (%bien_23, %scfg_24) = gamma(%bien_7, then = {
+        %bien_8 = u64.add<wrap>(%e, 6:u64<wrap>)
+        %bien_9 = cast<u64<wrap>>(g[%bien_8])
+        (%bien_10, %scfg_16) = load<CFG>(cfg, 13:u64<wrap>, %scfg_15)
+        %bien_11 = u64.ge(%bien_9, %bien_10)
+        (%bien_22, %scfg_23) = gamma(%bien_11, then = {
+          (%bien_12, %scfg_17) = load<CFG>(cfg, 13:u64<wrap>, %scfg_16)
+          %bien_13 = u64.shl<wrap>(1:u64<wrap>, 20:u64<wrap>)
+          %bien_14 = u64.lt(%bien_12, %bien_13)
+          (%bien_21, %scfg_22) = gamma(%bien_14, then = {
+            (%bien_15, %scfg_18) = load<CFG>(cfg, 59:u64<wrap>, %scfg_17)
+            (%bien_16, %scfg_19) = load<CFG>(cfg, 13:u64<wrap>, %scfg_18)
+            %bien_17 = u64.lt(%bien_15, %bien_16)
+            (%bien_20, %scfg_21) = gamma(%bien_17, then = {
+              (%bien_18, %scfg_20) = load<CFG>(cfg, 58:u64<wrap>, %scfg_19)
+              %bien_19 = u64.gt(%bien_18, 0:u64<wrap>)
+              yield (%bien_19, %scfg_20)
+            }, else = {
+              yield (false, %scfg_19)
+            })
+            yield (%bien_20, %scfg_21)
+          }, else = {
+            yield (false, %scfg_17)
+          })
+          yield (%bien_21, %scfg_22)
+        }, else = {
+          yield (false, %scfg_16)
+        })
+        yield (%bien_22, %scfg_23)
+      }, else = {
+        yield (false, %scfg_15)
+      })
+      yield (%bien_23, %scfg_24)
+    }, else = {
+      yield (false, %scfg_14)
+    })
+    (%bien_26, %scfg_27, %sworld) = gamma(%bien_24, then = {
+      %pal_6 = slice.sub(%pal, 135:u64<wrap>, 36:u64<wrap>)
+      (%bien_25, %scfg_26, %w_6) = call s4_enteros<X, G, FDS, PAL, CFG>(x, g, fds, %capa, %pal_6, 3:u64<wrap>, cfg, %base_3, %scfg_25, %w_5)
+      yield (%bien_25, %scfg_26, %w_6)
+    }, else = {
+      yield (false, %scfg_25, %w_5)
+    })
+    (%bien_28, %scfg_29, %sworld_2) = gamma(%bien_26, then = {
+      %pal_7 = slice.sub(%pal, 171:u64<wrap>, 42:u64<wrap>)
+      %a = u64.mul<wrap>(2:u64<wrap>, %hpn)
+      %a_2 = u64.add<wrap>(%base_3, 3:u64<wrap>)
+      (%bien_27, %scfg_28, %w_7) = call s4_enteros<X, G, FDS, PAL, CFG>(x, g, fds, %capa, %pal_7, %a, cfg, %a_2, %scfg_27, %sworld)
+      yield (%bien_27, %scfg_28, %w_7)
+    }, else = {
+      yield (false, %scfg_27, %sworld)
+    })
+    (%bien_30, %scfg_31, %sworld_3) = gamma(%bien_28, then = {
+      %pal_8 = slice.sub(%pal, 213:u64<wrap>, 38:u64<wrap>)
+      %a_3 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+      %a_4 = u64.add<wrap>(%base_3, 3:u64<wrap>)
+      %a_5 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+      %a_6 = u64.add<wrap>(%a_4, %a_5)
+      (%bien_29, %scfg_30, %w_8) = call s4_enteros<X, G, FDS, PAL, CFG>(x, g, fds, %capa, %pal_8, %a_3, cfg, %a_6, %scfg_29, %sworld_2)
+      yield (%bien_29, %scfg_30, %w_8)
+    }, else = {
+      yield (false, %scfg_29, %sworld_2)
+    })
+    (%bien_54, %total_6, %scfg_43, %w_11, %sry_7) = theta_while(max = %tr, init = (%bien_30, 0:u64<wrap>, %scfg_31, %sworld_3, %sry)) |%i, (%bien_31, %total, %scfg_32, %w_9, %sry_2)| {
+      %pal_9 = slice.sub(%pal, 86:u64<wrap>, 41:u64<wrap>)
+      (%q, %sry_3, %w_10) = call s4_nombre<PAL, RY>(%capa, %pal_9, %y, 0:u64<wrap>, %sry_2, %w_9)
+      (%q_2, %sry_4) = call ht_num<RY>(%y, %q, %i, %sry_3)
+      %pal_10 = slice.sub(%pal, 7:u64<wrap>, 7:u64<wrap>)
+      (%q_3, %sry_5) = call ht_pon<RY, PAL>(%y, %q_2, %pal_10, %sry_4)
+      %z = slice.sub(%y, 0:u64<wrap>, %q_3)
+      (%t, %sry_6) = call sg_busca<X, G, RY>(x, g, %z, %q_3) lend(%sry_5)
+      %si_15 = u64.eq(%t, 0:u64<wrap>)
+      %si_16 = bool.not(%bien_31)
+      %si_17 = bool.or(%si_15, %si_16)
+      (%bien_53, %total_5, %scfg_42) = gamma(%si_17, then = {
+        yield (false, %total, %scfg_32)
+      }, else = {
+        %bien_32 = u64.add<wrap>(%t, 2:u64<wrap>)
+        %bien_33 = cast<u64<wrap>>(g[%bien_32])
+        %bien_34 = u64.eq(%bien_33, 30:u64<wrap>)
+        (%bien_52, %scfg_39) = gamma(%bien_34, then = {
+          %bien_35 = u64.add<wrap>(%t, 5:u64<wrap>)
+          %bien_36 = cast<u64<wrap>>(g[%bien_35])
+          (%bien_37, %scfg_33) = load<CFG>(cfg, 55:u64<wrap>, %scfg_32)
+          %bien_38 = u64.eq(%bien_36, %bien_37)
+          (%bien_51, %scfg_38) = gamma(%bien_38, then = {
+            %bien_39 = u64.add<wrap>(%t, 6:u64<wrap>)
+            %bien_40 = cast<u64<wrap>>(g[%bien_39])
+            (%bien_41, %scfg_34) = load<CFG>(cfg, 58:u64<wrap>, %scfg_33)
+            %bien_42 = u64.eq(%bien_40, %bien_41)
+            (%bien_50, %scfg_37) = gamma(%bien_42, then = {
+              yield (true, %scfg_34)
+            }, else = {
+              %bien_43 = u64.add<wrap>(%i, 1:u64<wrap>)
+              %bien_44 = u64.eq(%bien_43, %tr)
+              (%bien_49, %scfg_36) = gamma(%bien_44, then = {
+                %bien_45 = u64.add<wrap>(%t, 6:u64<wrap>)
+                %bien_46 = cast<u64<wrap>>(g[%bien_45])
+                (%bien_47, %scfg_35) = load<CFG>(cfg, 58:u64<wrap>, %scfg_34)
+                %bien_48 = u64.le(%bien_46, %bien_47)
+                yield (%bien_48, %scfg_35)
+              }, else = {
+                yield (false, %scfg_34)
+              })
+              yield (%bien_49, %scfg_36)
+            })
+            yield (%bien_50, %scfg_37)
+          }, else = {
+            yield (false, %scfg_33)
+          })
+          yield (%bien_51, %scfg_38)
+        }, else = {
+          yield (false, %scfg_32)
+        })
+        %total_2 = u64.add<wrap>(%t, 6:u64<wrap>)
+        %total_3 = cast<u64<wrap>>(g[%total_2])
+        %total_4 = u64.add<wrap>(%total, %total_3)
+        %i_2 = u64.add<wrap>(%base_3, 3:u64<wrap>)
+        %i_3 = u64.mul<wrap>(4:u64<wrap>, %hpn)
+        %i_4 = u64.add<wrap>(%i_2, %i_3)
+        %i_5 = u64.mul<wrap>(2:u64<wrap>, %i)
+        %i_6 = u64.add<wrap>(%i_4, %i_5)
+        %v_16 = u64.add<wrap>(%t, 7:u64<wrap>)
+        %v_17 = cast<u64<wrap>>(g[%v_16])
+        %scfg_40 = store<CFG>(cfg, %i_6, %v_17, %scfg_39)
+        %i_7 = u64.add<wrap>(%base_3, 4:u64<wrap>)
+        %i_8 = u64.mul<wrap>(4:u64<wrap>, %hpn)
+        %i_9 = u64.add<wrap>(%i_7, %i_8)
+        %i_10 = u64.mul<wrap>(2:u64<wrap>, %i)
+        %i_11 = u64.add<wrap>(%i_9, %i_10)
+        %v_18 = u64.add<wrap>(%t, 3:u64<wrap>)
+        %v_19 = cast<u64<wrap>>(g[%v_18])
+        %scfg_41 = store<CFG>(cfg, %i_11, %v_19, %scfg_40)
+        yield (%bien_52, %total_4, %scfg_41)
+      })
+      yield (continue = true, next_bien_31 = %bien_53, next_total = %total_5, next_scfg_32 = %scfg_42, next_w_9 = %w_10, next_sry_2 = %sry_6)
+    }
+    ; Con esto, los productos de las claves caben en 63 bits y ninguna fila se sale de las tablas.
+    (%bien_63, %scfg_48) = theta_while(max = 3:u64<wrap>, init = (%bien_54, %scfg_43)) |%i_12, (%bien_55, %scfg_44)| {
+      (%bien_62, %scfg_47) = gamma(%bien_55, then = {
+        %bien_56 = u64.add<wrap>(%base_3, %i_12)
+        (%bien_57, %scfg_45) = load<CFG>(cfg, %bien_56, %scfg_44)
+        %bien_58 = u64.shl<wrap>(1:u64<wrap>, 63:u64<wrap>)
+        (%bien_59, %scfg_46) = load<CFG>(cfg, 13:u64<wrap>, %scfg_45)
+        %bien_60 = u64.div<wrap>(%bien_58, %bien_59)
+        %bien_61 = u64.lt(%bien_57, %bien_60)
+        yield (%bien_61, %scfg_46)
+      }, else = {
+        yield (false, %scfg_44)
+      })
+      yield (continue = true, next_bien_55 = %bien_62, next_scfg_44 = %scfg_47)
+    }
+    %v_20 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+    (%bien_74, %scfg_52) = theta_while(max = %v_20, init = (%bien_63, %scfg_48)) |%i_13, (%bien_64, %scfg_49)| {
+      %v_21 = u64.add<wrap>(%base_3, 3:u64<wrap>)
+      %v_22 = u64.add<wrap>(%v_21, %i_13)
+      (%v_23, %scfg_50) = load<CFG>(cfg, %v_22, %scfg_49)
+      %u = u64.add<wrap>(%base_3, 3:u64<wrap>)
+      %u_2 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+      %u_3 = u64.add<wrap>(%u, %u_2)
+      %u_4 = u64.add<wrap>(%u_3, %i_13)
+      (%u_5, %scfg_51) = load<CFG>(cfg, %u_4, %scfg_50)
+      %bien_65 = u64.gt(%v_23, 0:u64<wrap>)
+      %bien_66 = bool.and(%bien_64, %bien_65)
+      %bien_67 = u64.le(%v_23, %total_6)
+      %bien_68 = bool.and(%bien_66, %bien_67)
+      %bien_69 = u64.le(%u_5, %total_6)
+      %bien_70 = bool.and(%bien_68, %bien_69)
+      %bien_71 = u64.add<wrap>(%u_5, %v_23)
+      %bien_72 = u64.le(%bien_71, %total_6)
+      %bien_73 = bool.and(%bien_70, %bien_72)
+      yield (continue = true, next_bien_64 = %bien_73, next_scfg_49 = %scfg_51)
+    }
+    %que = select(%bien_74, 0:u64<wrap>, 5:u64<wrap>)
+    yield (%que, %scfg_52, %w_11, %sry_7)
+  }, else = {
+    yield (5:u64<wrap>, %scfg_5, %w_5, %sry)
+  })
+  %w_13 = region.escape(RY -> world, %sry_8, %w_12)
+  return (%que_2, %scfg_53, %w_13)
+}
+
+; Apunta un tensor en la tabla `ta`, de 16 números: 0 clase (1 de 4 bits, 3 bf16, 4 vector), 1 filas, 2 columnas, 3 su primer elemento, 4 qué se le hace, 5 cuántos
+; tensores de los originales lo forman, uno debajo de otro, 6 y 7 su nombre en `nom` y desde 8, dónde están esos en g. `t` es «nombre=uno+otro», con `pre` delante
+; de cada nombre. `est`: 0 cuántos van, 1 palabras de códigos, 2 números en bf16, 3 números de los vectores, 4 letras de los nombres y 5 si algo falla.
+fn s4_pon<PRE, T, X, G, TA, NOM, EST>(capa: u64<wrap>, pre: slice<PRE, shr, u8<wrap>>, t: slice<T, shr, u8<wrap>>, clase: u64<wrap>, op: u64<wrap>, filas: u64<wrap>, cols: u64<wrap>, x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, ta: slice<TA, mut, u64<wrap>>, nom: slice<NOM, mut, u8<wrap>>, est: slice<EST, mut, u64<wrap>>, sta: st<TA>, snom: st<NOM>, sest: st<EST>, w: st<world>) -> (donde: u64<wrap>, sta': st<TA>, snom': st<NOM>, sest': st<EST>, w': st<world>)
+where disjoint(PRE, X, G, TA, NOM, EST), disjoint(T, X), disjoint(T, G), disjoint(T, TA), disjoint(T, NOM), disjoint(T, EST)
+{
+  (%pal, %tpal) = region.bytes<PAL>("osir-llm: falta, o no mide lo que se esperaba: \n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sry) = region.alloc<RY>(1024:u64<wrap>, u8<wrap>)
+  (%a, %sry_2, %w_2) = call s4_nombre<PRE, RY>(capa, pre, %y, 0:u64<wrap>, %sry, %w0)
+  (%k, %sest_2) = load<EST>(est, 0:u64<wrap>, sest)
+  %k_2 = u64.mul<wrap>(16:u64<wrap>, %k)
+  %a_2 = slice.len(t)
+  %i = call ht_hasta<T>(t, 0:u64<wrap>, %a_2, 61:u64<wrap>)
+  %z = slice.sub(t, 0:u64<wrap>, %i)
+  (%z_2, %sry_3) = call ht_pon<RY, T>(%y, %a, %z, %sry_2)
+  (%de, %sest_3) = load<EST>(est, 4:u64<wrap>, %sest_2)
+  %z_3 = slice.sub(%y, 0:u64<wrap>, %z_2)
+  (%q, %snom_2, %sry_4) = call ht_pon<NOM, RY>(nom, %de, %z_3, snom) lend(%sry_3)
+  %i_2 = u64.add<wrap>(%k_2, 6:u64<wrap>)
+  %sta_2 = store<TA>(ta, %i_2, %de, sta)
+  %i_3 = u64.add<wrap>(%k_2, 7:u64<wrap>)
+  %sta_3 = store<TA>(ta, %i_3, %z_2, %sta_2)
+  %sest_4 = store<EST>(est, 4:u64<wrap>, %q, %sest_3)
+  %p = u64.add<wrap>(%i, 1:u64<wrap>)
+  (%q_5, %p_5, %hay_4, %suma_10, %bien_14, %sta_8, %sry_9) = theta_while(max = 8:u64<wrap>, init = (%q, %p, 0:u64<wrap>, 0:u64<wrap>, true, %sta_3, %sry_4)) |%i_4, (%q_2, %p_2, %hay, %suma, %bien, %sta_4, %sry_5)| {
+    %sigue = slice.len(t)
+    %sigue_2 = u64.lt(%p_2, %sigue)
+    (%q_4, %p_4, %hay_3, %suma_9, %bien_13, %sta_7, %sry_8) = gamma(%sigue_2, then = {
+      %a_3 = slice.len(t)
+      %e = call ht_hasta<T>(t, %p_2, %a_3, 43:u64<wrap>)
+      %v = u64.sub<wrap>(%e, %p_2)
+      %z_4 = slice.sub(t, %p_2, %v)
+      (%q_3, %sry_6) = call ht_pon<RY, T>(%y, %a, %z_4, %sry_5)
+      %z_5 = slice.sub(%y, 0:u64<wrap>, %q_3)
+      (%o, %sry_7) = call sg_busca<X, G, RY>(x, g, %z_5, %q_3) lend(%sry_6)
+      %si = u64.eq(%o, 0:u64<wrap>)
+      (%suma_8, %bien_12, %sta_6) = gamma(%si, then = {
+        yield (%suma, false, %sta_4)
+      }, else = {
+        %i_5 = u64.add<wrap>(%k_2, 8:u64<wrap>)
+        %i_6 = u64.add<wrap>(%i_5, %hay)
+        %sta_5 = store<TA>(ta, %i_6, %o, %sta_4)
+        %suma_2 = u64.add<wrap>(%o, 5:u64<wrap>)
+        %suma_3 = cast<u64<wrap>>(g[%suma_2])
+        %suma_4 = u64.add<wrap>(%o, 6:u64<wrap>)
+        %suma_5 = cast<u64<wrap>>(g[%suma_4])
+        %suma_6 = u64.mul<wrap>(%suma_3, %suma_5)
+        %suma_7 = u64.add<wrap>(%suma, %suma_6)
+        ; De un vector solo cuenta cuántos números tiene.
+        %bien_11 = gamma(%bien, then = {
+          %bien_2 = u64.add<wrap>(%o, 2:u64<wrap>)
+          %bien_3 = cast<u64<wrap>>(g[%bien_2])
+          %bien_4 = u64.eq(%bien_3, 30:u64<wrap>)
+          %bien_10 = gamma(%bien_4, then = {
+            %bien_5 = u64.add<wrap>(%o, 5:u64<wrap>)
+            %bien_6 = cast<u64<wrap>>(g[%bien_5])
+            %bien_7 = u64.eq(%bien_6, cols)
+            %bien_8 = u64.eq(clase, 4:u64<wrap>)
+            %bien_9 = bool.or(%bien_7, %bien_8)
+            yield %bien_9
+          }, else = {
+            yield false
+          })
+          yield %bien_10
+        }, else = {
+          yield false
+        })
+        yield (%suma_7, %bien_11, %sta_5)
+      })
+      %hay_2 = u64.add<wrap>(%hay, 1:u64<wrap>)
+      %p_3 = u64.add<wrap>(%e, 1:u64<wrap>)
+      yield (%q_3, %p_3, %hay_2, %suma_8, %bien_12, %sta_6, %sry_7)
+    }, else = {
+      yield (%q_2, %p_2, %hay, %suma, %bien, %sta_4, %sry_5)
+    })
+    yield (continue = %sigue_2, next_q_2 = %q_4, next_p_2 = %p_4, next_hay = %hay_3, next_suma = %suma_9, next_bien = %bien_13, next_sta_4 = %sta_7, next_sry_5 = %sry_8)
+  }
+  %bien_15 = u64.mul<wrap>(filas, cols)
+  %bien_16 = u64.eq(%suma_10, %bien_15)
+  %bien_17 = bool.and(%bien_14, %bien_16)
+  %bien_18 = u64.gt(%suma_10, 0:u64<wrap>)
+  %bien_19 = bool.and(%bien_17, %bien_18)
+  %sta_9 = store<TA>(ta, %k_2, clase, %sta_8)
+  %i_7 = u64.add<wrap>(%k_2, 1:u64<wrap>)
+  %sta_10 = store<TA>(ta, %i_7, filas, %sta_9)
+  %i_8 = u64.add<wrap>(%k_2, 2:u64<wrap>)
+  %sta_11 = store<TA>(ta, %i_8, cols, %sta_10)
+  %i_9 = u64.add<wrap>(%k_2, 4:u64<wrap>)
+  %sta_12 = store<TA>(ta, %i_9, op, %sta_11)
+  %i_10 = u64.add<wrap>(%k_2, 5:u64<wrap>)
+  %sta_13 = store<TA>(ta, %i_10, %hay_4, %sta_12)
+  (%v_2, %sest_5) = load<EST>(est, 0:u64<wrap>, %sest_4)
+  %v_3 = u64.add<wrap>(%v_2, 1:u64<wrap>)
+  %sest_6 = store<EST>(est, 0:u64<wrap>, %v_3, %sest_5)
+  %si_2 = u64.eq(clase, 1:u64<wrap>)
+  (%bien_23, %donde_5, %sest_14) = gamma(%si_2, then = {
+    (%donde, %sest_7) = load<EST>(est, 1:u64<wrap>, %sest_6)
+    %v_4 = u64.mul<wrap>(filas, cols)
+    %v_5 = u64.shr<wrap>(%v_4, 3:u64<wrap>)
+    %v_6 = u64.add<wrap>(%donde, %v_5)
+    %sest_8 = store<EST>(est, 1:u64<wrap>, %v_6, %sest_7)
+    %bien_22 = gamma(%bien_19, then = {
+      %bien_20 = u64.rem<wrap>(cols, 256:u64<wrap>)
+      %bien_21 = u64.eq(%bien_20, 0:u64<wrap>)
+      yield %bien_21
+    }, else = {
+      yield false
+    })
+    yield (%bien_22, %donde, %sest_8)
+  }, else = {
+    %si_3 = u64.eq(clase, 3:u64<wrap>)
+    (%donde_4, %sest_13) = gamma(%si_3, then = {
+      (%donde_2, %sest_9) = load<EST>(est, 2:u64<wrap>, %sest_6)
+      %v_7 = u64.mul<wrap>(filas, cols)
+      %v_8 = u64.add<wrap>(%v_7, 63:u64<wrap>)
+      %v_9 = u64.xor(63:u64<wrap>, 18446744073709551615:u64<wrap>)
+      %v_10 = u64.and(%v_8, %v_9)
+      %v_11 = u64.add<wrap>(%donde_2, %v_10)
+      %sest_10 = store<EST>(est, 2:u64<wrap>, %v_11, %sest_9)
+      yield (%donde_2, %sest_10)
+    }, else = {
+      (%donde_3, %sest_11) = load<EST>(est, 3:u64<wrap>, %sest_6)
+      %v_12 = u64.mul<wrap>(filas, cols)
+      %v_13 = u64.add<wrap>(%v_12, 63:u64<wrap>)
+      %v_14 = u64.xor(63:u64<wrap>, 18446744073709551615:u64<wrap>)
+      %v_15 = u64.and(%v_13, %v_14)
+      %v_16 = u64.add<wrap>(%donde_3, %v_15)
+      %sest_12 = store<EST>(est, 3:u64<wrap>, %v_16, %sest_11)
+      yield (%donde_3, %sest_12)
+    })
+    yield (%bien_19, %donde_4, %sest_13)
+  })
+  %i_11 = u64.add<wrap>(%k_2, 3:u64<wrap>)
+  %sta_14 = store<TA>(ta, %i_11, %donde_5, %sta_13)
+  %si_4 = bool.not(%bien_23)
+  (%si_7, %sest_16) = gamma(%si_4, then = {
+    (%si_5, %sest_15) = load<EST>(est, 5:u64<wrap>, %sest_14)
+    %si_6 = u64.eq(%si_5, 0:u64<wrap>)
+    yield (%si_6, %sest_15)
+  }, else = {
+    yield (false, %sest_14)
+  })
+  (%w_4, %sry_11) = gamma(%si_7, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 47:u64<wrap>)
+    %z_6 = slice.sub(%y, 0:u64<wrap>, %z_2)
+    %pal_3 = slice.sub(%pal, 47:u64<wrap>, 1:u64<wrap>)
+    (%w_3, %sry_10) = call mo_dice<PAL, RY, PAL>(%pal_2, %z_6, %pal_3, %w_2) lend(%sry_9)
+    yield (%w_3, %sry_10)
+  }, else = {
+    yield (%w_2, %sry_9)
+  })
+  %si_8 = bool.not(%bien_23)
+  %sest_18 = gamma(%si_8, then = {
+    %sest_17 = store<EST>(est, 5:u64<wrap>, 1:u64<wrap>, %sest_16)
+    yield %sest_17
+  }, else = {
+    yield %sest_16
+  })
+  %w_5 = region.escape(RY -> world, %sry_11, %w_4)
+  return (%donde_5, %sta_14, %snom_2, %sest_18, %w_5)
+}
+
+; Los de una mezcla de las cuatro corrientes, con su sitio en `cfg` desde c.
+fn s4_mezcla<CFG, PRE, X, G, TA, NOM, EST>(cfg: slice<CFG, mut, u64<wrap>>, capa: u64<wrap>, c: u64<wrap>, pre: slice<PRE, shr, u8<wrap>>, vuelve: bool, x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, ta: slice<TA, mut, u64<wrap>>, nom: slice<NOM, mut, u8<wrap>>, est: slice<EST, mut, u64<wrap>>, scfg: st<CFG>, sta: st<TA>, snom: st<NOM>, sest: st<EST>, w: st<world>) -> (scfg': st<CFG>, sta': st<TA>, snom': st<NOM>, sest': st<EST>, w': st<world>)
+where disjoint(CFG, PRE, X, G, TA, NOM, EST)
+{
+  (%pal, %tpal) = region.bytes<PAL>("hc_norm=hc_norm.weightinput_mix_weight_down=input_mix_weight_down.weightinput_mix_weight_up=input_mix_weight_up.weightblock_inject_weight=block_inject_weight.weight")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%hd, %scfg_2) = load<CFG>(cfg, 1:u64<wrap>, scfg)
+  %hd_2 = u64.mul<wrap>(4:u64<wrap>, %hd)
+  (%r, %scfg_3) = load<CFG>(cfg, 40:u64<wrap>, %scfg_2)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 22:u64<wrap>)
+  (%v, %sta_2, %snom_2, %sest_2, %w_2) = call s4_pon<PRE, PAL, X, G, TA, NOM, EST>(capa, pre, %pal_2, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %hd_2, x, g, ta, nom, est, sta, snom, sest, %w0)
+  %scfg_4 = store<CFG>(cfg, c, %v, %scfg_3)
+  %i = u64.add<wrap>(c, 1:u64<wrap>)
+  %pal_3 = slice.sub(%pal, 22:u64<wrap>, 50:u64<wrap>)
+  (%v_2, %sta_3, %snom_3, %sest_3, %w_3) = call s4_pon<PRE, PAL, X, G, TA, NOM, EST>(capa, pre, %pal_3, 1:u64<wrap>, 0:u64<wrap>, %r, %hd_2, x, g, ta, nom, est, %sta_2, %snom_2, %sest_2, %w_2)
+  %scfg_5 = store<CFG>(cfg, %i, %v_2, %scfg_4)
+  %i_2 = u64.add<wrap>(c, 2:u64<wrap>)
+  %pal_4 = slice.sub(%pal, 72:u64<wrap>, 46:u64<wrap>)
+  (%v_3, %sta_4, %snom_4, %sest_4, %w_4) = call s4_pon<PRE, PAL, X, G, TA, NOM, EST>(capa, pre, %pal_4, 1:u64<wrap>, 0:u64<wrap>, %hd_2, %r, x, g, ta, nom, est, %sta_3, %snom_3, %sest_3, %w_3)
+  %scfg_6 = store<CFG>(cfg, %i_2, %v_3, %scfg_5)
+  (%scfg_8, %sta_6, %snom_6, %sest_6, %w_6) = gamma(vuelve, then = {
+    %i_3 = u64.add<wrap>(c, 3:u64<wrap>)
+    %pal_5 = slice.sub(%pal, 118:u64<wrap>, 46:u64<wrap>)
+    (%v_4, %sta_5, %snom_5, %sest_5, %w_5) = call s4_pon<PRE, PAL, X, G, TA, NOM, EST>(capa, pre, %pal_5, 3:u64<wrap>, 0:u64<wrap>, 4:u64<wrap>, %hd_2, x, g, ta, nom, est, %sta_4, %snom_4, %sest_4, %w_4)
+    %scfg_7 = store<CFG>(cfg, %i_3, %v_4, %scfg_6)
+    yield (%scfg_7, %sta_5, %snom_5, %sest_5, %w_5)
+  }, else = {
+    yield (%scfg_6, %sta_4, %snom_4, %sest_4, %w_4)
+  })
+  return (%scfg_8, %sta_6, %snom_6, %sest_6, %w_6)
+}
+
+; Todos los de preparado.pesos, en su orden, y su sitio en `cfg`. 5 si falta alguno.
+fn s4_tabla<CFG, TIP, X, G, TA, NOM, EST>(cfg: slice<CFG, mut, u64<wrap>>, tipos: slice<TIP, shr, u64<wrap>>, x: slice<X, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, ta: slice<TA, mut, u64<wrap>>, nom: slice<NOM, mut, u8<wrap>>, est: slice<EST, mut, u64<wrap>>, scfg: st<CFG>, sta: st<TA>, snom: st<NOM>, sest: st<EST>, w: st<world>) -> (que: u64<wrap>, scfg': st<CFG>, sta': st<TA>, snom': st<NOM>, sest': st<EST>, w': st<world>)
+where disjoint(CFG, TIP, X, G, TA, NOM, EST)
+{
+  (%pal, %tpal) = region.bytes<PAL>("lm_head=lm_head.weight%hyper_connection_mixer.&attn_hyper_connection.&mlp_hyper_connection.&linear_attn.in_proj_qkvz=in_proj_qkv.weight+in_proj_z.weightout_proj=out_proj.weightin_proj_ba=in_proj_b.weight+in_proj_a.weightconv1d=conv1d.weightA=A_logdt_bias=dt_biasnorm=norm.weight&self_attn.qkv=q_proj.weight+k_proj.weight+v_proj.weighto_proj=o_proj.weightq_norm=q_norm.weightk_norm=k_norm.weight&mlp.router=gate.weight+shared_expert_gate.weightexperts.gate_up_proj=experts.gate_up_projexperts.down_proj=experts.down_projshared_expert.gate_up=shared_expert.gate_proj.weight+shared_expert.up_proj.weightshared_expert.down_proj=shared_expert.down_proj.weight&ple.key_value_proj=key_proj.weight+value_proj.weightnorm_key=norm_key.weightnorm_query=norm_query.weightnorm_conv=norm_conv.weight")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %sest_4 = theta_while(max = 8:u64<wrap>, init = sest) |%i, %sest_2| {
+    %sest_3 = store<EST>(est, %i, 0:u64<wrap>, %sest_2)
+    yield (continue = true, next_acc = %sest_3)
+  }
+  (%dim, %scfg_2) = load<CFG>(cfg, 1:u64<wrap>, scfg)
+  %hd = u64.mul<wrap>(4:u64<wrap>, %dim)
+  (%nv, %scfg_3) = load<CFG>(cfg, 4:u64<wrap>, %scfg_2)
+  (%dv, %scfg_4) = load<CFG>(cfg, 6:u64<wrap>, %scfg_3)
+  %vv = u64.mul<wrap>(%nv, %dv)
+  (%ch, %scfg_5) = load<CFG>(cfg, 3:u64<wrap>, %scfg_4)
+  %ch_2 = u64.mul<wrap>(2:u64<wrap>, %ch)
+  (%ch_3, %scfg_6) = load<CFG>(cfg, 5:u64<wrap>, %scfg_5)
+  %ch_4 = u64.mul<wrap>(%ch_2, %ch_3)
+  %ch_5 = u64.add<wrap>(%ch_4, %vv)
+  (%hh, %scfg_7) = load<CFG>(cfg, 7:u64<wrap>, %scfg_6)
+  (%hh_2, %scfg_8) = load<CFG>(cfg, 9:u64<wrap>, %scfg_7)
+  %hh_3 = u64.mul<wrap>(%hh, %hh_2)
+  (%kd, %scfg_9) = load<CFG>(cfg, 8:u64<wrap>, %scfg_8)
+  (%kd_2, %scfg_10) = load<CFG>(cfg, 9:u64<wrap>, %scfg_9)
+  %kd_3 = u64.mul<wrap>(%kd, %kd_2)
+  (%ne, %scfg_11) = load<CFG>(cfg, 41:u64<wrap>, %scfg_10)
+  (%fe, %scfg_12) = load<CFG>(cfg, 43:u64<wrap>, %scfg_11)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 0:u64<wrap>)
+  %pal_3 = slice.sub(%pal, 0:u64<wrap>, 22:u64<wrap>)
+  (%a, %scfg_13) = load<CFG>(cfg, 13:u64<wrap>, %scfg_12)
+  (%v, %sta_2, %snom_2, %sest_5, %w_2) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(0:u64<wrap>, %pal_2, %pal_3, 1:u64<wrap>, 0:u64<wrap>, %a, %dim, x, g, ta, nom, est, sta, snom, %sest_4, %w0)
+  %scfg_14 = store<CFG>(cfg, 15:u64<wrap>, %v, %scfg_13)
+  %pal_4 = slice.sub(%pal, 22:u64<wrap>, 24:u64<wrap>)
+  (%scfg_15, %sta_3, %snom_3, %sest_6, %w_3) = call s4_mezcla<CFG, PAL, X, G, TA, NOM, EST>(cfg, 0:u64<wrap>, 51:u64<wrap>, %pal_4, false, x, g, ta, nom, est, %scfg_14, %sta_2, %snom_2, %sest_5, %w_2)
+  (%v_2, %scfg_16) = load<CFG>(cfg, 0:u64<wrap>, %scfg_15)
+  (%deltas_4, %atenciones_4, %scfg_50, %sta_30, %snom_30, %sest_33, %w_30) = theta_while(max = %v_2, init = (0:u64<wrap>, 0:u64<wrap>, %scfg_16, %sta_3, %snom_3, %sest_6, %w_3)) |%i_2, (%deltas, %atenciones, %scfg_17, %sta_4, %snom_4, %sest_7, %w_4)| {
+    %c = u64.mul<wrap>(40:u64<wrap>, %i_2)
+    %c_2 = u64.add<wrap>(64:u64<wrap>, %c)
+    %v_3 = cast<u64<wrap>>(tipos[%i_2])
+    %scfg_18 = store<CFG>(cfg, %c_2, %v_3, %scfg_17)
+    %a_2 = u64.add<wrap>(%c_2, 16:u64<wrap>)
+    %pal_5 = slice.sub(%pal, 46:u64<wrap>, 23:u64<wrap>)
+    (%scfg_19, %sta_5, %snom_5, %sest_8, %w_5) = call s4_mezcla<CFG, PAL, X, G, TA, NOM, EST>(cfg, %i_2, %a_2, %pal_5, true, x, g, ta, nom, est, %scfg_18, %sta_4, %snom_4, %sest_7, %w_4)
+    %a_3 = u64.add<wrap>(%c_2, 20:u64<wrap>)
+    %pal_6 = slice.sub(%pal, 69:u64<wrap>, 22:u64<wrap>)
+    (%scfg_20, %sta_6, %snom_6, %sest_9, %w_6) = call s4_mezcla<CFG, PAL, X, G, TA, NOM, EST>(cfg, %i_2, %a_3, %pal_6, true, x, g, ta, nom, est, %scfg_19, %sta_5, %snom_5, %sest_8, %w_5)
+    %si = cast<u64<wrap>>(tipos[%i_2])
+    %si_2 = u64.eq(%si, 0:u64<wrap>)
+    (%deltas_3, %atenciones_3, %scfg_36, %sta_18, %snom_18, %sest_21, %w_18) = gamma(%si_2, then = {
+      %i_3 = u64.add<wrap>(%c_2, 1:u64<wrap>)
+      %scfg_21 = store<CFG>(cfg, %i_3, %deltas, %scfg_20)
+      %deltas_2 = u64.add<wrap>(%deltas, 1:u64<wrap>)
+      %i_4 = u64.add<wrap>(%c_2, 6:u64<wrap>)
+      %pal_7 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_8 = slice.sub(%pal, 104:u64<wrap>, 48:u64<wrap>)
+      %a_4 = u64.add<wrap>(%ch_5, %vv)
+      (%v_4, %sta_7, %snom_7, %sest_10, %w_7) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_7, %pal_8, 1:u64<wrap>, 0:u64<wrap>, %a_4, %dim, x, g, ta, nom, est, %sta_6, %snom_6, %sest_9, %w_6)
+      %scfg_22 = store<CFG>(cfg, %i_4, %v_4, %scfg_21)
+      %i_5 = u64.add<wrap>(%c_2, 7:u64<wrap>)
+      %pal_9 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_10 = slice.sub(%pal, 152:u64<wrap>, 24:u64<wrap>)
+      (%v_5, %sta_8, %snom_8, %sest_11, %w_8) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_9, %pal_10, 1:u64<wrap>, 0:u64<wrap>, %dim, %vv, x, g, ta, nom, est, %sta_7, %snom_7, %sest_10, %w_7)
+      %scfg_23 = store<CFG>(cfg, %i_5, %v_5, %scfg_22)
+      %i_6 = u64.add<wrap>(%c_2, 24:u64<wrap>)
+      %pal_11 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_12 = slice.sub(%pal, 176:u64<wrap>, 44:u64<wrap>)
+      %a_5 = u64.mul<wrap>(2:u64<wrap>, %nv)
+      (%v_6, %sta_9, %snom_9, %sest_12, %w_9) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_11, %pal_12, 3:u64<wrap>, 0:u64<wrap>, %a_5, %dim, x, g, ta, nom, est, %sta_8, %snom_8, %sest_11, %w_8)
+      %scfg_24 = store<CFG>(cfg, %i_6, %v_6, %scfg_23)
+      %i_7 = u64.add<wrap>(%c_2, 8:u64<wrap>)
+      %pal_13 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_14 = slice.sub(%pal, 220:u64<wrap>, 20:u64<wrap>)
+      (%v_7, %sta_10, %snom_10, %sest_13, %w_10) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_13, %pal_14, 4:u64<wrap>, 3:u64<wrap>, 4:u64<wrap>, %ch_5, x, g, ta, nom, est, %sta_9, %snom_9, %sest_12, %w_9)
+      %scfg_25 = store<CFG>(cfg, %i_7, %v_7, %scfg_24)
+      %i_8 = u64.add<wrap>(%c_2, 9:u64<wrap>)
+      %pal_15 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_16 = slice.sub(%pal, 240:u64<wrap>, 7:u64<wrap>)
+      (%v_8, %sta_11, %snom_11, %sest_14, %w_11) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_15, %pal_16, 4:u64<wrap>, 2:u64<wrap>, 1:u64<wrap>, %nv, x, g, ta, nom, est, %sta_10, %snom_10, %sest_13, %w_10)
+      %scfg_26 = store<CFG>(cfg, %i_8, %v_8, %scfg_25)
+      %i_9 = u64.add<wrap>(%c_2, 10:u64<wrap>)
+      %pal_17 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_18 = slice.sub(%pal, 247:u64<wrap>, 15:u64<wrap>)
+      (%v_9, %sta_12, %snom_12, %sest_15, %w_12) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_17, %pal_18, 4:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, %nv, x, g, ta, nom, est, %sta_11, %snom_11, %sest_14, %w_11)
+      %scfg_27 = store<CFG>(cfg, %i_9, %v_9, %scfg_26)
+      %i_10 = u64.add<wrap>(%c_2, 11:u64<wrap>)
+      %pal_19 = slice.sub(%pal, 91:u64<wrap>, 13:u64<wrap>)
+      %pal_20 = slice.sub(%pal, 262:u64<wrap>, 16:u64<wrap>)
+      (%v_10, %sta_13, %snom_13, %sest_16, %w_13) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_19, %pal_20, 4:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, %dv, x, g, ta, nom, est, %sta_12, %snom_12, %sest_15, %w_12)
+      %scfg_28 = store<CFG>(cfg, %i_10, %v_10, %scfg_27)
+      yield (%deltas_2, %atenciones, %scfg_28, %sta_13, %snom_13, %sest_16, %w_13)
+    }, else = {
+      %i_11 = u64.add<wrap>(%c_2, 1:u64<wrap>)
+      %scfg_29 = store<CFG>(cfg, %i_11, %atenciones, %scfg_20)
+      %atenciones_2 = u64.add<wrap>(%atenciones, 1:u64<wrap>)
+      %i_12 = u64.add<wrap>(%c_2, 6:u64<wrap>)
+      %pal_21 = slice.sub(%pal, 278:u64<wrap>, 11:u64<wrap>)
+      %pal_22 = slice.sub(%pal, 289:u64<wrap>, 45:u64<wrap>)
+      %a_6 = u64.mul<wrap>(2:u64<wrap>, %hh_3)
+      %a_7 = u64.mul<wrap>(2:u64<wrap>, %kd_3)
+      %a_8 = u64.add<wrap>(%a_6, %a_7)
+      (%v_11, %sta_14, %snom_14, %sest_17, %w_14) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_21, %pal_22, 1:u64<wrap>, 0:u64<wrap>, %a_8, %dim, x, g, ta, nom, est, %sta_6, %snom_6, %sest_9, %w_6)
+      %scfg_30 = store<CFG>(cfg, %i_12, %v_11, %scfg_29)
+      %i_13 = u64.add<wrap>(%c_2, 7:u64<wrap>)
+      %pal_23 = slice.sub(%pal, 278:u64<wrap>, 11:u64<wrap>)
+      %pal_24 = slice.sub(%pal, 334:u64<wrap>, 20:u64<wrap>)
+      (%v_12, %sta_15, %snom_15, %sest_18, %w_15) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_23, %pal_24, 1:u64<wrap>, 0:u64<wrap>, %dim, %hh_3, x, g, ta, nom, est, %sta_14, %snom_14, %sest_17, %w_14)
+      %scfg_31 = store<CFG>(cfg, %i_13, %v_12, %scfg_30)
+      %i_14 = u64.add<wrap>(%c_2, 8:u64<wrap>)
+      %pal_25 = slice.sub(%pal, 278:u64<wrap>, 11:u64<wrap>)
+      %pal_26 = slice.sub(%pal, 354:u64<wrap>, 20:u64<wrap>)
+      (%a_9, %scfg_32) = load<CFG>(cfg, 9:u64<wrap>, %scfg_31)
+      (%v_13, %sta_16, %snom_16, %sest_19, %w_16) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_25, %pal_26, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %a_9, x, g, ta, nom, est, %sta_15, %snom_15, %sest_18, %w_15)
+      %scfg_33 = store<CFG>(cfg, %i_14, %v_13, %scfg_32)
+      %i_15 = u64.add<wrap>(%c_2, 9:u64<wrap>)
+      %pal_27 = slice.sub(%pal, 278:u64<wrap>, 11:u64<wrap>)
+      %pal_28 = slice.sub(%pal, 374:u64<wrap>, 20:u64<wrap>)
+      (%a_10, %scfg_34) = load<CFG>(cfg, 9:u64<wrap>, %scfg_33)
+      (%v_14, %sta_17, %snom_17, %sest_20, %w_17) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_27, %pal_28, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %a_10, x, g, ta, nom, est, %sta_16, %snom_16, %sest_19, %w_16)
+      %scfg_35 = store<CFG>(cfg, %i_15, %v_14, %scfg_34)
+      yield (%deltas, %atenciones_2, %scfg_35, %sta_17, %snom_17, %sest_20, %w_17)
+    })
+    %i_16 = u64.add<wrap>(%c_2, 25:u64<wrap>)
+    %pal_29 = slice.sub(%pal, 394:u64<wrap>, 5:u64<wrap>)
+    %pal_30 = slice.sub(%pal, 399:u64<wrap>, 44:u64<wrap>)
+    %a_11 = u64.add<wrap>(%ne, 1:u64<wrap>)
+    (%v_15, %sta_19, %snom_19, %sest_22, %w_19) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_29, %pal_30, 3:u64<wrap>, 0:u64<wrap>, %a_11, %dim, x, g, ta, nom, est, %sta_18, %snom_18, %sest_21, %w_18)
+    %scfg_37 = store<CFG>(cfg, %i_16, %v_15, %scfg_36)
+    %i_17 = u64.add<wrap>(%c_2, 26:u64<wrap>)
+    %pal_31 = slice.sub(%pal, 394:u64<wrap>, 5:u64<wrap>)
+    %pal_32 = slice.sub(%pal, 443:u64<wrap>, 41:u64<wrap>)
+    %a_12 = u64.mul<wrap>(%ne, 2:u64<wrap>)
+    %a_13 = u64.mul<wrap>(%a_12, %fe)
+    (%v_16, %sta_20, %snom_20, %sest_23, %w_20) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_31, %pal_32, 1:u64<wrap>, 0:u64<wrap>, %a_13, %dim, x, g, ta, nom, est, %sta_19, %snom_19, %sest_22, %w_19)
+    %scfg_38 = store<CFG>(cfg, %i_17, %v_16, %scfg_37)
+    %i_18 = u64.add<wrap>(%c_2, 27:u64<wrap>)
+    %pal_33 = slice.sub(%pal, 394:u64<wrap>, 5:u64<wrap>)
+    %pal_34 = slice.sub(%pal, 484:u64<wrap>, 35:u64<wrap>)
+    %a_14 = u64.mul<wrap>(%ne, %dim)
+    (%v_17, %sta_21, %snom_21, %sest_24, %w_21) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_33, %pal_34, 1:u64<wrap>, 0:u64<wrap>, %a_14, %fe, x, g, ta, nom, est, %sta_20, %snom_20, %sest_23, %w_20)
+    %scfg_39 = store<CFG>(cfg, %i_18, %v_17, %scfg_38)
+    %i_19 = u64.add<wrap>(%c_2, 28:u64<wrap>)
+    %pal_35 = slice.sub(%pal, 394:u64<wrap>, 5:u64<wrap>)
+    %pal_36 = slice.sub(%pal, 519:u64<wrap>, 81:u64<wrap>)
+    %a_15 = u64.mul<wrap>(2:u64<wrap>, %fe)
+    (%v_18, %sta_22, %snom_22, %sest_25, %w_22) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_35, %pal_36, 1:u64<wrap>, 0:u64<wrap>, %a_15, %dim, x, g, ta, nom, est, %sta_21, %snom_21, %sest_24, %w_21)
+    %scfg_40 = store<CFG>(cfg, %i_19, %v_18, %scfg_39)
+    %i_20 = u64.add<wrap>(%c_2, 29:u64<wrap>)
+    %pal_37 = slice.sub(%pal, 394:u64<wrap>, 5:u64<wrap>)
+    %pal_38 = slice.sub(%pal, 600:u64<wrap>, 54:u64<wrap>)
+    (%v_19, %sta_23, %snom_23, %sest_26, %w_23) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_37, %pal_38, 1:u64<wrap>, 0:u64<wrap>, %dim, %fe, x, g, ta, nom, est, %sta_22, %snom_22, %sest_25, %w_22)
+    %scfg_41 = store<CFG>(cfg, %i_20, %v_19, %scfg_40)
+    (%si_3, %scfg_42) = load<CFG>(cfg, 45:u64<wrap>, %scfg_41)
+    %si_4 = u64.eq(%i_2, %si_3)
+    (%scfg_49, %sta_29, %snom_29, %sest_32, %w_29) = gamma(%si_4, then = {
+      %pal_39 = slice.sub(%pal, 654:u64<wrap>, 5:u64<wrap>)
+      %pal_40 = slice.sub(%pal, 659:u64<wrap>, 48:u64<wrap>)
+      %a_16 = u64.add<wrap>(%hd, %dim)
+      (%a_17, %scfg_43) = load<CFG>(cfg, 44:u64<wrap>, %scfg_42)
+      (%v_20, %sta_24, %snom_24, %sest_27, %w_24) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_39, %pal_40, 1:u64<wrap>, 0:u64<wrap>, %a_16, %a_17, x, g, ta, nom, est, %sta_23, %snom_23, %sest_26, %w_23)
+      %scfg_44 = store<CFG>(cfg, 50:u64<wrap>, %v_20, %scfg_43)
+      %pal_41 = slice.sub(%pal, 654:u64<wrap>, 5:u64<wrap>)
+      %pal_42 = slice.sub(%pal, 707:u64<wrap>, 24:u64<wrap>)
+      (%v_21, %sta_25, %snom_25, %sest_28, %w_25) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_41, %pal_42, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %hd, x, g, ta, nom, est, %sta_24, %snom_24, %sest_27, %w_24)
+      %scfg_45 = store<CFG>(cfg, 46:u64<wrap>, %v_21, %scfg_44)
+      %pal_43 = slice.sub(%pal, 654:u64<wrap>, 5:u64<wrap>)
+      %pal_44 = slice.sub(%pal, 731:u64<wrap>, 28:u64<wrap>)
+      (%v_22, %sta_26, %snom_26, %sest_29, %w_26) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_43, %pal_44, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %hd, x, g, ta, nom, est, %sta_25, %snom_25, %sest_28, %w_25)
+      %scfg_46 = store<CFG>(cfg, 47:u64<wrap>, %v_22, %scfg_45)
+      %pal_45 = slice.sub(%pal, 654:u64<wrap>, 5:u64<wrap>)
+      %pal_46 = slice.sub(%pal, 759:u64<wrap>, 26:u64<wrap>)
+      (%v_23, %sta_27, %snom_27, %sest_30, %w_27) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_45, %pal_46, 4:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %hd, x, g, ta, nom, est, %sta_26, %snom_26, %sest_29, %w_26)
+      %scfg_47 = store<CFG>(cfg, 48:u64<wrap>, %v_23, %scfg_46)
+      %pal_47 = slice.sub(%pal, 654:u64<wrap>, 5:u64<wrap>)
+      %pal_48 = slice.sub(%pal, 220:u64<wrap>, 20:u64<wrap>)
+      (%v_24, %sta_28, %snom_28, %sest_31, %w_28) = call s4_pon<PAL, PAL, X, G, TA, NOM, EST>(%i_2, %pal_47, %pal_48, 4:u64<wrap>, 3:u64<wrap>, 4:u64<wrap>, %hd, x, g, ta, nom, est, %sta_27, %snom_27, %sest_30, %w_27)
+      %scfg_48 = store<CFG>(cfg, 49:u64<wrap>, %v_24, %scfg_47)
+      yield (%scfg_48, %sta_28, %snom_28, %sest_31, %w_28)
+    }, else = {
+      yield (%scfg_42, %sta_23, %snom_23, %sest_26, %w_23)
+    })
+    yield (continue = true, next_deltas = %deltas_3, next_atenciones = %atenciones_3, next_scfg_17 = %scfg_49, next_sta_4 = %sta_29, next_snom_4 = %snom_29, next_sest_7 = %sest_32, next_w_4 = %w_29)
+  }
+  (%que, %sest_34) = load<EST>(est, 5:u64<wrap>, %sest_33)
+  %que_2 = u64.ne(%que, 0:u64<wrap>)
+  %que_3 = select(%que_2, 5:u64<wrap>, 0:u64<wrap>)
+  return (%que_3, %scfg_50, %sta_30, %snom_30, %sest_34, %w_30)
+}
+
+; --- Prepararlo
+
+; La ficha del tensor k para la cabecera del fichero (pesos.osir).
+fn s4_ficha<TA, H>(ta: slice<TA, shr, u64<wrap>>, k: u64<wrap>, h: slice<H, mut, u64<wrap>>, sh: st<H>) -> (sh': st<H>)
+where disjoint(TA, H)
+{
+  %o = u64.mul<wrap>(16:u64<wrap>, k)
+  %c = cast<u64<wrap>>(ta[%o])
+  %sh_2 = store<H>(h, 0:u64<wrap>, %c, sh)
+  %v = u64.eq(%c, 1:u64<wrap>)
+  %v_2 = select(%v, 0:u64<wrap>, %c)
+  %sh_3 = store<H>(h, 1:u64<wrap>, %v_2, %sh_2)
+  %v_3 = u64.add<wrap>(%o, 3:u64<wrap>)
+  %v_4 = cast<u64<wrap>>(ta[%v_3])
+  %sh_4 = store<H>(h, 2:u64<wrap>, %v_4, %sh_3)
+  %v_5 = u64.add<wrap>(%o, 1:u64<wrap>)
+  %v_6 = cast<u64<wrap>>(ta[%v_5])
+  %sh_5 = store<H>(h, 3:u64<wrap>, %v_6, %sh_4)
+  %v_7 = u64.add<wrap>(%o, 2:u64<wrap>)
+  %v_8 = cast<u64<wrap>>(ta[%v_7])
+  %sh_6 = store<H>(h, 4:u64<wrap>, %v_8, %sh_5)
+  %v_9 = u64.add<wrap>(%o, 6:u64<wrap>)
+  %v_10 = cast<u64<wrap>>(ta[%v_9])
+  %sh_7 = store<H>(h, 5:u64<wrap>, %v_10, %sh_6)
+  %v_11 = u64.add<wrap>(%o, 7:u64<wrap>)
+  %v_12 = cast<u64<wrap>>(ta[%v_11])
+  %sh_8 = store<H>(h, 6:u64<wrap>, %v_12, %sh_7)
+  %sh_9 = store<H>(h, 7:u64<wrap>, 0:u64<wrap>, %sh_8)
+  return (%sh_9)
+}
+
+; Lo que mide la cabecera.
+fn s4_mide_cabecera<EST>(est: slice<EST, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(est[0:u64<wrap>])
+  %n_2 = u64.add<wrap>(5:u64<wrap>, %n)
+  %n_3 = u64.mul<wrap>(8:u64<wrap>, %n_2)
+  %n_4 = u64.add<wrap>(16:u64<wrap>, %n_3)
+  %n_5 = u64.mul<wrap>(8:u64<wrap>, %n_4)
+  %n_6 = cast<u64<wrap>>(est[4:u64<wrap>])
+  %n_7 = u64.add<wrap>(%n_5, %n_6)
+  %n_8 = u64.add<wrap>(%n_7, 65535:u64<wrap>)
+  %n_9 = u64.xor(65535:u64<wrap>, 18446744073709551615:u64<wrap>)
+  %n_10 = u64.and(%n_8, %n_9)
+  return (%n_10)
+}
+
+; La cabecera, sin las sumas. `total`, lo que mide el fichero.
+fn s4_cabecera<TA, NOM, EST, P>(ta: slice<TA, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, est: slice<EST, shr, u64<wrap>>, huella: u64<wrap>, cab: u64<wrap>, p: slice<P, mut, u64<wrap>>, sp: st<P>) -> (total: u64<wrap>, sp': st<P>)
+where disjoint(TA, NOM, EST, P)
+{
+  %v = u64.shr<wrap>(cab, 3:u64<wrap>)
+  %sp_4 = theta_while(max = %v, init = sp) |%i, %sp_2| {
+    %sp_3 = store<P>(p, %i, 0:u64<wrap>, %sp_2)
+    yield (continue = true, next_acc = %sp_3)
+  }
+  %sp_5 = store<P>(p, 0:u64<wrap>, 3554260742205690703:u64<wrap>, %sp_4)
+  %sp_6 = store<P>(p, 1:u64<wrap>, 1:u64<wrap>, %sp_5)
+  %sp_7 = store<P>(p, 3:u64<wrap>, cab, %sp_6)
+  %sp_8 = store<P>(p, 8:u64<wrap>, huella, %sp_7)
+  %sp_9 = store<P>(p, 9:u64<wrap>, 2:u64<wrap>, %sp_8)
+  %sp_10 = store<P>(p, 10:u64<wrap>, 5:u64<wrap>, %sp_9)
+  %v_2 = cast<u64<wrap>>(est[0:u64<wrap>])
+  %sp_11 = store<P>(p, 11:u64<wrap>, %v_2, %sp_10)
+  %v_3 = cast<u64<wrap>>(est[4:u64<wrap>])
+  %sp_12 = store<P>(p, 12:u64<wrap>, %v_3, %sp_11)
+  (%total_6, %sp_17) = theta_while(max = 5:u64<wrap>, init = (cab, %sp_12)) |%z, (%total, %sp_13)| {
+    %o = u64.mul<wrap>(8:u64<wrap>, %z)
+    %o_2 = u64.add<wrap>(16:u64<wrap>, %o)
+    %n = u64.eq(%z, 0:u64<wrap>)
+    %n_6 = gamma(%n, then = {
+      %n_2 = cast<u64<wrap>>(est[1:u64<wrap>])
+      %n_3 = u64.mul<wrap>(%n_2, 4:u64<wrap>)
+      yield %n_3
+    }, else = {
+      %n_4 = cast<u64<wrap>>(est[1:u64<wrap>])
+      %n_5 = u64.shr<wrap>(%n_4, 4:u64<wrap>)
+      yield %n_5
+    })
+    %n_7 = u64.eq(%z, 3:u64<wrap>)
+    %n_14 = gamma(%n_7, then = {
+      %n_8 = cast<u64<wrap>>(est[2:u64<wrap>])
+      %n_9 = u64.mul<wrap>(%n_8, 2:u64<wrap>)
+      yield %n_9
+    }, else = {
+      %n_10 = u64.eq(%z, 4:u64<wrap>)
+      %n_13 = gamma(%n_10, then = {
+        %n_11 = cast<u64<wrap>>(est[3:u64<wrap>])
+        %n_12 = u64.mul<wrap>(%n_11, 4:u64<wrap>)
+        yield %n_12
+      }, else = {
+        yield %n_6
+      })
+      yield %n_13
+    })
+    %sp_14 = store<P>(p, %o_2, %total, %sp_13)
+    %i_2 = u64.add<wrap>(%o_2, 1:u64<wrap>)
+    %sp_15 = store<P>(p, %i_2, %n_14, %sp_14)
+    %i_3 = u64.add<wrap>(%o_2, 2:u64<wrap>)
+    %v_4 = u64.eq(%z, 0:u64<wrap>)
+    %v_5 = u64.eq(%z, 3:u64<wrap>)
+    %v_6 = u64.eq(%z, 4:u64<wrap>)
+    %v_7 = select(%v_6, 4:u64<wrap>, 3:u64<wrap>)
+    %v_8 = select(%v_5, 5:u64<wrap>, %v_7)
+    %v_9 = select(%v_4, 2:u64<wrap>, %v_8)
+    %sp_16 = store<P>(p, %i_3, %v_9, %sp_15)
+    %total_2 = u64.add<wrap>(%n_14, 65535:u64<wrap>)
+    %total_3 = u64.xor(65535:u64<wrap>, 18446744073709551615:u64<wrap>)
+    %total_4 = u64.and(%total_2, %total_3)
+    %total_5 = u64.add<wrap>(%total, %total_4)
+    yield (continue = true, next_total = %total_5, next_sp_13 = %sp_16)
+  }
+  %sp_18 = store<P>(p, 2:u64<wrap>, %total_6, %sp_17)
+  %b = u64.mul<wrap>(8:u64<wrap>, 5:u64<wrap>)
+  %b_2 = u64.add<wrap>(16:u64<wrap>, %b)
+  %v_10 = cast<u64<wrap>>(est[0:u64<wrap>])
+  %sp_21 = theta_while(max = %v_10, init = %sp_18) |%k, %sp_19| {
+    %v_11 = u64.mul<wrap>(8:u64<wrap>, %k)
+    %v_12 = u64.add<wrap>(%b_2, %v_11)
+    %z_2 = slice.sub(p, %v_12, 8:u64<wrap>)
+    %sp_20 = call s4_ficha<TA, P>(ta, %k, %z_2, %sp_19)
+    yield (continue = true, next_acc = %sp_20)
+  }
+  %b_3 = cast<u64<wrap>>(est[0:u64<wrap>])
+  %b_4 = u64.mul<wrap>(8:u64<wrap>, %b_3)
+  %b_5 = u64.add<wrap>(%b_2, %b_4)
+  %v_13 = cast<u64<wrap>>(est[4:u64<wrap>])
+  %sp_25 = theta_while(max = %v_13, init = %sp_21) |%i_4, %sp_22| {
+    %i_5 = u64.shr<wrap>(%i_4, 3:u64<wrap>)
+    %i_6 = u64.add<wrap>(%b_5, %i_5)
+    %v_14 = u64.shr<wrap>(%i_4, 3:u64<wrap>)
+    %v_15 = u64.add<wrap>(%b_5, %v_14)
+    (%v_16, %sp_23) = load<P>(p, %v_15, %sp_22)
+    %v_17 = cast<u64<wrap>>(nom[%i_4])
+    %v_18 = u64.and(%i_4, 7:u64<wrap>)
+    %v_19 = u64.mul<wrap>(8:u64<wrap>, %v_18)
+    %v_20 = u64.shl<wrap>(%v_17, %v_19)
+    %v_21 = u64.or(%v_16, %v_20)
+    %sp_24 = store<P>(p, %i_6, %v_21, %sp_23)
+    yield (continue = true, next_acc = %sp_24)
+  }
+  return (%total_6, %sp_25)
+}
+
+; De los pesos en bf16 de `b`, los códigos, las escalas y los ceros. `s` es memoria de trabajo.
+fn s4_cuantiza<B, S, C, M, N>(b: slice<B, mut, u8<wrap>>, s: slice<S, mut, u8<wrap>>, c: slice<C, mut, u8<wrap>>, m: slice<M, mut, u8<wrap>>, n: slice<N, mut, u8<wrap>>, sb: st<B>, ss: st<S>, sc: st<C>, sm: st<M>, sn: st<N>, w: st<world>) -> (sb': st<B>, ss': st<S>, sc': st<C>, sm': st<M>, sn': st<N>, w': st<world>)
+where disjoint(B, S, C, M, N)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%x, %srx) = region.view<B -> RX, u16<wrap>>(b, sb)
+  (%ez, %srez) = region.view<S -> REZ, u32<wrap>>(s, ss)
+  (%y, %sry) = region.view<C -> RY, u32<wrap>>(c, sc)
+  (%e, %sre) = region.view<M -> RE, u16<wrap>>(m, sm)
+  (%z, %srz) = region.view<N -> RZ, u16<wrap>>(n, sn)
+  (%srez_2, %srx_2) = call q4_escalas<RX, REZ>(%x, %ez, %srez) lend(%srx)
+  (%sry_2, %srx_3, %srez_3) = call q4_codigos<RX, REZ, RY>(%x, %ez, %y, %sry) lend(%srx_2, %srez_2)
+  %u = cast<u32<wrap>>(0:u64<wrap>)
+  (%sre_2, %srez_4) = call q4_mitad<REZ, RE>(%ez, %u, %e, %sre) lend(%srez_3)
+  %u_2 = cast<u32<wrap>>(16:u64<wrap>)
+  (%srz_2, %srez_5) = call q4_mitad<REZ, RZ>(%ez, %u_2, %z, %srz) lend(%srez_4)
+  %sn_2 = region.unview<RZ -> N>(%srz_2)
+  %sm_2 = region.unview<RE -> M>(%sre_2)
+  %sc_2 = region.unview<RY -> C>(%sry_2)
+  %ss_2 = region.unview<REZ -> S>(%srez_5)
+  %sb_2 = region.unview<RX -> B>(%srx_3)
+  return (%sb_2, %ss_2, %sc_2, %sm_2, %sn_2, %w0)
+}
+
+; Los `n` números en bf16 de `b`, a los vectores: tal cual, con su 1 sumado (1), −exp (2) o, si son los pesos de una convolución de 4, por posiciones (3).
+fn s4_vector<B, V>(b: slice<B, mut, u8<wrap>>, n: u64<wrap>, op: u64<wrap>, v: slice<V, mut, f32<ieee754>>, sb: st<B>, sv: st<V>, w: st<world>) -> (sb': st<B>, sv': st<V>, w': st<world>)
+where disjoint(B, V)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%x, %srx) = region.view<B -> RX, u16<wrap>>(b, sb)
+  %ch = u64.shr<wrap>(n, 2:u64<wrap>)
+  (%sv_4, %w_6, %srx_4) = theta_while(max = n, init = (sv, %w0, %srx)) |%i, (%sv_2, %w_2, %srx_2)| {
+    (%v_3, %srx_3) = load<RX>(%x, %i, %srx_2)
+    %v_2 = cast<u64<wrap>>(%v_3)
+    %v_4 = u64.shl<wrap>(%v_2, 16:u64<wrap>)
+    %u = cast<u32<wrap>>(%v_4)
+    %u_2 = f32.from_bits<ieee754>(%u)
+    %si = u64.eq(op, 1:u64<wrap>)
+    (%u_8, %w_5) = gamma(%si, then = {
+      %u_3 = f32.add<ieee754>(%u_2, 1.000000:f32<ieee754>)
+      yield (%u_3, %w_2)
+    }, else = {
+      %si_2 = u64.eq(op, 2:u64<wrap>)
+      (%u_7, %w_4) = gamma(%si_2, then = {
+        %a = cast<f64<ieee754>>(%u_2)
+        (%u_4, %w_3) = foreign.call "C" pow(2.718281828459045:f64<ieee754>, %a, %w_2)
+        %u_5 = f64.neg<ieee754>(%u_4)
+        %u_6 = cast<f32<ieee754>>(%u_5)
+        yield (%u_6, %w_3)
+      }, else = {
+        yield (%u_2, %w_2)
+      })
+      yield (%u_7, %w_4)
+    })
+    %k = u64.eq(op, 3:u64<wrap>)
+    %k_2 = u64.and(%i, 3:u64<wrap>)
+    %k_3 = u64.mul<wrap>(%k_2, %ch)
+    %k_4 = u64.shr<wrap>(%i, 2:u64<wrap>)
+    %k_5 = u64.add<wrap>(%k_3, %k_4)
+    %k_6 = select(%k, %k_5, %i)
+    %sv_3 = store<V>(v, %k_6, %u_8, %sv_2)
+    yield (continue = true, next_sv_2 = %sv_3, next_w_2 = %w_5, next_srx_2 = %srx_3)
+  }
+  %sb_2 = region.unview<RX -> B>(%srx_4)
+  return (%sb_2, %sv_4, %w_6)
+}
+
+; Un trozo de un tensor de los originales, en `b`. 3 si su fichero está cortado.
+fn s4_trae<G, FDS, B>(g: slice<G, shr, u64<wrap>>, fds: slice<FDS, shr, u32<wrap>>, o: u64<wrap>, de: u64<wrap>, n: u64<wrap>, b: slice<B, mut, u8<wrap>>, sb: st<B>, w: st<world>) -> (err: u64<wrap>, sb': st<B>, w': st<world>)
+where disjoint(G, FDS, B)
+{
+  %a = u64.add<wrap>(o, 7:u64<wrap>)
+  %a_2 = cast<u64<wrap>>(g[%a])
+  %a_3 = cast<u64<wrap>>(fds[%a_2])
+  %a_4 = u64.add<wrap>(o, 3:u64<wrap>)
+  %a_5 = cast<u64<wrap>>(g[%a_4])
+  %a_6 = u64.add<wrap>(%a_5, de)
+  (%err, %sb_2, %w_2) = call cu_lee<B>(%a_3, %a_6, n, b, 0:u64<wrap>, sb, w)
+  %err_2 = u64.ne(%err, 0:u64<wrap>)
+  %err_3 = select(%err_2, 3:u64<wrap>, 0:u64<wrap>)
+  return (%err_3, %sb_2, %w_2)
+}
+
+; Un tensor de la tabla, al fichero o, si es un vector, a `pv`.
+fn s4_pasa<T, G, FDS, P, PV, B, S, C, M, K>(t: slice<T, shr, u64<wrap>>, g: slice<G, shr, u64<wrap>>, fds: slice<FDS, shr, u32<wrap>>, fd: u64<wrap>, p: slice<P, shr, u64<wrap>>, pv: slice<PV, mut, f32<ieee754>>, b: slice<B, mut, u8<wrap>>, s: slice<S, mut, u8<wrap>>, c: slice<C, mut, u8<wrap>>, m: slice<M, mut, u8<wrap>>, k: slice<K, mut, u8<wrap>>, spv: st<PV>, sb: st<B>, ss: st<S>, sc: st<C>, sm: st<M>, sk: st<K>, w: st<world>) -> (err: u64<wrap>, spv': st<PV>, sb': st<B>, ss': st<S>, sc': st<C>, sm': st<M>, sk': st<K>, w': st<world>)
+where disjoint(T, G, FDS, P, PV, B, S, C, M, K)
+{
+  %clase = cast<u64<wrap>>(t[0:u64<wrap>])
+  %cols = cast<u64<wrap>>(t[2:u64<wrap>])
+  %a = cast<u64<wrap>>(t[3:u64<wrap>])
+  %v = cast<u64<wrap>>(t[5:u64<wrap>])
+  (%err_16, %van_6, %spv_11, %sb_14, %ss_9, %sc_10, %sm_11, %sk_11, %w_19) = theta_while(max = %v, init = (0:u64<wrap>, 0:u64<wrap>, spv, sb, ss, sc, sm, sk, w)) |%h, (%err, %van, %spv_2, %sb_2, %ss_2, %sc_2, %sm_2, %sk_2, %w_2)| {
+    %o = u64.add<wrap>(8:u64<wrap>, %h)
+    %o_2 = cast<u64<wrap>>(t[%o])
+    %tot = u64.add<wrap>(%o_2, 5:u64<wrap>)
+    %tot_2 = cast<u64<wrap>>(g[%tot])
+    %tot_3 = u64.add<wrap>(%o_2, 6:u64<wrap>)
+    %tot_4 = cast<u64<wrap>>(g[%tot_3])
+    %tot_5 = u64.mul<wrap>(%tot_2, %tot_4)
+    ; Las filas que caben enteras en un trozo.
+    %paso = u64.eq(%clase, 1:u64<wrap>)
+    %paso_6 = gamma(%paso, then = {
+      %paso_2 = u64.mul<wrap>(2:u64<wrap>, %cols)
+      %paso_3 = u64.div<wrap>(67108864:u64<wrap>, %paso_2)
+      %paso_4 = u64.mul<wrap>(%paso_3, %cols)
+      yield %paso_4
+    }, else = {
+      %paso_5 = u64.shr<wrap>(67108864:u64<wrap>, 1:u64<wrap>)
+      yield %paso_5
+    })
+    (%err_15, %van_5, %i_5, %spv_10, %sb_13, %ss_8, %sc_9, %sm_10, %sk_10, %w_18) = theta_while(max = %tot_5, init = (%err, %van, 0:u64<wrap>, %spv_2, %sb_2, %ss_2, %sc_2, %sm_2, %sk_2, %w_2)) |%i, (%err_2, %van_2, %i_2, %spv_3, %sb_3, %ss_3, %sc_3, %sm_3, %sk_3, %w_3)| {
+      %sigue = u64.lt(%i_2, %tot_5)
+      %sigue_2 = u64.eq(%err_2, 0:u64<wrap>)
+      %sigue_3 = bool.and(%sigue, %sigue_2)
+      (%err_14, %van_4, %i_4, %spv_9, %sb_12, %ss_7, %sc_8, %sm_9, %sk_9, %w_17) = gamma(%sigue_3, then = {
+        %n = u64.sub<wrap>(%tot_5, %i_2)
+        %n_2 = u64.min(%paso_6, %n)
+        %a_2 = u64.mul<wrap>(2:u64<wrap>, %i_2)
+        %a_3 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+        (%err_3, %sb_4, %w_4) = call s4_trae<G, FDS, B>(g, fds, %o_2, %a_2, %a_3, b, %sb_3, %w_3)
+        %si = u64.eq(%err_3, 0:u64<wrap>)
+        (%err_13, %spv_8, %sb_11, %ss_6, %sc_7, %sm_8, %sk_8, %w_16) = gamma(%si, then = {
+          %si_2 = u64.eq(%clase, 1:u64<wrap>)
+          (%err_12, %spv_7, %sb_10, %ss_5, %sc_6, %sm_7, %sk_7, %w_15) = gamma(%si_2, then = {
+            %q = u64.shr<wrap>(%van_2, 3:u64<wrap>)
+            %q_2 = u64.add<wrap>(%a, %q)
+            %e = u64.shr<wrap>(%n_2, 7:u64<wrap>)
+            %v_2 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+            %z = slice.sub(b, 0:u64<wrap>, %v_2)
+            %v_3 = u64.shr<wrap>(%n_2, 6:u64<wrap>)
+            %z_2 = slice.sub(s, 0:u64<wrap>, %v_3)
+            %v_4 = u64.shr<wrap>(%n_2, 1:u64<wrap>)
+            %z_3 = slice.sub(c, 0:u64<wrap>, %v_4)
+            %z_4 = slice.sub(m, 0:u64<wrap>, %e)
+            %z_5 = slice.sub(k, 0:u64<wrap>, %e)
+            (%sb_5, %ss_4, %sc_4, %sm_4, %sk_4, %w_5) = call s4_cuantiza<B, S, C, M, K>(%z, %z_2, %z_3, %z_4, %z_5, %sb_4, %ss_3, %sc_3, %sm_3, %sk_3, %w_4)
+            %a_4 = cast<u64<wrap>>(p[16:u64<wrap>])
+            %a_5 = u64.mul<wrap>(4:u64<wrap>, %q_2)
+            %a_6 = u64.add<wrap>(%a_4, %a_5)
+            %v_5 = u64.shr<wrap>(%n_2, 1:u64<wrap>)
+            %z_6 = slice.sub(c, 0:u64<wrap>, %v_5)
+            (%err_4, %sc_5, %w_6) = call cu_pon<C>(fd, %a_6, %z_6, %sc_4, %w_5)
+            %si_3 = u64.eq(%err_4, 0:u64<wrap>)
+            (%err_6, %sm_6, %w_8) = gamma(%si_3, then = {
+              %a_7 = cast<u64<wrap>>(p[24:u64<wrap>])
+              %a_8 = u64.shr<wrap>(%q_2, 4:u64<wrap>)
+              %a_9 = u64.add<wrap>(%a_7, %a_8)
+              %z_7 = slice.sub(m, 0:u64<wrap>, %e)
+              (%err_5, %sm_5, %w_7) = call cu_pon<M>(fd, %a_9, %z_7, %sm_4, %w_6)
+              yield (%err_5, %sm_5, %w_7)
+            }, else = {
+              yield (%err_4, %sm_4, %w_6)
+            })
+            %si_4 = u64.eq(%err_6, 0:u64<wrap>)
+            (%err_8, %sk_6, %w_10) = gamma(%si_4, then = {
+              %a_10 = cast<u64<wrap>>(p[32:u64<wrap>])
+              %a_11 = u64.shr<wrap>(%q_2, 4:u64<wrap>)
+              %a_12 = u64.add<wrap>(%a_10, %a_11)
+              %z_8 = slice.sub(k, 0:u64<wrap>, %e)
+              (%err_7, %sk_5, %w_9) = call cu_pon<K>(fd, %a_12, %z_8, %sk_4, %w_8)
+              yield (%err_7, %sk_5, %w_9)
+            }, else = {
+              yield (%err_6, %sk_4, %w_8)
+            })
+            yield (%err_8, %spv_3, %sb_5, %ss_4, %sc_5, %sm_6, %sk_6, %w_10)
+          }, else = {
+            %si_5 = u64.eq(%clase, 3:u64<wrap>)
+            (%err_11, %spv_6, %sb_9, %w_14) = gamma(%si_5, then = {
+              %a_13 = cast<u64<wrap>>(p[40:u64<wrap>])
+              %a_14 = u64.add<wrap>(%a, %van_2)
+              %a_15 = u64.mul<wrap>(2:u64<wrap>, %a_14)
+              %a_16 = u64.add<wrap>(%a_13, %a_15)
+              %v_6 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+              %z_9 = slice.sub(b, 0:u64<wrap>, %v_6)
+              (%err_9, %sb_6, %w_11) = call cu_pon<B>(fd, %a_16, %z_9, %sb_4, %w_4)
+              yield (%err_9, %spv_3, %sb_6, %w_11)
+            }, else = {
+              %si_6 = u64.eq(%n_2, %tot_5)
+              (%err_10, %spv_5, %sb_8, %w_13) = gamma(%si_6, then = {
+                %v_7 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+                %z_10 = slice.sub(b, 0:u64<wrap>, %v_7)
+                %a_17 = cast<u64<wrap>>(t[4:u64<wrap>])
+                %v_8 = u64.add<wrap>(%a, %van_2)
+                %z_11 = slice.sub(pv, %v_8, %n_2)
+                (%sb_7, %spv_4, %w_12) = call s4_vector<B, PV>(%z_10, %n_2, %a_17, %z_11, %sb_4, %spv_3, %w_4)
+                yield (%err_3, %spv_4, %sb_7, %w_12)
+              }, else = {
+                yield (5:u64<wrap>, %spv_3, %sb_4, %w_4)
+              })
+              yield (%err_10, %spv_5, %sb_8, %w_13)
+            })
+            yield (%err_11, %spv_6, %sb_9, %ss_3, %sc_3, %sm_3, %sk_3, %w_14)
+          })
+          yield (%err_12, %spv_7, %sb_10, %ss_5, %sc_6, %sm_7, %sk_7, %w_15)
+        }, else = {
+          yield (%err_3, %spv_3, %sb_4, %ss_3, %sc_3, %sm_3, %sk_3, %w_4)
+        })
+        %i_3 = u64.add<wrap>(%i_2, %n_2)
+        %van_3 = u64.add<wrap>(%van_2, %n_2)
+        yield (%err_13, %van_3, %i_3, %spv_8, %sb_11, %ss_6, %sc_7, %sm_8, %sk_8, %w_16)
+      }, else = {
+        yield (%err_2, %van_2, %i_2, %spv_3, %sb_3, %ss_3, %sc_3, %sm_3, %sk_3, %w_3)
+      })
+      yield (continue = %sigue_3, next_err_2 = %err_14, next_van_2 = %van_4, next_i_2 = %i_4, next_spv_3 = %spv_9, next_sb_3 = %sb_12, next_ss_3 = %ss_7, next_sc_3 = %sc_8, next_sm_3 = %sm_9, next_sk_3 = %sk_9, next_w_3 = %w_17)
+    }
+    yield (continue = true, next_err = %err_15, next_van = %van_5, next_spv_2 = %spv_10, next_sb_2 = %sb_13, next_ss_2 = %ss_8, next_sc_2 = %sc_9, next_sm_2 = %sm_10, next_sk_2 = %sk_10, next_w_2 = %w_18)
+  }
+  return (%err_16, %spv_11, %sb_14, %ss_9, %sc_10, %sm_11, %sk_11, %w_19)
+}
+
+; Dice cuánto va de `total`, en bytes de los originales.
+fn s4_dice<>(va: u64<wrap>, total: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("osir-llm:  de \n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sry) = region.alloc<RY>(128:u64<wrap>, u8<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 10:u64<wrap>)
+  (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %pal_2, %sry)
+  (%q_2, %sry_3, %w_2) = call mo_tam<RY>(%y, %q, va, %sry_2, %w0)
+  %pal_3 = slice.sub(%pal, 10:u64<wrap>, 4:u64<wrap>)
+  (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %pal_3, %sry_3)
+  (%q_4, %sry_5, %w_3) = call mo_tam<RY>(%y, %q_3, total, %sry_4, %w_2)
+  %pal_4 = slice.sub(%pal, 14:u64<wrap>, 1:u64<wrap>)
+  (%q_5, %sry_6) = call ht_pon<RY, PAL>(%y, %q_4, %pal_4, %sry_5)
+  %z = slice.sub(%y, 0:u64<wrap>, %q_5)
+  (%v1, %w_4, %sry_7) = call sv_dice<RY>(%z, %w_3) lend(%sry_6)
+  %w_5 = region.escape(RY -> world, %sry_7, %w_4)
+  return (%w_5)
+}
+
+; Escribe el fichero: a preparado.pesos.tmp, que solo toma su nombre cuando está entero. 3 si algún original está cortado y 8 si no se puede escribir.
+fn s4_vuelca<D, G, FDS, TA, EST, P>(d: slice<D, shr, u8<wrap>>, g: slice<G, shr, u64<wrap>>, fds: slice<FDS, shr, u32<wrap>>, ta: slice<TA, shr, u64<wrap>>, est: slice<EST, shr, u64<wrap>>, p: slice<P, mut, u64<wrap>>, cab: u64<wrap>, total: u64<wrap>, sp: st<P>, w: st<world>) -> (que: u64<wrap>, sp': st<P>, w': st<world>)
+where disjoint(D, G, FDS, TA, EST, P)
+{
+  (%pal, %tpal) = region.bytes<PAL>("/preparado.pesos.tmp")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%r, %srr) = region.alloc<RR>(4096:u64<wrap>, u8<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 20:u64<wrap>)
+  %pal_3 = slice.sub(%pal, 0:u64<wrap>, 0:u64<wrap>)
+  (%q, %srr_2) = call mo_une<D, PAL, PAL, RR>(d, %pal_2, %pal_3, %r, %srr)
+  %si = u64.gt(%q, 0:u64<wrap>)
+  (%err_2, %fd_2, %w_4, %srr_5) = gamma(%si, then = {
+    (%srr_3, %w_2) = call cu_borra<RR>(%r, %srr_2, %w0)
+    %z = slice.sub(%r, 0:u64<wrap>, %q)
+    (%fd, %err, %w_3, %srr_4) = call cu_crea<RR>(%z, %w_2) lend(%srr_3)
+    yield (%err, %fd, %w_3, %srr_4)
+  }, else = {
+    yield (1:u64<wrap>, 0:u64<wrap>, %w0, %srr_2)
+  })
+  %si_2 = u64.eq(%err_2, 0:u64<wrap>)
+  (%que_7, %sp_14, %w_33) = gamma(%si_2, then = {
+    ; El último byte, el primero: lo que no se escriba queda a cero.
+    (%b, %srb) = region.alloc<RB>(67108864:u64<wrap>, u8<wrap>)
+    %v = u64.shr<wrap>(67108864:u64<wrap>, 7:u64<wrap>)
+    (%s, %srs) = region.alloc<RS>(%v, u8<wrap>)
+    %v_2 = u64.shr<wrap>(67108864:u64<wrap>, 2:u64<wrap>)
+    (%c, %src) = region.alloc<RC>(%v_2, u8<wrap>)
+    %v_3 = u64.shr<wrap>(67108864:u64<wrap>, 8:u64<wrap>)
+    (%m, %srm) = region.alloc<RM>(%v_3, u8<wrap>)
+    %v_4 = u64.shr<wrap>(67108864:u64<wrap>, 8:u64<wrap>)
+    (%z_2, %srz) = region.alloc<RZ>(%v_4, u8<wrap>)
+    %v_5 = cast<u64<wrap>>(est[3:u64<wrap>])
+    (%pv, %srpv) = region.alloc<RPV>(%v_5, f32<ieee754>)
+    %v_6 = cast<u8<wrap>>(0:u64<wrap>)
+    %srb_2 = store<RB>(%b, 0:u64<wrap>, %v_6, %srb)
+    %a = u64.sub<wrap>(total, 1:u64<wrap>)
+    %z_3 = slice.sub(%b, 0:u64<wrap>, 1:u64<wrap>)
+    (%err_3, %srb_3, %w_5) = call cu_pon<RB>(%fd_2, %a, %z_3, %srb_2, %w_4)
+    %v_7 = cast<u64<wrap>>(est[3:u64<wrap>])
+    %srpv_4 = theta_while(max = %v_7, init = %srpv) |%i, %srpv_2| {
+      %srpv_3 = store<RPV>(%pv, %i, 0.000000:f32<ieee754>, %srpv_2)
+      yield (continue = true, next_acc = %srpv_3)
+    }
+    %v_8 = cast<u64<wrap>>(est[0:u64<wrap>])
+    %todo_11 = theta_while(max = %v_8, init = 0:u64<wrap>) |%k, %todo| {
+      %todo_2 = u64.mul<wrap>(16:u64<wrap>, %k)
+      %todo_3 = u64.add<wrap>(%todo_2, 1:u64<wrap>)
+      %todo_4 = cast<u64<wrap>>(ta[%todo_3])
+      %todo_5 = u64.mul<wrap>(2:u64<wrap>, %todo_4)
+      %todo_6 = u64.mul<wrap>(16:u64<wrap>, %k)
+      %todo_7 = u64.add<wrap>(%todo_6, 2:u64<wrap>)
+      %todo_8 = cast<u64<wrap>>(ta[%todo_7])
+      %todo_9 = u64.mul<wrap>(%todo_5, %todo_8)
+      %todo_10 = u64.add<wrap>(%todo, %todo_9)
+      yield (continue = true, next_acc = %todo_10)
+    }
+    %v_9 = cast<u64<wrap>>(est[0:u64<wrap>])
+    (%err_7, %van_12, %dicho_4, %sp_5, %w_11, %srb_7, %srs_5, %src_5, %srm_5, %srz_5, %srpv_8) = theta_while(max = %v_9, init = (%err_3, 0:u64<wrap>, 0:u64<wrap>, sp, %w_5, %srb_3, %srs, %src, %srm, %srz, %srpv_4)) |%k_2, (%err_4, %van, %dicho, %sp_2, %w_6, %srb_4, %srs_2, %src_2, %srm_2, %srz_2, %srpv_5)| {
+      %si_3 = u64.eq(%err_4, 0:u64<wrap>)
+      (%err_6, %van_11, %dicho_3, %sp_4, %w_10, %srb_6, %srs_4, %src_4, %srm_4, %srz_4, %srpv_7) = gamma(%si_3, then = {
+        %v_10 = u64.mul<wrap>(16:u64<wrap>, %k_2)
+        %z_4 = slice.sub(ta, %v_10, 16:u64<wrap>)
+        (%err_5, %srpv_6, %srb_5, %srs_3, %src_3, %srm_3, %srz_3, %w_7, %sp_3) = call s4_pasa<TA, G, FDS, P, RPV, RB, RS, RC, RM, RZ>(%z_4, g, fds, %fd_2, p, %pv, %b, %s, %c, %m, %z_2, %srpv_5, %srb_4, %srs_2, %src_2, %srm_2, %srz_2, %w_6) lend(%sp_2)
+        %van_2 = u64.mul<wrap>(16:u64<wrap>, %k_2)
+        %van_3 = u64.add<wrap>(%van_2, 1:u64<wrap>)
+        %van_4 = cast<u64<wrap>>(ta[%van_3])
+        %van_5 = u64.mul<wrap>(2:u64<wrap>, %van_4)
+        %van_6 = u64.mul<wrap>(16:u64<wrap>, %k_2)
+        %van_7 = u64.add<wrap>(%van_6, 2:u64<wrap>)
+        %van_8 = cast<u64<wrap>>(ta[%van_7])
+        %van_9 = u64.mul<wrap>(%van_5, %van_8)
+        %van_10 = u64.add<wrap>(%van, %van_9)
+        %si_4 = u64.sub<wrap>(%van_10, %dicho)
+        %si_5 = u64.gt(%si_4, 5000000000:u64<wrap>)
+        (%dicho_2, %w_9) = gamma(%si_5, then = {
+          %w_8 = call s4_dice(%van_10, %todo_11, %w_7)
+          yield (%van_10, %w_8)
+        }, else = {
+          yield (%dicho, %w_7)
+        })
+        yield (%err_5, %van_10, %dicho_2, %sp_3, %w_9, %srb_5, %srs_3, %src_3, %srm_3, %srz_3, %srpv_6)
+      }, else = {
+        yield (%err_4, %van, %dicho, %sp_2, %w_6, %srb_4, %srs_2, %src_2, %srm_2, %srz_2, %srpv_5)
+      })
+      yield (continue = true, next_err_4 = %err_6, next_van = %van_11, next_dicho = %dicho_3, next_sp_2 = %sp_4, next_w_6 = %w_10, next_srb_4 = %srb_6, next_srs_2 = %srs_4, next_src_2 = %src_4, next_srm_2 = %srm_4, next_srz_2 = %srz_4, next_srpv_5 = %srpv_7)
+    }
+    %si_6 = u64.eq(%err_7, 0:u64<wrap>)
+    (%err_9, %sp_7, %w_13, %srpv_10) = gamma(%si_6, then = {
+      (%a_2, %sp_6) = load<P>(p, 48:u64<wrap>, %sp_5)
+      (%err_8, %srpv_9, %w_12) = call cu_pon_f<RPV>(%fd_2, %a_2, %pv, %srpv_8, %w_11)
+      yield (%err_8, %sp_6, %w_12, %srpv_9)
+    }, else = {
+      yield (%err_7, %sp_5, %w_11, %srpv_8)
+    })
+    %si_7 = u64.eq(%err_9, 0:u64<wrap>)
+    (%err_11, %sp_9, %w_15) = gamma(%si_7, then = {
+      (%err_10, %sp_8, %w_14) = call cu_sumas<P>(%fd_2, p, %sp_7, %w_13)
+      yield (%err_10, %sp_8, %w_14)
+    }, else = {
+      yield (%err_9, %sp_7, %w_13)
+    })
+    ; La cabecera, cuando lo demás ya está en el disco.
+    %si_8 = u64.eq(%err_11, 0:u64<wrap>)
+    (%err_13, %w_17) = gamma(%si_8, then = {
+      (%err_12, %w_16) = call sv_asienta(%fd_2, %w_15)
+      yield (%err_12, %w_16)
+    }, else = {
+      yield (%err_11, %w_15)
+    })
+    %si_9 = u64.eq(%err_13, 0:u64<wrap>)
+    (%err_15, %sp_13, %w_19) = gamma(%si_9, then = {
+      %a_3 = u64.shr<wrap>(cab, 3:u64<wrap>)
+      %a_4 = u64.sub<wrap>(%a_3, 8:u64<wrap>)
+      (%v_11, %sp_10) = call pe_tramo<P>(p, 8:u64<wrap>, %a_4) lend(%sp_9)
+      %sp_11 = store<P>(p, 7:u64<wrap>, %v_11, %sp_10)
+      (%err_14, %sp_12, %w_18) = call sv_pon_en8<P>(%fd_2, p, %sp_11, %w_17)
+      yield (%err_14, %sp_12, %w_18)
+    }, else = {
+      yield (%err_13, %sp_9, %w_17)
+    })
+    %si_10 = u64.eq(%err_15, 0:u64<wrap>)
+    (%err_17, %w_21) = gamma(%si_10, then = {
+      (%err_16, %w_20) = call sv_asienta(%fd_2, %w_19)
+      yield (%err_16, %w_20)
+    }, else = {
+      yield (%err_15, %w_19)
+    })
+    %d_2 = cast<u32<wrap>>(%fd_2)
+    %d_3 = cast<i32<wrap>>(%d_2)
+    (%e, %w_22) = io.close(%d_3, %w_21)
+    %v_12 = cast<u64<wrap>>(%e)
+    %err_18 = u64.ne(%err_17, 0:u64<wrap>)
+    %err_19 = select(%err_18, %err_17, %v_12)
+    %si_11 = u64.eq(%err_19, 0:u64<wrap>)
+    (%err_21, %w_24) = gamma(%si_11, then = {
+      %pal_4 = slice.sub(%pal, 0:u64<wrap>, 20:u64<wrap>)
+      %pal_5 = slice.sub(%pal, 0:u64<wrap>, 16:u64<wrap>)
+      (%err_20, %w_23) = call mo_cambia<D, PAL, PAL>(d, %pal_4, %pal_5, %w_22)
+      yield (%err_20, %w_23)
+    }, else = {
+      yield (%err_19, %w_22)
+    })
+    %si_12 = u64.ne(%err_21, 0:u64<wrap>)
+    %w_26 = gamma(%si_12, then = {
+      %pal_6 = slice.sub(%pal, 0:u64<wrap>, 20:u64<wrap>)
+      %w_25 = call mo_borra<D, PAL>(d, %pal_6, %w_24)
+      yield %w_25
+    }, else = {
+      yield %w_24
+    })
+    %que = u64.eq(%err_21, 0:u64<wrap>)
+    %que_2 = u64.eq(%err_21, 3:u64<wrap>)
+    %que_3 = u64.eq(%err_21, 5:u64<wrap>)
+    %que_4 = bool.or(%que_2, %que_3)
+    %que_5 = select(%que_4, %err_21, 8:u64<wrap>)
+    %que_6 = select(%que, 0:u64<wrap>, %que_5)
+    %w_27 = region.escape(RPV -> world, %srpv_10, %w_26)
+    %w_28 = region.escape(RZ -> world, %srz_5, %w_27)
+    %w_29 = region.escape(RM -> world, %srm_5, %w_28)
+    %w_30 = region.escape(RC -> world, %src_5, %w_29)
+    %w_31 = region.escape(RS -> world, %srs_5, %w_30)
+    %w_32 = region.escape(RB -> world, %srb_7, %w_31)
+    yield (%que_6, %sp_13, %w_32)
+  }, else = {
+    yield (8:u64<wrap>, sp, %w_4)
+  })
+  %w_34 = region.escape(RR -> world, %srr_5, %w_33)
+  return (%que_7, %sp_14, %w_34)
+}
+
+; Prepara los pesos de la carpeta d. Con otro modelo, lo de siempre.
+fn s4_prepara<D>(d: slice<D, shr, u8<wrap>>, w: st<world>) -> (cod: u64<wrap>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("preparado.pesosya hay un preparado.pesos que vale en ese directorio; para volver a escribirlo, hay que borrarlo antesen ese directorio no hay Safetensorsalguno de los Safetensors está cortado o estropeadoa los Safetensors les falta algo de Qwen4, o lo traen de otra formano se ha podido escribir preparado.pesos en ese directorio")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%si, %w_2) = call s4_es<D>(d, %w0)
+  %si_2 = bool.not(%si)
+  (%cod_14, %w_47) = gamma(%si_2, then = {
+    (%cod, %w_3) = call sv_prepara<D>(d, %w_2)
+    yield (%cod, %w_3)
+  }, else = {
+    (%cfg, %srcfg) = region.alloc<RCFG>(12288:u64<wrap>, u64<wrap>)
+    (%r, %srr) = region.alloc<RR>(8:u64<wrap>, f64<ieee754>)
+    (%tipos, %srtipos) = region.alloc<RTIPOS>(256:u64<wrap>, u64<wrap>)
+    %v = slice.len(d)
+    %v_2 = u64.add<wrap>(1100:u64<wrap>, %v)
+    %v_3 = u64.mul<wrap>(1024:u64<wrap>, %v_2)
+    (%nom, %srnom) = region.alloc<RNOM>(%v_3, u8<wrap>)
+    %v_4 = u64.mul<wrap>(4:u64<wrap>, 1024:u64<wrap>)
+    %v_5 = u64.add<wrap>(8:u64<wrap>, %v_4)
+    (%f, %srf) = region.alloc<RF>(%v_5, u64<wrap>)
+    (%res, %srres) = region.alloc<RRES>(2:u64<wrap>, u64<wrap>)
+    (%mal, %srcfg_2, %srr_2, %srtipos_2, %w_4) = call s4_config<D, RCFG, RR, RTIPOS>(d, %cfg, %r, %tipos, %srcfg, %srr, %srtipos, %w_2)
+    %si_3 = u64.ne(%mal, 0:u64<wrap>)
+    (%cod_13, %w_40, %srcfg_10, %srtipos_7, %srnom_7, %srf_12, %srres_7) = gamma(%si_3, then = {
+      (%cod_2, %w_5) = call s4_no_vale(%w_4)
+      yield (%cod_2, %w_5, %srcfg_2, %srtipos_2, %srnom, %srf, %srres)
+    }, else = {
+      (%que, %srnom_2, %srf_2, %w_6) = call st_ficheros<D, RNOM, RF>(d, %nom, %f, %srnom, %srf, %w_4)
+      %si_4 = u64.eq(%que, 0:u64<wrap>)
+      (%que_10, %total_4, %ya_4, %w_28, %srcfg_9, %srtipos_6, %srnom_6, %srf_11, %srres_6) = gamma(%si_4, then = {
+        (%h, %w_7, %srnom_3, %srf_3) = call cu_huella<RNOM, RF>(%nom, %f, %w_6) lend(%srnom_2, %srf_2)
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 15:u64<wrap>)
+        (%fd, %n, %err, %w_8) = call sv_abre<D, PAL>(d, %pal_2, %w_7)
+        %si_5 = u64.eq(%err, 0:u64<wrap>)
+        (%ya_3, %w_11, %srres_5) = gamma(%si_5, then = {
+          %srres_2 = store<RRES>(%res, 0:u64<wrap>, 1:u64<wrap>, %srres)
+          %d_2 = cast<u32<wrap>>(%fd)
+          %d_3 = cast<i32<wrap>>(%d_2)
+          (%srres_3, %w_9) = call pe_mira<RRES>(%d_3, %h, %res, %srres_2, %w_8)
+          %d_4 = cast<u32<wrap>>(%fd)
+          %d_5 = cast<i32<wrap>>(%d_4)
+          (%e, %w_10) = io.close(%d_5, %w_9)
+          %v_6 = cast<u64<wrap>>(%e)
+          (%ya, %srres_4) = load<RRES>(%res, 0:u64<wrap>, %srres_3)
+          %ya_2 = u64.eq(%ya, 0:u64<wrap>)
+          yield (%ya_2, %w_10, %srres_4)
+        }, else = {
+          yield (false, %w_8, %srres)
+        })
+        %si_6 = bool.not(%ya_3)
+        (%que_9, %total_3, %w_27, %srcfg_8, %srtipos_5, %srnom_5, %srf_10) = gamma(%si_6, then = {
+          (%v_7, %srf_4) = load<RF>(%f, 0:u64<wrap>, %srf_3)
+          (%v_8, %srf_5) = load<RF>(%f, 3:u64<wrap>, %srf_4)
+          %v_9 = u64.add<wrap>(%v_8, 16:u64<wrap>)
+          %v_10 = u64.mul<wrap>(%v_7, %v_9)
+          (%x, %srx) = region.alloc<RX>(%v_10, u8<wrap>)
+          (%v_11, %srf_6) = load<RF>(%f, 3:u64<wrap>, %srf_5)
+          %v_12 = u64.add<wrap>(%v_11, 4:u64<wrap>)
+          (%j, %srj) = region.alloc<RJ>(%v_12, u64<wrap>)
+          (%v_13, %srf_7) = call st_sitio<RF>(%f) lend(%srf_6)
+          (%g, %srg) = region.alloc<RG>(%v_13, u64<wrap>)
+          (%v_14, %srf_8) = load<RF>(%f, 0:u64<wrap>, %srf_7)
+          (%fds, %srfds) = region.alloc<RFDS>(%v_14, u32<wrap>)
+          (%nt, %srcfg_3) = load<RCFG>(%cfg, 0:u64<wrap>, %srcfg_2)
+          %nt_2 = u64.mul<wrap>(24:u64<wrap>, %nt)
+          %nt_3 = u64.add<wrap>(%nt_2, 16:u64<wrap>)
+          %v_15 = u64.mul<wrap>(16:u64<wrap>, %nt_3)
+          (%ta, %srta) = region.alloc<RTA>(%v_15, u64<wrap>)
+          %v_16 = u64.mul<wrap>(128:u64<wrap>, %nt_3)
+          (%le, %srle) = region.alloc<RLE>(%v_16, u8<wrap>)
+          (%est, %srest) = region.alloc<REST>(8:u64<wrap>, u64<wrap>)
+          (%que_2, %srx_2, %srj_2, %srg_2, %srfds_2, %w_12, %srnom_4, %srf_9) = call s4_indice<RNOM, RF, RX, RJ, RG, RFDS>(%nom, %f, %x, %j, %g, %fds, %srx, %srj, %srg, %srfds, %w_11) lend(%srnom_3, %srf_8)
+          %si_7 = u64.eq(%que_2, 0:u64<wrap>)
+          (%que_4, %w_14, %srcfg_5, %srx_4, %srg_4, %srfds_4) = gamma(%si_7, then = {
+            (%que_3, %srcfg_4, %w_13, %srx_3, %srg_3, %srfds_3) = call s4_medidas<RCFG, RX, RG, RFDS>(%cfg, %x, %g, %fds, %srcfg_3, %w_12) lend(%srx_2, %srg_2, %srfds_2)
+            yield (%que_3, %w_13, %srcfg_4, %srx_3, %srg_3, %srfds_3)
+          }, else = {
+            yield (%que_2, %w_12, %srcfg_3, %srx_2, %srg_2, %srfds_2)
+          })
+          %si_8 = u64.eq(%que_4, 0:u64<wrap>)
+          (%que_6, %w_16, %srcfg_7, %srtipos_4, %srx_6, %srg_6, %srta_3, %srle_3, %srest_3) = gamma(%si_8, then = {
+            (%que_5, %srcfg_6, %srta_2, %srle_2, %srest_2, %w_15, %srtipos_3, %srx_5, %srg_5) = call s4_tabla<RCFG, RTIPOS, RX, RG, RTA, RLE, REST>(%cfg, %tipos, %x, %g, %ta, %le, %est, %srcfg_5, %srta, %srle, %srest, %w_14) lend(%srtipos_2, %srx_4, %srg_4)
+            yield (%que_5, %w_15, %srcfg_6, %srtipos_3, %srx_5, %srg_5, %srta_2, %srle_2, %srest_2)
+          }, else = {
+            yield (%que_4, %w_14, %srcfg_5, %srtipos_2, %srx_4, %srg_4, %srta, %srle, %srest)
+          })
+          %si_9 = u64.eq(%que_6, 0:u64<wrap>)
+          (%que_8, %total_2, %w_19, %srg_8, %srfds_6, %srta_6, %srle_5, %srest_7) = gamma(%si_9, then = {
+            (%cab, %srest_4) = call s4_mide_cabecera<REST>(%est) lend(%srest_3)
+            %v_17 = u64.shr<wrap>(%cab, 3:u64<wrap>)
+            (%p, %srp) = region.alloc<RP>(%v_17, u64<wrap>)
+            (%total, %srp_2, %srta_4, %srle_4, %srest_5) = call s4_cabecera<RTA, RLE, REST, RP>(%ta, %le, %est, %h, %cab, %p, %srp) lend(%srta_3, %srle_3, %srest_4)
+            (%que_7, %srp_3, %w_17, %srg_7, %srfds_5, %srta_5, %srest_6) = call s4_vuelca<D, RG, RFDS, RTA, REST, RP>(d, %g, %fds, %ta, %est, %p, %cab, %total, %srp_2, %w_16) lend(%srg_6, %srfds_4, %srta_4, %srest_5)
+            %w_18 = region.escape(RP -> world, %srp_3, %w_17)
+            yield (%que_7, %total, %w_18, %srg_7, %srfds_5, %srta_5, %srle_4, %srest_6)
+          }, else = {
+            yield (%que_6, 0:u64<wrap>, %w_16, %srg_6, %srfds_4, %srta_3, %srle_3, %srest_3)
+          })
+          %w_20 = region.escape(REST -> world, %srest_7, %w_19)
+          %w_21 = region.escape(RLE -> world, %srle_5, %w_20)
+          %w_22 = region.escape(RTA -> world, %srta_6, %w_21)
+          %w_23 = region.escape(RFDS -> world, %srfds_6, %w_22)
+          %w_24 = region.escape(RG -> world, %srg_8, %w_23)
+          %w_25 = region.escape(RJ -> world, %srj_2, %w_24)
+          %w_26 = region.escape(RX -> world, %srx_6, %w_25)
+          yield (%que_8, %total_2, %w_26, %srcfg_7, %srtipos_4, %srnom_4, %srf_9)
+        }, else = {
+          yield (%que, 0:u64<wrap>, %w_11, %srcfg_2, %srtipos_2, %srnom_3, %srf_3)
+        })
+        yield (%que_9, %total_3, %ya_3, %w_27, %srcfg_8, %srtipos_5, %srnom_5, %srf_10, %srres_5)
+      }, else = {
+        yield (%que, 0:u64<wrap>, false, %w_6, %srcfg_2, %srtipos_2, %srnom_2, %srf_2, %srres)
+      })
+      (%cod_12, %w_39) = gamma(%ya_4, then = {
+        %pal_3 = slice.sub(%pal, 15:u64<wrap>, 102:u64<wrap>)
+        (%cod_3, %w_29) = call sv_falla<PAL>(%pal_3, %w_28)
+        yield (%cod_3, %w_29)
+      }, else = {
+        %si_10 = u64.eq(%que_10, 0:u64<wrap>)
+        (%cod_11, %w_38) = gamma(%si_10, then = {
+          (%v1, %w_30) = call sv_dice_hecho(%total_4, %w_28)
+          yield (0:u64<wrap>, %w_30)
+        }, else = {
+          %si_11 = u64.eq(%que_10, 1:u64<wrap>)
+          (%cod_10, %w_37) = gamma(%si_11, then = {
+            %pal_4 = slice.sub(%pal, 117:u64<wrap>, 36:u64<wrap>)
+            (%cod_4, %w_31) = call sv_falla<PAL>(%pal_4, %w_28)
+            yield (%cod_4, %w_31)
+          }, else = {
+            %si_12 = u64.eq(%que_10, 3:u64<wrap>)
+            (%cod_9, %w_36) = gamma(%si_12, then = {
+              %pal_5 = slice.sub(%pal, 153:u64<wrap>, 52:u64<wrap>)
+              (%cod_5, %w_32) = call sv_falla<PAL>(%pal_5, %w_28)
+              yield (%cod_5, %w_32)
+            }, else = {
+              %si_13 = u64.eq(%que_10, 5:u64<wrap>)
+              (%cod_8, %w_35) = gamma(%si_13, then = {
+                %pal_6 = slice.sub(%pal, 205:u64<wrap>, 67:u64<wrap>)
+                (%cod_6, %w_33) = call sv_falla<PAL>(%pal_6, %w_28)
+                yield (%cod_6, %w_33)
+              }, else = {
+                %pal_7 = slice.sub(%pal, 272:u64<wrap>, 58:u64<wrap>)
+                (%cod_7, %w_34) = call sv_falla<PAL>(%pal_7, %w_28)
+                yield (%cod_7, %w_34)
+              })
+              yield (%cod_8, %w_35)
+            })
+            yield (%cod_9, %w_36)
+          })
+          yield (%cod_10, %w_37)
+        })
+        yield (%cod_11, %w_38)
+      })
+      yield (%cod_12, %w_39, %srcfg_9, %srtipos_6, %srnom_6, %srf_11, %srres_6)
+    })
+    %w_41 = region.escape(RRES -> world, %srres_7, %w_40)
+    %w_42 = region.escape(RF -> world, %srf_12, %w_41)
+    %w_43 = region.escape(RNOM -> world, %srnom_7, %w_42)
+    %w_44 = region.escape(RTIPOS -> world, %srtipos_7, %w_43)
+    %w_45 = region.escape(RR -> world, %srr_2, %w_44)
+    %w_46 = region.escape(RCFG -> world, %srcfg_10, %w_45)
+    yield (%cod_13, %w_46)
+  })
+  return (%cod_14, %w_47)
+}
+
+fn s4_no_vale<>(w: st<world>) -> (cod: u64<wrap>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("config.json no es de un Qwen4 que se sepa hacer: cuatro corrientes, hasta 47 expertos por token y n-gramas en una sola capa")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 123:u64<wrap>)
+  (%cod, %w_2) = call sv_falla<PAL>(%pal_2, %w0)
+  return (%cod, %w_2)
+}
+
+; --- Abrirlo
+; Los pesos de la carpeta d y, con ellos, todo lo demás. Con otro modelo, lo de siempre.
+fn s4_pesos<D, E, FIN, B, T, M, PFS, PCH>(d: slice<D, shr, u8<wrap>>, plantilla: u64<wrap>, e: slice<E, mut, u64<wrap>>, fin: slice<FIN, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, pfs: slice<PFS, shr, u8<wrap>>, pch: slice<PCH, shr, u8<wrap>>, se: st<E>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, w': st<world>)
+where disjoint(D, E, FIN, B, T, M, PFS, PCH)
+{
+  (%pal, %tpal) = region.bytes<PAL>("--edicion y --parche son para Qwen3.5Qwen4 llega aquí a 2048 tokens de contexto: con más, el modelo elige a cuáles atiende, y eso no está hecho. Vale --contexto 2048 o menosQwen4 lee en cada token unas filas de sus Safetensors, y en ese directorio no estánpreparado.pesosese preparado.pesos salió de otros Safetensors: se escribe otra vez con --preparano hay un preparado.pesos que valga en ese directorio: se escribe una vez con --prepara--conserva pide un Glimmer o un Qwen3.5: Qwen4 va aquí sin chat, y no hay turnos que recordar")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%si, %w_2) = call s4_es<D>(d, %w0)
+  %si_2 = bool.not(%si)
+  (%cod_15, %se_12, %w_29) = gamma(%si_2, then = {
+    (%cod, %se_2, %w_3) = call sv_pesos<D, E, FIN, B, T, M, PFS, PCH>(d, plantilla, e, fin, b, t, m, pfs, pch, se, %w_2)
+    yield (%cod, %se_2, %w_3)
+  }, else = {
+    (%si_3, %se_3) = load<E>(e, 83:u64<wrap>, se)
+    %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+    (%cod_14, %se_11, %w_28) = gamma(%si_4, then = {
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 37:u64<wrap>)
+      (%cod_2, %w_4) = call sv_falla<PAL>(%pal_2, %w_2)
+      yield (%cod_2, %se_3, %w_4)
+    }, else = {
+      (%si_5, %se_4) = load<E>(e, 3:u64<wrap>, %se_3)
+      %si_6 = u64.gt(%si_5, 2048:u64<wrap>)
+      (%cod_13, %se_10, %w_27) = gamma(%si_6, then = {
+        %pal_3 = slice.sub(%pal, 37:u64<wrap>, 140:u64<wrap>)
+        (%cod_3, %w_5) = call sv_falla<PAL>(%pal_3, %w_2)
+        yield (%cod_3, %se_4, %w_5)
+      }, else = {
+        ; Sin chat no hay turnos que recordar: no se reserva sitio para ellos.
+        (%con, %se_4a) = load<E>(e, 133:u64<wrap>, %se_4)
+        %se_5a = store<E>(e, 82:u64<wrap>, 0:u64<wrap>, %se_4a)
+        %con_2 = u64.ne(%con, 0:u64<wrap>)
+        (%cod_12b, %se_9b, %w_26b) = gamma(%con_2, then = {
+          %pal_8 = slice.sub(%pal, 445:u64<wrap>, 94:u64<wrap>)
+          (%cod_16, %w_30) = call sv_falla<PAL>(%pal_8, %w_2)
+          yield (%cod_16, %se_5a, %w_30)
+        }, else = {
+          (%cfg, %srcfg) = region.alloc<RCFG>(12288:u64<wrap>, u64<wrap>)
+          (%r, %srr) = region.alloc<RR>(8:u64<wrap>, f64<ieee754>)
+          (%tipos, %srtipos) = region.alloc<RTIPOS>(256:u64<wrap>, u64<wrap>)
+          %v = slice.len(d)
+          %v_2 = u64.add<wrap>(1100:u64<wrap>, %v)
+          %v_3 = u64.mul<wrap>(1024:u64<wrap>, %v_2)
+          (%nom, %srnom) = region.alloc<RNOM>(%v_3, u8<wrap>)
+          %v_4 = u64.mul<wrap>(4:u64<wrap>, 1024:u64<wrap>)
+          %v_5 = u64.add<wrap>(8:u64<wrap>, %v_4)
+          (%f, %srf) = region.alloc<RF>(%v_5, u64<wrap>)
+          (%res, %srres) = region.alloc<RRES>(2:u64<wrap>, u64<wrap>)
+          (%si_7, %srcfg_2, %srr_2, %srtipos_2, %w_6) = call s4_config<D, RCFG, RR, RTIPOS>(d, %cfg, %r, %tipos, %srcfg, %srr, %srtipos, %w_2)
+          %si_8 = u64.ne(%si_7, 0:u64<wrap>)
+          (%cod_12, %se_9, %w_20, %srcfg_7, %srr_7, %srtipos_7, %srnom_8, %srf_8, %srres_12) = gamma(%si_8, then = {
+            (%cod_4, %w_7) = call s4_no_vale(%w_6)
+            yield (%cod_4, %se_5a, %w_7, %srcfg_2, %srr_2, %srtipos_2, %srnom, %srf, %srres)
+          }, else = {
+            (%si_9, %srnom_2, %srf_2, %w_8) = call st_ficheros<D, RNOM, RF>(d, %nom, %f, %srnom, %srf, %w_6)
+            %si_10 = u64.ne(%si_9, 0:u64<wrap>)
+            (%cod_11, %se_8, %w_19, %srcfg_6, %srr_6, %srtipos_6, %srnom_7, %srf_7, %srres_11) = gamma(%si_10, then = {
+              %pal_4 = slice.sub(%pal, 177:u64<wrap>, 84:u64<wrap>)
+              (%cod_5, %w_9) = call sv_falla<PAL>(%pal_4, %w_8)
+              yield (%cod_5, %se_5a, %w_9, %srcfg_2, %srr_2, %srtipos_2, %srnom_2, %srf_2, %srres)
+            }, else = {
+              %srres_2 = store<RRES>(%res, 0:u64<wrap>, 1:u64<wrap>, %srres)
+              %srres_3 = store<RRES>(%res, 1:u64<wrap>, 0:u64<wrap>, %srres_2)
+              (%h, %w_10, %srnom_3, %srf_3) = call cu_huella<RNOM, RF>(%nom, %f, %w_8) lend(%srnom_2, %srf_2)
+              %pal_5 = slice.sub(%pal, 261:u64<wrap>, 15:u64<wrap>)
+              (%fd, %n, %err, %w_11) = call sv_abre<D, PAL>(d, %pal_5, %w_10)
+              %si_11 = u64.eq(%err, 0:u64<wrap>)
+              (%w_13, %srres_5) = gamma(%si_11, then = {
+                %d_2 = cast<u32<wrap>>(%fd)
+                %d_3 = cast<i32<wrap>>(%d_2)
+                (%srres_4, %w_12) = call pe_mira<RRES>(%d_3, %h, %res, %srres_3, %w_11)
+                yield (%w_12, %srres_4)
+              }, else = {
+                yield (%w_11, %srres_3)
+              })
+              (%si_12, %srres_6) = load<RRES>(%res, 0:u64<wrap>, %srres_5)
+              %si_13 = u64.eq(%si_12, 7:u64<wrap>)
+              (%cod_10, %se_7, %w_18, %srcfg_5, %srr_5, %srtipos_5, %srnom_6, %srf_6, %srres_10) = gamma(%si_13, then = {
+                %pal_6 = slice.sub(%pal, 276:u64<wrap>, 82:u64<wrap>)
+                (%cod_6, %w_14) = call sv_falla<PAL>(%pal_6, %w_13)
+                yield (%cod_6, %se_5a, %w_14, %srcfg_2, %srr_2, %srtipos_2, %srnom_3, %srf_3, %srres_6)
+              }, else = {
+                (%si_14, %srres_7) = load<RRES>(%res, 0:u64<wrap>, %srres_6)
+                %si_15 = u64.ne(%si_14, 0:u64<wrap>)
+                (%cod_9, %se_6, %w_17, %srcfg_4, %srr_4, %srtipos_4, %srnom_5, %srf_5, %srres_9) = gamma(%si_15, then = {
+                  %pal_7 = slice.sub(%pal, 358:u64<wrap>, 87:u64<wrap>)
+                  (%cod_7, %w_15) = call sv_falla<PAL>(%pal_7, %w_13)
+                  yield (%cod_7, %se_5a, %w_15, %srcfg_2, %srr_2, %srtipos_2, %srnom_3, %srf_3, %srres_7)
+                }, else = {
+                  (%a, %srres_8) = load<RRES>(%res, 1:u64<wrap>, %srres_7)
+                  (%cod_8, %srcfg_3, %srr_3, %srf_4, %se_5, %w_16, %srtipos_3, %srnom_4) = call s4_abre<RCFG, RR, RTIPOS, RNOM, RF, E, FIN, B, T, M, PFS>(%cfg, %r, %tipos, %nom, %f, %fd, %a, plantilla, e, fin, b, t, m, pfs, %srcfg_2, %srr_2, %srf_3, %se_5a, %w_13) lend(%srtipos_2, %srnom_3)
+                  yield (%cod_8, %se_5, %w_16, %srcfg_3, %srr_3, %srtipos_3, %srnom_4, %srf_4, %srres_8)
+                })
+                yield (%cod_9, %se_6, %w_17, %srcfg_4, %srr_4, %srtipos_4, %srnom_5, %srf_5, %srres_9)
+              })
+              yield (%cod_10, %se_7, %w_18, %srcfg_5, %srr_5, %srtipos_5, %srnom_6, %srf_6, %srres_10)
+            })
+            yield (%cod_11, %se_8, %w_19, %srcfg_6, %srr_6, %srtipos_6, %srnom_7, %srf_7, %srres_11)
+          })
+          %w_21 = region.escape(RRES -> world, %srres_12, %w_20)
+          %w_22 = region.escape(RF -> world, %srf_8, %w_21)
+          %w_23 = region.escape(RNOM -> world, %srnom_8, %w_22)
+          %w_24 = region.escape(RTIPOS -> world, %srtipos_7, %w_23)
+          %w_25 = region.escape(RR -> world, %srr_7, %w_24)
+          %w_26 = region.escape(RCFG -> world, %srcfg_7, %w_25)
+          yield (%cod_12, %se_9, %w_26)
+        })
+        yield (%cod_12b, %se_9b, %w_26b)
+      })
+      yield (%cod_13, %se_10, %w_27)
+    })
+    yield (%cod_14, %se_11, %w_28)
+  })
+  return (%cod_15, %se_12, %w_29)
+}
+
+; Comprueba que las fichas de la cabecera p son las de la tabla.
+fn s4_cuadra<P, TA, EST>(p: slice<P, shr, u64<wrap>>, ta: slice<TA, shr, u64<wrap>>, est: slice<EST, shr, u64<wrap>>, w: st<world>) -> (bien: bool, w': st<world>)
+where disjoint(P, TA, EST)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%h, %srh) = region.alloc<RH>(8:u64<wrap>, u64<wrap>)
+  %bien = cast<u64<wrap>>(p[9:u64<wrap>])
+  %bien_2 = u64.eq(%bien, 2:u64<wrap>)
+  %bien_9 = gamma(%bien_2, then = {
+    %bien_3 = cast<u64<wrap>>(p[10:u64<wrap>])
+    %bien_4 = u64.eq(%bien_3, 5:u64<wrap>)
+    %bien_8 = gamma(%bien_4, then = {
+      %bien_5 = cast<u64<wrap>>(p[11:u64<wrap>])
+      %bien_6 = cast<u64<wrap>>(est[0:u64<wrap>])
+      %bien_7 = u64.eq(%bien_5, %bien_6)
+      yield %bien_7
+    }, else = {
+      yield false
+    })
+    yield %bien_8
+  }, else = {
+    yield false
+  })
+  (%bien_37, %srh_9) = gamma(%bien_9, then = {
+    %v = cast<u64<wrap>>(est[0:u64<wrap>])
+    (%bien_21, %srh_8) = theta_while(max = %v, init = (%bien_9, %srh)) |%k, (%bien_10, %srh_2)| {
+      %srh_3 = call s4_ficha<TA, RH>(ta, %k, %h, %srh_2)
+      (%bien_20, %srh_7) = theta_while(max = 8:u64<wrap>, init = (%bien_10, %srh_3)) |%i, (%bien_11, %srh_4)| {
+        (%bien_19, %srh_6) = gamma(%bien_11, then = {
+          (%bien_12, %srh_5) = load<RH>(%h, %i, %srh_4)
+          %bien_13 = u64.add<wrap>(5:u64<wrap>, %k)
+          %bien_14 = u64.mul<wrap>(8:u64<wrap>, %bien_13)
+          %bien_15 = u64.add<wrap>(16:u64<wrap>, %bien_14)
+          %bien_16 = u64.add<wrap>(%bien_15, %i)
+          %bien_17 = cast<u64<wrap>>(p[%bien_16])
+          %bien_18 = u64.eq(%bien_12, %bien_17)
+          yield (%bien_18, %srh_5)
+        }, else = {
+          yield (false, %srh_4)
+        })
+        yield (continue = true, next_bien_11 = %bien_19, next_srh_4 = %srh_6)
+      }
+      yield (continue = true, next_bien_10 = %bien_20, next_srh_2 = %srh_7)
+    }
+    %bien_36 = gamma(%bien_21, then = {
+      %bien_22 = cast<u64<wrap>>(p[17:u64<wrap>])
+      %bien_23 = cast<u64<wrap>>(est[1:u64<wrap>])
+      %bien_24 = u64.mul<wrap>(4:u64<wrap>, %bien_23)
+      %bien_25 = u64.eq(%bien_22, %bien_24)
+      %bien_35 = gamma(%bien_25, then = {
+        %bien_26 = cast<u64<wrap>>(p[41:u64<wrap>])
+        %bien_27 = cast<u64<wrap>>(est[2:u64<wrap>])
+        %bien_28 = u64.mul<wrap>(2:u64<wrap>, %bien_27)
+        %bien_29 = u64.eq(%bien_26, %bien_28)
+        %bien_34 = gamma(%bien_29, then = {
+          %bien_30 = cast<u64<wrap>>(p[49:u64<wrap>])
+          %bien_31 = cast<u64<wrap>>(est[3:u64<wrap>])
+          %bien_32 = u64.mul<wrap>(4:u64<wrap>, %bien_31)
+          %bien_33 = u64.eq(%bien_30, %bien_32)
+          yield %bien_33
+        }, else = {
+          yield false
+        })
+        yield %bien_34
+      }, else = {
+        yield false
+      })
+      yield %bien_35
+    }, else = {
+      yield false
+    })
+    yield (%bien_36, %srh_8)
+  }, else = {
+    yield (%bien_9, %srh)
+  })
+  %w_2 = region.escape(RH -> world, %srh_9, %w0)
+  return (%bien_37, %w_2)
+}
+
+; Lo que ocupa una conversación, además de lo que mide `sv_miden`: detrás de los anillos de las DeltaNet va el de los n-gramas.
+fn s4_miden<CFG, TIP, E>(cfg: slice<CFG, mut, u64<wrap>>, tipos: slice<TIP, shr, u64<wrap>>, e: slice<E, mut, u64<wrap>>, scfg: st<CFG>, se: st<E>) -> (scfg': st<CFG>, se': st<E>)
+where disjoint(CFG, TIP, E)
+{
+  (%se_2, %scfg_2) = call sv_miden<CFG, TIP, E>(cfg, tipos, e, se) lend(scfg)
+  (%deltas, %scfg_3) = load<CFG>(cfg, 0:u64<wrap>, %scfg_2)
+  (%deltas_2, %se_3) = load<E>(e, 40:u64<wrap>, %se_2)
+  %deltas_3 = u64.sub<wrap>(%deltas, %deltas_2)
+  %v = u64.mul<wrap>(%deltas_3, 4:u64<wrap>)
+  (%v_2, %scfg_4) = load<CFG>(cfg, 3:u64<wrap>, %scfg_3)
+  %v_3 = u64.mul<wrap>(2:u64<wrap>, %v_2)
+  (%v_4, %scfg_5) = load<CFG>(cfg, 5:u64<wrap>, %scfg_4)
+  %v_5 = u64.mul<wrap>(%v_3, %v_4)
+  (%v_6, %scfg_6) = load<CFG>(cfg, 4:u64<wrap>, %scfg_5)
+  (%v_7, %scfg_7) = load<CFG>(cfg, 6:u64<wrap>, %scfg_6)
+  %v_8 = u64.mul<wrap>(%v_6, %v_7)
+  %v_9 = u64.add<wrap>(%v_5, %v_8)
+  %v_10 = u64.mul<wrap>(%v, %v_9)
+  %scfg_8 = store<CFG>(cfg, 54:u64<wrap>, %v_10, %scfg_7)
+  (%v_11, %scfg_9) = load<CFG>(cfg, 54:u64<wrap>, %scfg_8)
+  (%v_12, %scfg_10) = load<CFG>(cfg, 1:u64<wrap>, %scfg_9)
+  %v_13 = u64.mul<wrap>(40:u64<wrap>, %v_12)
+  %v_14 = u64.add<wrap>(%v_11, %v_13)
+  %v_15 = u64.add<wrap>(%v_14, 16383:u64<wrap>)
+  %v_16 = u64.xor(16383:u64<wrap>, 18446744073709551615:u64<wrap>)
+  %v_17 = u64.and(%v_15, %v_16)
+  %se_4 = store<E>(e, 29:u64<wrap>, %v_17, %se_3)
+  ; La última capa no se puede saltar aunque no se quieran los logits: cada fila hace la suya entera.
+  %se_5 = store<E>(e, 26:u64<wrap>, 0:u64<wrap>, %se_4)
+  %se_6 = store<E>(e, 37:u64<wrap>, 2:u64<wrap>, %se_5)
+  return (%scfg_10, %se_6)
+}
+
+fn s4_abre<CFG, R, TIP, NOM, F, E, FIN, B, T, M, PFS>(cfg: slice<CFG, mut, u64<wrap>>, r: slice<R, mut, f64<ieee754>>, tipos: slice<TIP, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, f: slice<F, mut, u64<wrap>>, fd: u64<wrap>, cabecera: u64<wrap>, plantilla: u64<wrap>, e: slice<E, mut, u64<wrap>>, fin: slice<FIN, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, pfs: slice<PFS, shr, u8<wrap>>, scfg: st<CFG>, sr: st<R>, sf: st<F>, se: st<E>, w: st<world>) -> (cod: u64<wrap>, scfg': st<CFG>, sr': st<R>, sf': st<F>, se': st<E>, w': st<world>)
+where disjoint(CFG, R, TIP, NOM, F, E, FIN, B, T, M, PFS)
+{
+  (%pal, %tpal) = region.bytes<PAL>("alguno de los Safetensors está cortado o estropeadoa los Safetensors les falta algo de Qwen4, o lo traen de otra formaese preparado.pesos no es el de este modelo: se escribe otra vez con --preparano se pueden leer los pesos")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%v, %sf_2) = load<F>(f, 0:u64<wrap>, sf)
+  (%v_2, %sf_3) = load<F>(f, 3:u64<wrap>, %sf_2)
+  %v_3 = u64.add<wrap>(%v_2, 16:u64<wrap>)
+  %v_4 = u64.mul<wrap>(%v, %v_3)
+  (%x, %srx) = region.alloc<RX>(%v_4, u8<wrap>)
+  (%v_5, %sf_4) = load<F>(f, 3:u64<wrap>, %sf_3)
+  %v_6 = u64.add<wrap>(%v_5, 4:u64<wrap>)
+  (%j, %srj) = region.alloc<RJ>(%v_6, u64<wrap>)
+  (%v_7, %sf_5) = call st_sitio<F>(f) lend(%sf_4)
+  (%g, %srg) = region.alloc<RG>(%v_7, u64<wrap>)
+  (%v_8, %sf_6) = load<F>(f, 0:u64<wrap>, %sf_5)
+  (%mt, %srmt) = region.alloc<RMT>(%v_8, u32<wrap>)
+  (%nt, %scfg_2) = load<CFG>(cfg, 0:u64<wrap>, scfg)
+  %nt_2 = u64.mul<wrap>(24:u64<wrap>, %nt)
+  %nt_3 = u64.add<wrap>(%nt_2, 16:u64<wrap>)
+  %v_9 = u64.mul<wrap>(16:u64<wrap>, %nt_3)
+  (%ta, %srta) = region.alloc<RTA>(%v_9, u64<wrap>)
+  %v_10 = u64.mul<wrap>(128:u64<wrap>, %nt_3)
+  (%le, %srle) = region.alloc<RLE>(%v_10, u8<wrap>)
+  (%est, %srest) = region.alloc<REST>(8:u64<wrap>, u64<wrap>)
+  %d = cast<u32<wrap>>(fd)
+  %d_2 = cast<i32<wrap>>(%d)
+  (%cab, %srcab, %e_2, %w_2) = io.map<RCAB>(%d_2, 0:u64<wrap>, cabecera, %w0)
+  %mal = cast<u64<wrap>>(%e_2)
+  (%p, %srp) = region.view<RCAB -> RP, u64<wrap>>(%cab, %srcab)
+  (%que, %srx_2, %srj_2, %srg_2, %srmt_2, %w_3, %sf_7) = call s4_indice<NOM, F, RX, RJ, RG, RMT>(nom, f, %x, %j, %g, %mt, %srx, %srj, %srg, %srmt, %w_2) lend(%sf_6)
+  %si = u64.eq(%que, 0:u64<wrap>)
+  (%que_3, %scfg_4, %w_5, %srx_4, %srg_4, %srmt_4) = gamma(%si, then = {
+    (%que_2, %scfg_3, %w_4, %srx_3, %srg_3, %srmt_3) = call s4_medidas<CFG, RX, RG, RMT>(cfg, %x, %g, %mt, %scfg_2, %w_3) lend(%srx_2, %srg_2, %srmt_2)
+    yield (%que_2, %scfg_3, %w_4, %srx_3, %srg_3, %srmt_3)
+  }, else = {
+    yield (%que, %scfg_2, %w_3, %srx_2, %srg_2, %srmt_2)
+  })
+  %si_2 = u64.eq(%que_3, 0:u64<wrap>)
+  (%que_5, %scfg_6, %w_7, %srx_6, %srg_6, %srta_3, %srle_3, %srest_3) = gamma(%si_2, then = {
+    (%que_4, %scfg_5, %srta_2, %srle_2, %srest_2, %w_6, %srx_5, %srg_5) = call s4_tabla<CFG, TIP, RX, RG, RTA, RLE, REST>(cfg, tipos, %x, %g, %ta, %le, %est, %scfg_4, %srta, %srle, %srest, %w_5) lend(%srx_4, %srg_4)
+    yield (%que_4, %scfg_5, %w_6, %srx_5, %srg_5, %srta_2, %srle_2, %srest_2)
+  }, else = {
+    yield (%que_3, %scfg_4, %w_5, %srx_4, %srg_4, %srta, %srle, %srest)
+  })
+  %si_3 = u64.eq(%que_5, 3:u64<wrap>)
+  (%cod_9, %scfg_24, %sr_8, %se_11, %w_45, %srmt_9, %srta_6, %srest_12) = gamma(%si_3, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 52:u64<wrap>)
+    (%cod, %w_8) = call sv_falla<PAL>(%pal_2, %w_7)
+    yield (%cod, %scfg_6, sr, se, %w_8, %srmt_4, %srta_3, %srest_3)
+  }, else = {
+    %si_4 = u64.ne(%que_5, 0:u64<wrap>)
+    (%cod_8, %scfg_23, %sr_7, %se_10, %w_44, %srmt_8, %srta_5, %srest_11) = gamma(%si_4, then = {
+      %pal_3 = slice.sub(%pal, 52:u64<wrap>, 67:u64<wrap>)
+      (%cod_2, %w_9) = call sv_falla<PAL>(%pal_3, %w_7)
+      yield (%cod_2, %scfg_6, sr, se, %w_9, %srmt_4, %srta_3, %srest_3)
+    }, else = {
+      (%si_5, %w_10, %srta_4, %srest_4) = call s4_cuadra<RP, RTA, REST>(%p, %ta, %est, %w_7) lend(%srta_3, %srest_3)
+      %si_6 = bool.not(%si_5)
+      (%cod_7, %scfg_22, %sr_6, %se_9, %w_43, %srmt_7, %srest_10) = gamma(%si_6, then = {
+        %pal_4 = slice.sub(%pal, 119:u64<wrap>, 78:u64<wrap>)
+        (%cod_3, %w_11) = call sv_falla<PAL>(%pal_4, %w_10)
+        yield (%cod_3, %scfg_6, sr, se, %w_11, %srmt_4, %srest_4)
+      }, else = {
+        ; Los tokens de fin caben en el vocabulario, y los giros van detrás de los vectores.
+        (%a, %se_2) = load<E>(e, 42:u64<wrap>, se)
+        %a_2 = cast<u64<wrap>>(%p[7:u64<wrap>])
+        %v_11 = call pr_une(%a, %a_2)
+        %se_3 = store<E>(e, 42:u64<wrap>, %v_11, %se_2)
+        (%scfg_7, %sr_2, %se_4) = call sv_pide_cfg<CFG, R, E>(cfg, r, e, %scfg_6) lend(sr, %se_3)
+        %scfg_8 = store<CFG>(cfg, 19:u64<wrap>, 1:u64<wrap>, %scfg_7)
+        %scfg_9 = store<CFG>(cfg, 26:u64<wrap>, 1296517459:u64<wrap>, %scfg_8)
+        (%v_12, %srest_5) = load<REST>(%est, 3:u64<wrap>, %srest_4)
+        %scfg_10 = store<CFG>(cfg, 17:u64<wrap>, %v_12, %scfg_9)
+        (%v_13, %srest_6) = load<REST>(%est, 3:u64<wrap>, %srest_5)
+        (%v_14, %scfg_11) = load<CFG>(cfg, 11:u64<wrap>, %scfg_10)
+        (%v_15, %scfg_12) = load<CFG>(cfg, 10:u64<wrap>, %scfg_11)
+        %v_16 = u64.shr<wrap>(%v_15, 1:u64<wrap>)
+        %v_17 = u64.mul<wrap>(%v_14, %v_16)
+        %v_18 = u64.add<wrap>(%v_13, %v_17)
+        %scfg_13 = store<CFG>(cfg, 18:u64<wrap>, %v_18, %scfg_12)
+        %d_3 = cast<u32<wrap>>(fd)
+        %d_4 = cast<i32<wrap>>(%d_3)
+        %v_19 = cast<u64<wrap>>(%p[16:u64<wrap>])
+        %v_20 = cast<u64<wrap>>(%p[17:u64<wrap>])
+        (%v0, %srv0, %e_3, %w_12) = io.map<RV0>(%d_4, %v_19, %v_20, %w_10)
+        %e1 = cast<u64<wrap>>(%e_3)
+        %d_5 = cast<u32<wrap>>(fd)
+        %d_6 = cast<i32<wrap>>(%d_5)
+        %v_21 = cast<u64<wrap>>(%p[24:u64<wrap>])
+        %v_22 = cast<u64<wrap>>(%p[25:u64<wrap>])
+        (%v1, %srv1, %e_4, %w_13) = io.map<RV1>(%d_6, %v_21, %v_22, %w_12)
+        %e2 = cast<u64<wrap>>(%e_4)
+        %d_7 = cast<u32<wrap>>(fd)
+        %d_8 = cast<i32<wrap>>(%d_7)
+        %v_23 = cast<u64<wrap>>(%p[32:u64<wrap>])
+        %v_24 = cast<u64<wrap>>(%p[33:u64<wrap>])
+        (%v2, %srv2, %e_5, %w_14) = io.map<RV2>(%d_8, %v_23, %v_24, %w_13)
+        %e3 = cast<u64<wrap>>(%e_5)
+        %d_9 = cast<u32<wrap>>(fd)
+        %d_10 = cast<i32<wrap>>(%d_9)
+        %v_25 = cast<u64<wrap>>(%p[40:u64<wrap>])
+        %v_26 = cast<u64<wrap>>(%p[41:u64<wrap>])
+        (%v3, %srv3, %e_6, %w_15) = io.map<RV3>(%d_10, %v_25, %v_26, %w_14)
+        %e4 = cast<u64<wrap>>(%e_6)
+        %d_11 = cast<u32<wrap>>(fd)
+        %d_12 = cast<i32<wrap>>(%d_11)
+        %v_27 = cast<u64<wrap>>(%p[48:u64<wrap>])
+        %v_28 = cast<u64<wrap>>(%p[49:u64<wrap>])
+        (%v4, %srv4, %e_7, %w_16) = io.map<RV4>(%d_12, %v_27, %v_28, %w_15)
+        %e5 = cast<u64<wrap>>(%e_7)
+        %si_7 = u64.or(%e1, %e2)
+        %si_8 = u64.or(%si_7, %e3)
+        %si_9 = u64.or(%si_8, %e4)
+        %si_10 = u64.or(%si_9, %e5)
+        %si_11 = u64.ne(%si_10, 0:u64<wrap>)
+        (%cod_6, %scfg_21, %sr_5, %se_8, %w_37, %srmt_6, %srest_9, %srv0_5, %srv1_5, %srv2_5, %srv3_5, %srv4_3) = gamma(%si_11, then = {
+          %pal_5 = slice.sub(%pal, 197:u64<wrap>, 27:u64<wrap>)
+          (%cod_4, %w_17) = call sv_falla<PAL>(%pal_5, %w_16)
+          yield (%cod_4, %scfg_13, %sr_2, %se_4, %w_17, %srmt_4, %srest_6, %srv0, %srv1, %srv2, %srv3, %srv4)
+        }, else = {
+          (%v_29, %srest_7) = load<REST>(%est, 3:u64<wrap>, %srest_6)
+          (%v_30, %scfg_14) = load<CFG>(cfg, 11:u64<wrap>, %scfg_13)
+          %v_31 = u64.mul<wrap>(2:u64<wrap>, %v_30)
+          (%v_32, %scfg_15) = load<CFG>(cfg, 10:u64<wrap>, %scfg_14)
+          %v_33 = u64.shr<wrap>(%v_32, 1:u64<wrap>)
+          %v_34 = u64.mul<wrap>(%v_31, %v_33)
+          %v_35 = u64.add<wrap>(%v_29, %v_34)
+          %v_36 = u64.add<wrap>(%v_35, 64:u64<wrap>)
+          (%pv, %srpv) = region.alloc<RPV>(%v_36, f32<ieee754>)
+          (%vf, %srvf) = region.view<RV4 -> RVF, f32<ieee754>>(%v4, %srv4)
+          (%v_37, %srest_8) = load<REST>(%est, 3:u64<wrap>, %srest_7)
+          %srpv_4 = theta_while(max = %v_37, init = %srpv) |%i, %srpv_2| {
+            %v_38 = cast<f32<ieee754>>(%vf[%i])
+            %srpv_3 = store<RPV>(%pv, %i, %v_38, %srpv_2)
+            yield (continue = true, next_acc = %srpv_3)
+          }
+          (%a_3, %sr_3) = load<R>(r, 0:u64<wrap>, %sr_2)
+          (%srpv_5, %w_18, %scfg_16) = call sv_giros<CFG, RPV>(cfg, %a_3, %pv, %srpv_4, %w_16) lend(%scfg_15)
+          (%scfg_17, %se_5) = call s4_miden<CFG, TIP, E>(cfg, tipos, e, %scfg_16, %se_4)
+          (%si_12, %se_6) = load<E>(e, 8:u64<wrap>, %se_5)
+          %si_13 = u64.eq(%si_12, 0:u64<wrap>)
+          (%w_24, %srv0_3, %srv1_3, %srv2_3, %srv3_3, %srpv_7) = gamma(%si_13, then = {
+            (%a_4, %w_19, %srv0_2) = foreign.call "C" osir_rt_residente<RV0>(%v0, %w_18) lend(%srv0)
+            %v_39 = cast<u32<wrap>>(%a_4)
+            %v_40 = cast<u64<wrap>>(%v_39)
+            (%a_5, %w_20, %srv1_2) = foreign.call "C" osir_rt_residente<RV1>(%v1, %w_19) lend(%srv1)
+            %v_41 = cast<u32<wrap>>(%a_5)
+            %v_42 = cast<u64<wrap>>(%v_41)
+            (%a_6, %w_21, %srv2_2) = foreign.call "C" osir_rt_residente<RV2>(%v2, %w_20) lend(%srv2)
+            %v_43 = cast<u32<wrap>>(%a_6)
+            %v_44 = cast<u64<wrap>>(%v_43)
+            (%a_7, %w_22, %srv3_2) = foreign.call "C" osir_rt_residente<RV3>(%v3, %w_21) lend(%srv3)
+            %v_45 = cast<u32<wrap>>(%a_7)
+            %v_46 = cast<u64<wrap>>(%v_45)
+            (%srpv_6, %w_23) = call sv_registra32<RPV>(%pv, %srpv_5, %w_22)
+            yield (%w_23, %srv0_2, %srv1_2, %srv2_2, %srv3_2, %srpv_6)
+          }, else = {
+            yield (%w_18, %srv0, %srv1, %srv2, %srv3, %srpv_5)
+          })
+          (%pq, %srpq) = region.view<RV0 -> RPQ, u32<wrap>>(%v0, %srv0_3)
+          (%gp, %srgp) = region.view<RV1 -> RGP, f16<ieee754>>(%v1, %srv1_3)
+          (%gz, %srgz) = region.view<RV2 -> RGZ, f16<ieee754>>(%v2, %srv2_3)
+          (%ph, %srph) = region.view<RV3 -> RPH, u16<wrap>>(%v3, %srv3_3)
+          ; Lo que solo hace falta con otros modelos.
+          (%bd, %srbd) = region.alloc<RBD>(1:u64<wrap>, u8<wrap>)
+          (%ven, %srven) = region.alloc<RVEN>(1:u64<wrap>, u64<wrap>)
+          (%cabe, %srcabe) = region.alloc<RCABE>(1:u64<wrap>, u64<wrap>)
+          (%pb, %srpb) = region.alloc<RPB>(1:u64<wrap>, u8<wrap>)
+          (%ps, %srps) = region.alloc<RPS>(1:u64<wrap>, f32<ieee754>)
+          (%pz, %srpz) = region.alloc<RPZ>(1:u64<wrap>, u8<wrap>)
+          (%pf, %srpf) = region.alloc<RPF>(1:u64<wrap>, f16<ieee754>)
+          (%xq, %srxq) = region.alloc<RXQ>(1:u64<wrap>, u32<wrap>)
+          (%xs, %srxs) = region.alloc<RXS>(1:u64<wrap>, f16<ieee754>)
+          (%xz, %srxz) = region.alloc<RXZ>(1:u64<wrap>, f16<ieee754>)
+          %z = slice.sub(%bd, 0:u64<wrap>, 0:u64<wrap>)
+          (%a_8, %sr_4) = load<R>(r, 2:u64<wrap>, %sr_3)
+          %a_9 = cast<f32<ieee754>>(%a_8)
+          (%v_47, %scfg_18) = load<CFG>(cfg, 5:u64<wrap>, %scfg_17)
+          %v_48 = cast<f64<ieee754>>(%v_47)
+          %a_10 = f64.sqrt<ieee754>(%v_48)
+          %a_11 = f64.div<ieee754>(1.000000:f64<ieee754>, %a_10)
+          %a_12 = cast<f32<ieee754>>(%a_11)
+          (%v_49, %scfg_19) = load<CFG>(cfg, 9:u64<wrap>, %scfg_18)
+          %v_50 = cast<f64<ieee754>>(%v_49)
+          %a_13 = f64.sqrt<ieee754>(%v_50)
+          %a_14 = f64.div<ieee754>(1.000000:f64<ieee754>, %a_13)
+          %a_15 = cast<f32<ieee754>>(%a_14)
+          (%cod_5, %se_7, %srven_2, %srcabe_2, %w_25, %srbd_2, %scfg_20, %srpb_2, %srps_2, %srpz_2, %srpf_2, %srmt_5, %srpv_8, %srxq_2, %srxs_2, %srxz_2) = call sb_abre<RBD, E, FIN, B, T, M, CFG, RVEN, RCABE, PFS, RPQ, RPB, RPS, RPZ, RPH, RPF, RMT, RPV, RGP, RGZ, RXQ, RXS, RXZ>(%z, %a_9, %a_12, %a_15, 1.000000:f32<ieee754>, 0.000000:f32<ieee754>, plantilla, e, fin, b, t, m, cfg, %ven, %cabe, pfs, %pq, %pb, %ps, %pz, %ph, %pf, %mt, %pv, %gp, %gz, %xq, %xs, %xz, %se_6, %srven, %srcabe, %w_24) lend(%srbd, %scfg_19, %srpb, %srps, %srpz, %srpf, %srmt_4, %srpv_7, %srxq, %srxs, %srxz)
+          %w_26 = region.escape(RXZ -> world, %srxz_2, %w_25)
+          %w_27 = region.escape(RXS -> world, %srxs_2, %w_26)
+          %w_28 = region.escape(RXQ -> world, %srxq_2, %w_27)
+          %w_29 = region.escape(RPF -> world, %srpf_2, %w_28)
+          %w_30 = region.escape(RPZ -> world, %srpz_2, %w_29)
+          %w_31 = region.escape(RPS -> world, %srps_2, %w_30)
+          %w_32 = region.escape(RPB -> world, %srpb_2, %w_31)
+          %w_33 = region.escape(RCABE -> world, %srcabe_2, %w_32)
+          %w_34 = region.escape(RVEN -> world, %srven_2, %w_33)
+          %w_35 = region.escape(RBD -> world, %srbd_2, %w_34)
+          %srv3_4 = region.unview<RPH -> RV3>(%srph)
+          %srv2_4 = region.unview<RGZ -> RV2>(%srgz)
+          %srv1_4 = region.unview<RGP -> RV1>(%srgp)
+          %srv0_4 = region.unview<RPQ -> RV0>(%srpq)
+          %srv4_2 = region.unview<RVF -> RV4>(%srvf)
+          %w_36 = region.escape(RPV -> world, %srpv_8, %w_35)
+          yield (%cod_5, %scfg_20, %sr_4, %se_7, %w_36, %srmt_5, %srest_8, %srv0_4, %srv1_4, %srv2_4, %srv3_4, %srv4_2)
+        })
+        %w_38 = region.escape(RV4 -> world, %srv4_3, %w_37)
+        %w_39 = region.escape(RV3 -> world, %srv3_5, %w_38)
+        %w_40 = region.escape(RV2 -> world, %srv2_5, %w_39)
+        %w_41 = region.escape(RV1 -> world, %srv1_5, %w_40)
+        %w_42 = region.escape(RV0 -> world, %srv0_5, %w_41)
+        yield (%cod_6, %scfg_21, %sr_5, %se_8, %w_42, %srmt_6, %srest_9)
+      })
+      yield (%cod_7, %scfg_22, %sr_6, %se_9, %w_43, %srmt_7, %srta_4, %srest_10)
+    })
+    yield (%cod_8, %scfg_23, %sr_7, %se_10, %w_44, %srmt_8, %srta_5, %srest_11)
+  })
+  %srcab_2 = region.unview<RP -> RCAB>(%srp)
+  %w_46 = region.escape(RCAB -> world, %srcab_2, %w_45)
+  %w_47 = region.escape(REST -> world, %srest_12, %w_46)
+  %w_48 = region.escape(RLE -> world, %srle_3, %w_47)
+  %w_49 = region.escape(RTA -> world, %srta_6, %w_48)
+  %w_50 = region.escape(RMT -> world, %srmt_9, %w_49)
+  %w_51 = region.escape(RG -> world, %srg_6, %w_50)
+  %w_52 = region.escape(RJ -> world, %srj_2, %w_51)
+  %w_53 = region.escape(RX -> world, %srx_6, %w_52)
+  return (%cod_9, %scfg_24, %sr_8, %sf_7, %se_11, %w_53)
+}
+
+; --- Las filas de una vuelta
+; Lo que cambia en las mesas de `sv_atiende` según el modelo `cual`: su reparto, cuántos números lleva cada fila entre capa y capa, y las palabras donde se
+; dejan el embedding y los n-gramas de una.
+fn s4_sitio<CFG, SIT>(cual: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, mut, u64<wrap>>, ssit: st<SIT>) -> (ssit': st<SIT>)
+where disjoint(CFG, SIT)
+{
+  %si = u64.eq(cual, 2:u64<wrap>)
+  %ssit_4 = gamma(%si, then = {
+    %ssit_2 = call q4_sitio<CFG, SIT>(cfg, sitio, ssit)
+    yield %ssit_2
+  }, else = {
+    %ssit_3 = call q35_pasada_sitio<CFG, SIT>(cfg, sitio, ssit)
+    yield %ssit_3
+  })
+  return (%ssit_4)
+}
+
+fn s4_ancho<CFG>(cual: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = u64.eq(cual, 2:u64<wrap>)
+  %n_5 = gamma(%n, then = {
+    %n_2 = cast<u64<wrap>>(cfg[1:u64<wrap>])
+    %n_3 = u64.mul<wrap>(4:u64<wrap>, %n_2)
+    yield %n_3
+  }, else = {
+    %n_4 = cast<u64<wrap>>(cfg[1:u64<wrap>])
+    yield %n_4
+  })
+  return (%n_5)
+}
+
+fn s4_palabras<CFG>(cual: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = u64.eq(cual, 2:u64<wrap>)
+  %n_6 = gamma(%n, then = {
+    %n_2 = cast<u64<wrap>>(cfg[1:u64<wrap>])
+    %n_3 = cast<u64<wrap>>(cfg[44:u64<wrap>])
+    %n_4 = u64.add<wrap>(%n_2, %n_3)
+    %n_5 = u64.shr<wrap>(%n_4, 1:u64<wrap>)
+    yield %n_5
+  }, else = {
+    yield 1:u64<wrap>
+  })
+  return (%n_6)
+}
+
+; Trae a `gq` lo que hace falta del token t cuando los dos de antes son s1 y s2: su embedding y las filas de sus bigramas y de sus trigramas.
+fn s4_lee<CFG, MT, GQ>(cfg: slice<CFG, shr, u64<wrap>>, mt: slice<MT, shr, u32<wrap>>, t: u64<wrap>, s1: u64<wrap>, s2: u64<wrap>, gq: slice<GQ, mut, u32<wrap>>, sgq: st<GQ>, w: st<world>) -> (err: u64<wrap>, sgq': st<GQ>, w': st<world>)
+where disjoint(CFG, MT, GQ)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%b, %srb) = region.view<GQ -> RB, u8<wrap>>(gq, sgq)
+  %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %base = cast<u64<wrap>>(cfg[62:u64<wrap>])
+  %hpn = cast<u64<wrap>>(cfg[56:u64<wrap>])
+  %an = cast<u64<wrap>>(cfg[55:u64<wrap>])
+  %filas = cast<u64<wrap>>(cfg[58:u64<wrap>])
+  %a = cast<u64<wrap>>(cfg[60:u64<wrap>])
+  %a_2 = cast<u64<wrap>>(mt[%a])
+  %a_3 = cast<u64<wrap>>(cfg[61:u64<wrap>])
+  %a_4 = u64.mul<wrap>(2:u64<wrap>, %dim)
+  %a_5 = u64.mul<wrap>(%a_4, t)
+  %a_6 = u64.add<wrap>(%a_3, %a_5)
+  %a_7 = u64.mul<wrap>(2:u64<wrap>, %dim)
+  (%err, %srb_2, %w_2) = call cu_lee<RB>(%a_2, %a_6, %a_7, %b, 0:u64<wrap>, %srb, %w0)
+  %big = cast<u64<wrap>>(cfg[%base])
+  %big_2 = u64.mul<wrap>(t, %big)
+  %big_3 = u64.add<wrap>(%base, 1:u64<wrap>)
+  %big_4 = cast<u64<wrap>>(cfg[%big_3])
+  %big_5 = u64.mul<wrap>(s1, %big_4)
+  %big_6 = u64.xor(%big_2, %big_5)
+  %tri = u64.add<wrap>(%base, 2:u64<wrap>)
+  %tri_2 = cast<u64<wrap>>(cfg[%tri])
+  %tri_3 = u64.mul<wrap>(s2, %tri_2)
+  %tri_4 = u64.xor(%big_6, %tri_3)
+  %v = u64.mul<wrap>(2:u64<wrap>, %hpn)
+  (%err_4, %w_5, %srb_5) = theta_while(max = %v, init = (%err, %w_2, %srb_2)) |%h, (%err_2, %w_3, %srb_3)| {
+    %v_2 = u64.lt(%h, %hpn)
+    %v_3 = select(%v_2, %big_6, %tri_4)
+    %i = u64.add<wrap>(%base, 3:u64<wrap>)
+    %i_2 = u64.add<wrap>(%i, %h)
+    %i_3 = cast<u64<wrap>>(cfg[%i_2])
+    %i_4 = u64.rem<wrap>(%v_3, %i_3)
+    %i_5 = u64.add<wrap>(%base, 3:u64<wrap>)
+    %i_6 = u64.mul<wrap>(2:u64<wrap>, %hpn)
+    %i_7 = u64.add<wrap>(%i_5, %i_6)
+    %i_8 = u64.add<wrap>(%i_7, %h)
+    %i_9 = cast<u64<wrap>>(cfg[%i_8])
+    %i_10 = u64.add<wrap>(%i_4, %i_9)
+    %q = u64.add<wrap>(%base, 3:u64<wrap>)
+    %q_2 = u64.mul<wrap>(4:u64<wrap>, %hpn)
+    %q_3 = u64.add<wrap>(%q, %q_2)
+    %q_4 = u64.div<wrap>(%i_10, %filas)
+    %q_5 = u64.mul<wrap>(2:u64<wrap>, %q_4)
+    %q_6 = u64.add<wrap>(%q_3, %q_5)
+    %a_8 = cast<u64<wrap>>(cfg[%q_6])
+    %a_9 = cast<u64<wrap>>(mt[%a_8])
+    %a_10 = u64.add<wrap>(%q_6, 1:u64<wrap>)
+    %a_11 = cast<u64<wrap>>(cfg[%a_10])
+    %a_12 = u64.mul<wrap>(2:u64<wrap>, %an)
+    %a_13 = u64.rem<wrap>(%i_10, %filas)
+    %a_14 = u64.mul<wrap>(%a_12, %a_13)
+    %a_15 = u64.add<wrap>(%a_11, %a_14)
+    %a_16 = u64.mul<wrap>(2:u64<wrap>, %an)
+    %a_17 = u64.mul<wrap>(2:u64<wrap>, %dim)
+    %a_18 = u64.mul<wrap>(2:u64<wrap>, %an)
+    %a_19 = u64.mul<wrap>(%a_18, %h)
+    %a_20 = u64.add<wrap>(%a_17, %a_19)
+    (%e1, %srb_4, %w_4) = call cu_lee<RB>(%a_9, %a_15, %a_16, %b, %a_20, %srb_3, %w_3)
+    %err_3 = u64.or(%err_2, %e1)
+    yield (continue = true, next_err_2 = %err_3, next_w_3 = %w_4, next_srb_3 = %srb_4)
+  }
+  %sgq_2 = region.unview<RB -> GQ>(%srb_5)
+  return (%err_4, %sgq_2, %w_5)
+}
+
+fn s4_empieza_lote<>(w: st<world>) -> (r: u64<wrap>, w': st<world>)
+{
+  (%r, %w_2) = foreign.call "C" osir_rt_lote_inicio(w)
+  %v = cast<u32<wrap>>(%r)
+  %v_2 = cast<u64<wrap>>(%v)
+  return (%v_2, %w_2)
+}
+
+fn s4_acaba_lote<>(w: st<world>) -> (r: u64<wrap>, w': st<world>)
+{
+  (%r, %w_2) = foreign.call "C" osir_rt_lote_fin(w)
+  %v = cast<u32<wrap>>(%r)
+  %v_2 = cast<u64<wrap>>(%v)
+  return (%v_2, %w_2)
+}
+
+; Como `sv_filas` y, con Qwen4, de una en una: cada fila elige sus expertos. `tok` y `fic`, los de `sv_vuelta`: de ahí salen los dos tokens de antes, que hacen
+; falta para los n-gramas. Cada fila es un lote de la GPU; si no puede, se repite en la CPU, que parte del mismo estado.
+fn s4_filas<E, FIL, CON, ENT, RES, FIT, EN2, COT, TAN, DON, U1, U2, CFG, SIT, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ, XA, XB, XN, KV, H, T1, T2, T3, T4, LG, MX, TOK, FIC, GQ>(nt: u64<wrap>, nj: u64<wrap>, mayor: bool, e: slice<E, mut, u64<wrap>>, fil: slice<FIL, shr, u64<wrap>>, con: slice<CON, shr, u64<wrap>>, ent: slice<ENT, shr, u32<wrap>>, res: slice<RES, mut, u64<wrap>>, fit: slice<FIT, mut, u64<wrap>>, en2: slice<EN2, mut, u32<wrap>>, cot: slice<COT, mut, u64<wrap>>, tan: slice<TAN, mut, u64<wrap>>, don: slice<DON, mut, u64<wrap>>, u1: slice<U1, mut, u64<wrap>>, u2: slice<U2, mut, u64<wrap>>, cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>, eps: f32<ieee754>, qe: f32<ieee754>, es: f32<ieee754>, mult: f32<ieee754>, topa: f32<ieee754>, pq: slice<PQ, shr, u32<wrap>>, pb: slice<PB, shr, u8<wrap>>, ps: slice<PS, shr, f32<ieee754>>, pz: slice<PZ, shr, u8<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, pv: slice<PV, shr, f32<ieee754>>, gp: slice<GP, shr, f16<ieee754>>, gz: slice<GZ, shr, f16<ieee754>>, xq: slice<XQ, shr, u32<wrap>>, xs: slice<XS, shr, f16<ieee754>>, xz: slice<XZ, shr, f16<ieee754>>, xa: slice<XA, mut, f32<ieee754>>, xb: slice<XB, mut, f32<ieee754>>, xn: slice<XN, mut, f32<ieee754>>, kv: slice<KV, mut, f16<ieee754>>, h: slice<H, mut, f32<ieee754>>, t1: slice<T1, mut, f32<ieee754>>, t2: slice<T2, mut, f32<ieee754>>, t3: slice<T3, mut, f32<ieee754>>, t4: slice<T4, mut, f32<ieee754>>, lg: slice<LG, mut, f32<ieee754>>, mx: slice<MX, mut, f32<ieee754>>, tok: slice<TOK, shr, u32<wrap>>, fic: slice<FIC, shr, u64<wrap>>, gq: slice<GQ, mut, u32<wrap>>, se: st<E>, sres: st<RES>, sfit: st<FIT>, sen2: st<EN2>, scot: st<COT>, stan: st<TAN>, sdon: st<DON>, su1: st<U1>, su2: st<U2>, sxa: st<XA>, sxb: st<XB>, sxn: st<XN>, skv: st<KV>, sh: st<H>, st1: st<T1>, st2: st<T2>, st3: st<T3>, st4: st<T4>, slg: st<LG>, smx: st<MX>, sgq: st<GQ>, w: st<world>) -> (hay: bool, se': st<E>, sres': st<RES>, sfit': st<FIT>, sen2': st<EN2>, scot': st<COT>, stan': st<TAN>, sdon': st<DON>, su1': st<U1>, su2': st<U2>, sxa': st<XA>, sxb': st<XB>, sxn': st<XN>, skv': st<KV>, sh': st<H>, st1': st<T1>, st2': st<T2>, st3': st<T3>, st4': st<T4>, slg': st<LG>, smx': st<MX>, sgq': st<GQ>, w': st<world>)
+where disjoint(E, FIL, CON, ENT, RES, FIT, EN2, COT, TAN, DON, U1, U2, CFG, SIT, PQ, PS, PZ, MT, PV, GP, GZ, XQ, XS, XZ, XA, XB, XN, KV, H, T1, T2, T3, T4, LG, MX, TOK, FIC, GQ), disjoint(PB, E), disjoint(PB, FIL), disjoint(PB, CON), disjoint(PB, ENT), disjoint(PB, RES), disjoint(PB, FIT), disjoint(PB, EN2), disjoint(PB, COT), disjoint(PB, TAN), disjoint(PB, DON), disjoint(PB, U1), disjoint(PB, U2), disjoint(PB, CFG), disjoint(PB, SIT), disjoint(PB, PS), disjoint(PB, PZ), disjoint(PB, MT), disjoint(PB, PV), disjoint(PB, GP), disjoint(PB, GZ), disjoint(PB, XQ), disjoint(PB, XS), disjoint(PB, XZ), disjoint(PB, XA), disjoint(PB, XB), disjoint(PB, XN), disjoint(PB, KV), disjoint(PB, H), disjoint(PB, T1), disjoint(PB, T2), disjoint(PB, T3), disjoint(PB, T4), disjoint(PB, LG), disjoint(PB, MX), disjoint(PB, TOK), disjoint(PB, FIC), disjoint(PB, GQ), disjoint(PH, E), disjoint(PH, FIL), disjoint(PH, CON), disjoint(PH, ENT), disjoint(PH, RES), disjoint(PH, FIT), disjoint(PH, EN2), disjoint(PH, COT), disjoint(PH, TAN), disjoint(PH, DON), disjoint(PH, U1), disjoint(PH, U2), disjoint(PH, CFG), disjoint(PH, SIT), disjoint(PH, PS), disjoint(PH, PZ), disjoint(PH, MT), disjoint(PH, PV), disjoint(PH, GP), disjoint(PH, GZ), disjoint(PH, XQ), disjoint(PH, XS), disjoint(PH, XZ), disjoint(PH, XA), disjoint(PH, XB), disjoint(PH, XN), disjoint(PH, KV), disjoint(PH, H), disjoint(PH, T1), disjoint(PH, T2), disjoint(PH, T3), disjoint(PH, T4), disjoint(PH, LG), disjoint(PH, MX), disjoint(PH, TOK), disjoint(PH, FIC), disjoint(PH, GQ), disjoint(PF, E), disjoint(PF, FIL), disjoint(PF, CON), disjoint(PF, ENT), disjoint(PF, RES), disjoint(PF, FIT), disjoint(PF, EN2), disjoint(PF, COT), disjoint(PF, TAN), disjoint(PF, DON), disjoint(PF, U1), disjoint(PF, U2), disjoint(PF, CFG), disjoint(PF, SIT), disjoint(PF, PS), disjoint(PF, PZ), disjoint(PF, MT), disjoint(PF, PV), disjoint(PF, GP), disjoint(PF, GZ), disjoint(PF, XQ), disjoint(PF, XS), disjoint(PF, XZ), disjoint(PF, XA), disjoint(PF, XB), disjoint(PF, XN), disjoint(PF, KV), disjoint(PF, H), disjoint(PF, T1), disjoint(PF, T2), disjoint(PF, T3), disjoint(PF, T4), disjoint(PF, LG), disjoint(PF, MX), disjoint(PF, TOK), disjoint(PF, FIC), disjoint(PF, GQ)
+{
+  (%si, %se_2) = load<E>(e, 37:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 2:u64<wrap>)
+  (%hay_2, %se_13, %sres_3, %sfit_3, %sen2_11, %scot_3, %stan_3, %sdon_11, %su1_3, %su2_3, %sxa_11, %sxb_11, %sxn_11, %skv_11, %sh_11, %st1_11, %st2_11, %st3_11, %st4_11, %slg_17, %smx_17, %sgq_12, %w_15) = gamma(%si_2, then = {
+    (%hay, %se_3, %sres_2, %sfit_2, %sen2_2, %scot_2, %stan_2, %sdon_2, %su1_2, %su2_2, %sxa_2, %sxb_2, %sxn_2, %skv_2, %sh_2, %st1_2, %st2_2, %st3_2, %st4_2, %slg_2, %smx_2, %w_2) = call sv_filas<E, FIL, CON, ENT, RES, FIT, EN2, COT, TAN, DON, U1, U2, CFG, SIT, PQ, PB, PS, PZ, PH, PF, MT, PV, GP, GZ, XQ, XS, XZ, XA, XB, XN, KV, H, T1, T2, T3, T4, LG, MX>(nt, nj, mayor, e, fil, con, ent, res, fit, en2, cot, tan, don, u1, u2, cfg, sitio, eps, qe, es, mult, topa, pq, pb, ps, pz, ph, pf, mt, pv, gp, gz, xq, xs, xz, xa, xb, xn, kv, h, t1, t2, t3, t4, lg, mx, %se_2, sres, sfit, sen2, scot, stan, sdon, su1, su2, sxa, sxb, sxn, skv, sh, st1, st2, st3, st4, slg, smx, w)
+    yield (%hay, %se_3, %sres_2, %sfit_2, %sen2_2, %scot_2, %stan_2, %sdon_2, %su1_2, %su2_2, %sxa_2, %sxb_2, %sxn_2, %skv_2, %sh_2, %st1_2, %st2_2, %st3_2, %st4_2, %slg_2, %smx_2, sgq, %w_2)
+  }, else = {
+    %voc = cast<u64<wrap>>(cfg[13:u64<wrap>])
+    %tr = u64.add<wrap>(%voc, 63:u64<wrap>)
+    %tr_2 = u64.shr<wrap>(%tr, 6:u64<wrap>)
+    %eos = cast<u64<wrap>>(cfg[59:u64<wrap>])
+    (%gpu, %se_4) = load<E>(e, 8:u64<wrap>, %se_2)
+    %gpu_2 = u64.eq(%gpu, 0:u64<wrap>)
+    %z = slice.sub(en2, 0:u64<wrap>, 64:u64<wrap>)
+    (%se_12, %sen2_10, %sdon_10, %sxa_10, %sxb_10, %sxn_10, %skv_10, %sh_10, %st1_10, %st2_10, %st3_10, %st4_10, %slg_16, %smx_16, %sgq_11, %w_14) = theta_while(max = nt, init = (%se_4, sen2, sdon, sxa, sxb, sxn, skv, sh, st1, st2, st3, st4, slg, smx, sgq, w)) |%i, (%se_5, %sen2_3, %sdon_3, %sxa_3, %sxb_3, %sxn_3, %skv_3, %sh_3, %st1_3, %st2_3, %st3_3, %st4_3, %slg_3, %smx_3, %sgq_2, %w_3)| {
+      %c = u64.mul<wrap>(2:u64<wrap>, %i)
+      %c_2 = cast<u64<wrap>>(fil[%c])
+      %pos = u64.mul<wrap>(2:u64<wrap>, %i)
+      %pos_2 = u64.add<wrap>(%pos, 1:u64<wrap>)
+      %pos_3 = cast<u64<wrap>>(fil[%pos_2])
+      %a = u64.mul<wrap>(16:u64<wrap>, %c_2)
+      %a_2 = u64.add<wrap>(%a, 10:u64<wrap>)
+      %a_3 = cast<u64<wrap>>(fic[%a_2])
+      (%a_4, %se_6) = load<E>(e, 3:u64<wrap>, %se_5)
+      %a_5 = u64.mul<wrap>(%a_3, %a_4)
+      %a_6 = u64.add<wrap>(%a_5, %pos_3)
+      (%j_3, %que_4) = theta_while(max = nj, init = (0:u64<wrap>, 0:u64<wrap>)) |%k, (%j, %que)| {
+        %si_3 = cast<u64<wrap>>(con[%k])
+        %si_4 = u64.eq(%si_3, %i)
+        (%j_2, %que_3) = gamma(%si_4, then = {
+          %que_2 = select(mayor, 9:u64<wrap>, 1:u64<wrap>)
+          yield (%k, %que_2)
+        }, else = {
+          yield (%j, %que)
+        })
+        yield (continue = true, next_j = %j_2, next_que = %que_3)
+      }
+      %si_5 = u64.ge(%pos_3, 1:u64<wrap>)
+      %s1_3 = gamma(%si_5, then = {
+        %s1 = u64.sub<wrap>(%a_6, 1:u64<wrap>)
+        %s1_2 = cast<u64<wrap>>(tok[%s1])
+        yield %s1_2
+      }, else = {
+        yield %eos
+      })
+      %si_6 = u64.ge(%pos_3, 2:u64<wrap>)
+      %si_7 = u64.ne(%s1_3, %eos)
+      %si_8 = bool.and(%si_6, %si_7)
+      %s2_3 = gamma(%si_8, then = {
+        %s2 = u64.sub<wrap>(%a_6, 2:u64<wrap>)
+        %s2_2 = cast<u64<wrap>>(tok[%s2])
+        yield %s2_2
+      }, else = {
+        yield %eos
+      })
+      %v = u64.mul<wrap>(%j_3, %voc)
+      %z_2 = slice.sub(lg, %v, %voc)
+      %v_2 = u64.mul<wrap>(%j_3, %tr_2)
+      %z_3 = slice.sub(mx, %v_2, %tr_2)
+      %v_3 = u64.mul<wrap>(8:u64<wrap>, %c_2)
+      %z_4 = slice.sub(don, %v_3, 8:u64<wrap>)
+      %a_7 = cast<u64<wrap>>(tok[%a_6])
+      (%si_9, %sgq_3, %w_4) = call s4_lee<CFG, MT, GQ>(cfg, mt, %a_7, %s1_3, %s2_3, gq, %sgq_2, %w_3)
+      %si_10 = u64.ne(%si_9, 0:u64<wrap>)
+      (%se_11, %sen2_9, %sdon_9, %sxa_9, %sxb_9, %sxn_9, %skv_9, %sh_9, %st1_9, %st2_9, %st3_9, %st4_9, %slg_15, %smx_15, %sgq_10, %w_13) = gamma(%si_10, then = {
+        ; Sin sus filas no hay token: los logits que no son números paran la conversación.
+        %si_11 = u64.ne(%que_4, 0:u64<wrap>)
+        (%slg_7, %smx_7) = gamma(%si_11, then = {
+          %slg_6 = theta_while(max = %voc, init = %slg_3) |%k_2, %slg_4| {
+            %u = cast<u32<wrap>>(2143289344:u64<wrap>)
+            %v_4 = f32.from_bits<ieee754>(%u)
+            %slg_5 = store<LG>(%z_2, %k_2, %v_4, %slg_4)
+            yield (continue = true, next_acc = %slg_5)
+          }
+          %smx_6 = theta_while(max = %tr_2, init = %smx_3) |%k_3, %smx_4| {
+            %u_2 = cast<u32<wrap>>(2143289344:u64<wrap>)
+            %v_5 = f32.from_bits<ieee754>(%u_2)
+            %smx_5 = store<MX>(%z_3, %k_3, %v_5, %smx_4)
+            yield (continue = true, next_acc = %smx_5)
+          }
+          yield (%slg_6, %smx_6)
+        }, else = {
+          yield (%slg_3, %smx_3)
+        })
+        yield (%se_6, %sen2_3, %sdon_3, %sxa_3, %sxb_3, %sxn_3, %skv_3, %sh_3, %st1_3, %st2_3, %st3_3, %st4_3, %slg_7, %smx_7, %sgq_3, %w_4)
+      }, else = {
+        (%falta_4, %se_10, %sen2_6, %sdon_6, %sxa_6, %sxb_6, %sxn_6, %skv_6, %sh_6, %st1_6, %st2_6, %st3_6, %st4_6, %slg_12, %smx_12, %sgq_7, %w_12) = gamma(%gpu_2, then = {
+          (%sgq_4, %w_5) = call sv_cambia<GQ>(gq, %sgq_3, %w_4)
+          (%si_12, %w_6) = call s4_empieza_lote(%w_5)
+          %si_13 = u64.eq(%si_12, 0:u64<wrap>)
+          (%falta_3, %sen2_5, %sdon_5, %sxa_5, %sxb_5, %sxn_5, %skv_5, %sh_5, %st1_5, %st2_5, %st3_5, %st4_5, %slg_11, %smx_11, %sgq_6, %w_11) = gamma(%si_13, then = {
+            (%sen2_4, %sxa_4, %sxb_4, %sxn_4, %skv_4, %sh_4, %st1_4, %st2_4, %st3_4, %st4_4, %slg_8, %smx_8, %sdon_4, %sgq_5) = call q4_fila<CFG, SIT, DON, GQ, PQ, GP, GZ, PH, PV, EN2, XA, XB, XN, KV, H, T1, T2, T3, T4, LG, MX>(%que_4, %pos_3, eps, qe, es, cfg, sitio, %z_4, gq, pq, gp, gz, ph, pv, %z, xa, xb, xn, kv, h, t1, t2, t3, t4, %z_2, %z_3, %sen2_3, %sxa_3, %sxb_3, %sxn_3, %skv_3, %sh_3, %st1_3, %st2_3, %st3_3, %st4_3, %slg_3, %smx_3) lend(%sdon_3, %sgq_4)
+            (%falta, %w_7) = call s4_acaba_lote(%w_6)
+            %falta_2 = u64.ne(%falta, 0:u64<wrap>)
+            %si_14 = u64.ne(%que_4, 0:u64<wrap>)
+            (%slg_10, %smx_10, %w_10) = gamma(%si_14, then = {
+              (%slg_9, %w_8) = call sv_trae<LG>(lg, %slg_8, %w_7)
+              (%smx_9, %w_9) = call sv_trae<MX>(mx, %smx_8, %w_8)
+              yield (%slg_9, %smx_9, %w_9)
+            }, else = {
+              yield (%slg_8, %smx_8, %w_7)
+            })
+            yield (%falta_2, %sen2_4, %sdon_4, %sxa_4, %sxb_4, %sxn_4, %skv_4, %sh_4, %st1_4, %st2_4, %st3_4, %st4_4, %slg_10, %smx_10, %sgq_5, %w_10)
+          }, else = {
+            yield (true, %sen2_3, %sdon_3, %sxa_3, %sxb_3, %sxn_3, %skv_3, %sh_3, %st1_3, %st2_3, %st3_3, %st4_3, %slg_3, %smx_3, %sgq_4, %w_6)
+          })
+          %se_9 = gamma(%falta_3, then = {
+            (%v_6, %se_7) = load<E>(e, 21:u64<wrap>, %se_6)
+            %v_7 = u64.add<wrap>(%v_6, 1:u64<wrap>)
+            %se_8 = store<E>(e, 21:u64<wrap>, %v_7, %se_7)
+            yield %se_8
+          }, else = {
+            yield %se_6
+          })
+          yield (%falta_3, %se_9, %sen2_5, %sdon_5, %sxa_5, %sxb_5, %sxn_5, %skv_5, %sh_5, %st1_5, %st2_5, %st3_5, %st4_5, %slg_11, %smx_11, %sgq_6, %w_11)
+        }, else = {
+          yield (true, %se_6, %sen2_3, %sdon_3, %sxa_3, %sxb_3, %sxn_3, %skv_3, %sh_3, %st1_3, %st2_3, %st3_3, %st4_3, %slg_3, %smx_3, %sgq_3, %w_4)
+        })
+        (%sen2_8, %sdon_8, %sxa_8, %sxb_8, %sxn_8, %skv_8, %sh_8, %st1_8, %st2_8, %st3_8, %st4_8, %slg_14, %smx_14, %sgq_9) = gamma(%falta_4, then = {
+          (%sen2_7, %sxa_7, %sxb_7, %sxn_7, %skv_7, %sh_7, %st1_7, %st2_7, %st3_7, %st4_7, %slg_13, %smx_13, %sdon_7, %sgq_8) = call q4_fila<CFG, SIT, DON, GQ, PQ, GP, GZ, PH, PV, EN2, XA, XB, XN, KV, H, T1, T2, T3, T4, LG, MX>(%que_4, %pos_3, eps, qe, es, cfg, sitio, %z_4, gq, pq, gp, gz, ph, pv, %z, xa, xb, xn, kv, h, t1, t2, t3, t4, %z_2, %z_3, %sen2_6, %sxa_6, %sxb_6, %sxn_6, %skv_6, %sh_6, %st1_6, %st2_6, %st3_6, %st4_6, %slg_12, %smx_12) lend(%sdon_6, %sgq_7)
+          yield (%sen2_7, %sdon_7, %sxa_7, %sxb_7, %sxn_7, %skv_7, %sh_7, %st1_7, %st2_7, %st3_7, %st4_7, %slg_13, %smx_13, %sgq_8)
+        }, else = {
+          yield (%sen2_6, %sdon_6, %sxa_6, %sxb_6, %sxn_6, %skv_6, %sh_6, %st1_6, %st2_6, %st3_6, %st4_6, %slg_12, %smx_12, %sgq_7)
+        })
+        yield (%se_10, %sen2_8, %sdon_8, %sxa_8, %sxb_8, %sxn_8, %skv_8, %sh_8, %st1_8, %st2_8, %st3_8, %st4_8, %slg_14, %smx_14, %sgq_9, %w_12)
+      })
+      yield (continue = true, next_se_5 = %se_11, next_sen2_3 = %sen2_9, next_sdon_3 = %sdon_9, next_sxa_3 = %sxa_9, next_sxb_3 = %sxb_9, next_sxn_3 = %sxn_9, next_skv_3 = %skv_9, next_sh_3 = %sh_9, next_st1_3 = %st1_9, next_st2_3 = %st2_9, next_st3_3 = %st3_9, next_st4_3 = %st4_9, next_slg_3 = %slg_15, next_smx_3 = %smx_15, next_sgq_2 = %sgq_10, next_w_3 = %w_13)
+    }
+    yield (mayor, %se_12, sres, sfit, %sen2_10, scot, stan, %sdon_10, su1, su2, %sxa_10, %sxb_10, %sxn_10, %skv_10, %sh_10, %st1_10, %st2_10, %st3_10, %st4_10, %slg_16, %smx_16, %sgq_11, %w_14)
+  })
+  return (%hay_2, %se_13, %sres_3, %sfit_3, %sen2_11, %scot_3, %stan_3, %sdon_11, %su1_3, %su2_3, %sxa_11, %sxb_11, %sxn_11, %skv_11, %sh_11, %st1_11, %st2_11, %st3_11, %st4_11, %slg_17, %smx_17, %sgq_12, %w_15)
+}

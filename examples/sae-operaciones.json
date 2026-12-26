@@ -1,0 +1,318 @@
+{
+  "descubrimiento": [
+    {
+      "suma": "1+3=",
+      "resta": "1-3=",
+      "multiplicación": "1*3="
+    },
+    {
+      "suma": "5+0=",
+      "resta": "5-0=",
+      "multiplicación": "5*0="
+    },
+    {
+      "suma": "8+7=",
+      "resta": "8-7=",
+      "multiplicación": "8*7="
+    },
+    {
+      "suma": "9+8=",
+      "resta": "9-8=",
+      "multiplicación": "9*8="
+    },
+    {
+      "suma": "3+5=",
+      "resta": "3-5=",
+      "multiplicación": "3*5="
+    },
+    {
+      "suma": "0+9=",
+      "resta": "0-9=",
+      "multiplicación": "0*9="
+    },
+    {
+      "suma": "4+6=",
+      "resta": "4-6=",
+      "multiplicación": "4*6="
+    },
+    {
+      "suma": "8+3=",
+      "resta": "8-3=",
+      "multiplicación": "8*3="
+    },
+    {
+      "suma": "2+0=",
+      "resta": "2-0=",
+      "multiplicación": "2*0="
+    },
+    {
+      "suma": "5+7=",
+      "resta": "5-7=",
+      "multiplicación": "5*7="
+    },
+    {
+      "suma": "9+4=",
+      "resta": "9-4=",
+      "multiplicación": "9*4="
+    },
+    {
+      "suma": "6+8=",
+      "resta": "6-8=",
+      "multiplicación": "6*8="
+    }
+  ],
+  "calibracion": [
+    {
+      "suma": "0+5=",
+      "resta": "0-5=",
+      "multiplicación": "0*5="
+    },
+    {
+      "suma": "7+9=",
+      "resta": "7-9=",
+      "multiplicación": "7*9="
+    },
+    {
+      "suma": "1+6=",
+      "resta": "1-6=",
+      "multiplicación": "1*6="
+    },
+    {
+      "suma": "9+0=",
+      "resta": "9-0=",
+      "multiplicación": "9*0="
+    },
+    {
+      "suma": "2+7=",
+      "resta": "2-7=",
+      "multiplicación": "2*7="
+    },
+    {
+      "suma": "6+4=",
+      "resta": "6-4=",
+      "multiplicación": "6*4="
+    },
+    {
+      "suma": "0+1=",
+      "resta": "0-1=",
+      "multiplicación": "0*1="
+    },
+    {
+      "suma": "3+8=",
+      "resta": "3-8=",
+      "multiplicación": "3*8="
+    },
+    {
+      "suma": "7+5=",
+      "resta": "7-5=",
+      "multiplicación": "7*5="
+    },
+    {
+      "suma": "4+9=",
+      "resta": "4-9=",
+      "multiplicación": "4*9="
+    },
+    {
+      "suma": "6+0=",
+      "resta": "6-0=",
+      "multiplicación": "6*0="
+    },
+    {
+      "suma": "9+7=",
+      "resta": "9-7=",
+      "multiplicación": "9*7="
+    }
+  ],
+  "reserva": [
+    {
+      "suma": "7 + 1 =",
+      "resta": "7 - 1 =",
+      "multiplicación": "7 * 1 ="
+    },
+    {
+      "suma": "0 + 8 =",
+      "resta": "0 - 8 =",
+      "multiplicación": "0 * 8 ="
+    },
+    {
+      "suma": "4 + 5 =",
+      "resta": "4 - 5 =",
+      "multiplicación": "4 * 5 ="
+    },
+    {
+      "suma": "5 + 6 =",
+      "resta": "5 - 6 =",
+      "multiplicación": "5 * 6 ="
+    },
+    {
+      "suma": "3 + 0 =",
+      "resta": "3 - 0 =",
+      "multiplicación": "3 * 0 ="
+    },
+    {
+      "suma": "6 + 7 =",
+      "resta": "6 - 7 =",
+      "multiplicación": "6 * 7 ="
+    },
+    {
+      "suma": "0 + 4 =",
+      "resta": "0 - 4 =",
+      "multiplicación": "0 * 4 ="
+    },
+    {
+      "suma": "7 + 8 =",
+      "resta": "7 - 8 =",
+      "multiplicación": "7 * 8 ="
+    },
+    {
+      "suma": "8 + 9 =",
+      "resta": "8 - 9 =",
+      "multiplicación": "8 * 9 ="
+    },
+    {
+      "suma": "2 + 6 =",
+      "resta": "2 - 6 =",
+      "multiplicación": "2 * 6 ="
+    },
+    {
+      "suma": "0 + 0 =",
+      "resta": "0 - 0 =",
+      "multiplicación": "0 * 0 ="
+    },
+    {
+      "suma": "3 + 7 =",
+      "resta": "3 - 7 =",
+      "multiplicación": "3 * 7 ="
+    },
+    {
+      "suma": "7 + 4 =",
+      "resta": "7 - 4 =",
+      "multiplicación": "7 * 4 ="
+    },
+    {
+      "suma": "4 + 8 =",
+      "resta": "4 - 8 =",
+      "multiplicación": "4 * 8 ="
+    },
+    {
+      "suma": "8 + 5 =",
+      "resta": "8 - 5 =",
+      "multiplicación": "8 * 5 ="
+    },
+    {
+      "suma": "5 + 9 =",
+      "resta": "5 - 9 =",
+      "multiplicación": "5 * 9 ="
+    }
+  ],
+  "controles": [
+    {
+      "asterisco": "7 * 0 =",
+      "aspa": "7 × 0 =",
+      "palabra": "7 por 0 =",
+      "letras": "h * a ="
+    },
+    {
+      "asterisco": "0 * 7 =",
+      "aspa": "0 × 7 =",
+      "palabra": "0 por 7 =",
+      "letras": "a * h ="
+    },
+    {
+      "asterisco": "8 * 1 =",
+      "aspa": "8 × 1 =",
+      "palabra": "8 por 1 =",
+      "letras": "i * b ="
+    },
+    {
+      "asterisco": "1 * 8 =",
+      "aspa": "1 × 8 =",
+      "palabra": "1 por 8 =",
+      "letras": "b * i ="
+    },
+    {
+      "asterisco": "5 * 5 =",
+      "aspa": "5 × 5 =",
+      "palabra": "5 por 5 =",
+      "letras": "f * f ="
+    },
+    {
+      "asterisco": "9 * 2 =",
+      "aspa": "9 × 2 =",
+      "palabra": "9 por 2 =",
+      "letras": "j * c ="
+    },
+    {
+      "asterisco": "2 * 9 =",
+      "aspa": "2 × 9 =",
+      "palabra": "2 por 9 =",
+      "letras": "c * j ="
+    },
+    {
+      "asterisco": "6 * 6 =",
+      "aspa": "6 × 6 =",
+      "palabra": "6 por 6 =",
+      "letras": "g * g ="
+    },
+    {
+      "asterisco": "0 * 3 =",
+      "aspa": "0 × 3 =",
+      "palabra": "0 por 3 =",
+      "letras": "a * d ="
+    },
+    {
+      "asterisco": "4 * 0 =",
+      "aspa": "4 × 0 =",
+      "palabra": "4 por 0 =",
+      "letras": "e * a ="
+    },
+    {
+      "asterisco": "7 * 7 =",
+      "aspa": "7 × 7 =",
+      "palabra": "7 por 7 =",
+      "letras": "h * h ="
+    },
+    {
+      "asterisco": "5 * 1 =",
+      "aspa": "5 × 1 =",
+      "palabra": "5 por 1 =",
+      "letras": "f * b ="
+    },
+    {
+      "asterisco": "8 * 8 =",
+      "aspa": "8 × 8 =",
+      "palabra": "8 por 8 =",
+      "letras": "i * i ="
+    },
+    {
+      "asterisco": "6 * 2 =",
+      "aspa": "6 × 2 =",
+      "palabra": "6 por 2 =",
+      "letras": "g * c ="
+    },
+    {
+      "asterisco": "9 * 9 =",
+      "aspa": "9 × 9 =",
+      "palabra": "9 por 9 =",
+      "letras": "j * j ="
+    },
+    {
+      "asterisco": "3 * 6 =",
+      "aspa": "3 × 6 =",
+      "palabra": "3 por 6 =",
+      "letras": "d * g ="
+    },
+    {
+      "asterisco": "1 * 0 =",
+      "aspa": "1 × 0 =",
+      "palabra": "1 por 0 =",
+      "letras": "b * a ="
+    },
+    {
+      "asterisco": "4 * 7 =",
+      "aspa": "4 × 7 =",
+      "palabra": "4 por 7 =",
+      "letras": "e * h ="
+    }
+  ]
+}

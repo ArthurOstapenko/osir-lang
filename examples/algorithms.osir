@@ -1,0 +1,14 @@
+module example.algorithms v1
+tensor prefix = scan(sum,u64)
+tensor offsets = scan(sum,u32,exclusive)
+tensor product = scan(product,f32)
+tensor parity = scan(xor,u8)
+tensor packed = contract_tensor(specialize(4,4),invariant(weights,2))
+schedule lookahead { prefetch(w,16) }
+tensor compact using lookahead = contract_tensor(specialize(4,2),sparse<ell,2>)
+schedule local { reuse(scalars) }
+schedule changes { delta(edits,4096) reuse(scalars) }
+stage activation(a) = add(gelu(a),a)
+pipeline plain using local = graph(8) { y = activation(x) output(y) }
+pipeline cached using changes = graph(8) { y = activation(x) output(y) }
+pipeline choose = dispatch(rows(16),plain,cached)

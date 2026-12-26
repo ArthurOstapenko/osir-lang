@@ -1,0 +1,9 @@
+module example.tail v1
+schedule local { reuse(buffers) }
+schedule overwrite { reuse(inplace) }
+schedule fusion { reuse(common) reuse(scalars) }
+schedule best { autotune(algorithms(local,overwrite,fusion),rows(1,128,4096,129,1),objective(p95)) }
+pipeline run using best = graph(8) {
+    a = add(x,x) b = mul(a,x) c = sub(b,x)
+    d = add(c,a) e = mul(d,x) y = add(e,x) output(y)
+}

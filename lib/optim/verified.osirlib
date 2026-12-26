@@ -1,0 +1,7 @@
+; One symbolic argument can feed multiple consumers without re-evaluation.
+stage twice(v) = add(v,v)
+stage residual_pair(p,v) = add(add(p,v),p)
+rewrite paired_softmax = add(softmax(x),softmax(x)) -> twice(softmax(x))
+rewrite residual_gelu = add(add(gelu(x),v),gelu(x)) -> residual_pair(gelu(x),v)
+rewrite nested_relu = gelu(relu(relu(x))) -> gelu(relu(x))
+schedule simplify_rows { rewrite(nested_relu, residual_gelu, paired_softmax) }

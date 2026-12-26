@@ -1,0 +1,8 @@
+module decide.relative v1
+
+; Tablas FP32: x = P2C [12,512,L], c2p = [12,R,512].
+tensor decide_mask = graph(512) {
+    mask = relative_bias(x, 12, 64)
+    gather(mask, rows)
+    require_selected(mask)
+}

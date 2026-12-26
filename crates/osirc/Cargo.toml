@@ -1,0 +1,22 @@
+[package]
+name = "osirc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+tempfile = "3"
+osir-core = { path = "../osir-core" }
+osir-verify = { path = "../osir-verify" }
+osir-opt = { path = "../osir-opt" }
+osir-eval = { path = "../osir-eval" }
+osir-run = { path = "../osir-run" }
+osir-plan = { path = "../osir-plan" }
+osir-llvm = { path = "../osir-llvm" }
+osir-import-llvm = { path = "../osir-import-llvm" }
+osir-bindings = { path = "../osir-bindings" }
+osir-ext-tensor = { path = "../osir-ext-tensor" }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+libc = "0.2"

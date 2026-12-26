@@ -1,0 +1,11 @@
+module example.activations v1
+
+; Share a nonlinear activation across both branches and a row normalization.
+stage residual(v) = add(add(gelu(v),v),gelu(v))
+stage probabilities(v) = add(softmax(v),softmax(v))
+schedule best { reuse(auto,rows(1024),bytes(2097152)) }
+pipeline run using best = graph(32) {
+    logits = residual(x)
+    y = probabilities(logits)
+    output(y)
+}

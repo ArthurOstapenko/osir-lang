@@ -1,0 +1,30 @@
+{
+  "rutas": {
+    "atencion": ["-2:head:6:3", "-1:head:15:1"],
+    "deltanet": ["-2:head:6:3", "-1:head:9:0"],
+    "neurona": ["-1:head:15:1", "-1:neuron:15:365"],
+    "cadena": ["-1:head:15:1", "-1:neuron:15:365", "-1:neuron:17:2421"]
+  },
+  "descubrimiento": {
+    "calcula": [
+      ["6", "5", {"producto": "Calcula: 3*2=", "suma": "Calcula: 3+3="}],
+      ["4", "3", {"producto": "Calcula: 2*2=", "suma": "Calcula: 1+3="}],
+      ["9", "8", {"producto": "Calcula: 3*3=", "suma": "Calcula: 5+4="}],
+      ["2", "1", {"producto": "Calcula: 1*2=", "suma": "Calcula: 1+1="}]
+    ]
+  },
+  "reserva": {
+    "resultado": [
+      ["8", "7", {"producto": "Resultado: 2*4=", "suma": "Resultado: 5+3=", "resta": "Resultado: 9-1="}],
+      ["6", "5", {"producto": "Resultado: 2*3=", "suma": "Resultado: 4+2=", "resta": "Resultado: 8-2="}],
+      ["3", "2", {"producto": "Resultado: 1*3=", "suma": "Resultado: 2+1=", "resta": "Resultado: 5-2="}],
+      ["5", "4", {"producto": "Resultado: 5*1=", "suma": "Resultado: 2+3=", "resta": "Resultado: 9-4="}]
+    ],
+    "resuelve": [
+      ["8", "7", {"producto": "Resuelve 4*2=", "suma": "Resuelve 4+4=", "resta": "Resuelve 9-1="}],
+      ["6", "5", {"producto": "Resuelve 1*6=", "suma": "Resuelve 5+1=", "resta": "Resuelve 9-3="}],
+      ["7", "6", {"producto": "Resuelve 7*1=", "suma": "Resuelve 3+4=", "resta": "Resuelve 8-1="}],
+      ["4", "3", {"producto": "Resuelve 1*4=", "suma": "Resuelve 2+2=", "resta": "Resuelve 7-3="}]
+    ]
+  }
+}

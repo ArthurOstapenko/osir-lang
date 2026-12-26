@@ -1,0 +1,18 @@
+module example.certificates v1
+
+fn stride(x: u64<wrap>) -> (out: u64<wrap>) {
+    %offset = alt({
+        %p = u64.mul<wrap>(x, 65536:u64<wrap>)
+        yield %p
+    }, {
+        %q = u64.shl<wrap>(x, 16:u64<wrap>)
+        yield %q
+    } | equiv = smt_cert("affine1:u64:2:0,65536"), select = if x > 0:u64<wrap> then 1 else 0)
+    %r = contract<proven>(
+        pred = (x < %offset) | (x >= %offset),
+        fast = { yield %offset },
+        fallback = { yield 0:u64<wrap> },
+        cert = "order1:u64:7:167"
+    )
+    return (%r)
+}

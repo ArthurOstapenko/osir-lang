@@ -1,0 +1,2400 @@
+module osir.llm.plantilla v1
+
+; De los mensajes de una conversación al texto que lee el modelo: lo mismo que su plantilla de Jinja, letra a letra. Están la de Qwen3.5 y la de
+; Glimmer 1.5; quien llama comprueba que el modelo trae una de ellas. Los mensajes llegan como JSON ya leído (json.osir), y usa también unicode.osir.
+;
+; Lo que hace la de Qwen3.5: cada mensaje va entre <|im_start|>, su papel y <|im_end|>, sin blancos alrededor. El de sistema solo puede ser el
+; primero. De las respuestas del asistente, lo que pensó se deja solo detrás de la última pregunta del usuario. Las respuestas de herramientas
+; seguidas van juntas, como si fueran del usuario, y las llamadas se escriben con su nombre y sus parámetros.
+;
+; Lo que hace la de Glimmer 1.5: primero, siempre, unas instrucciones con las fechas, lo que pide el mensaje de sistema, cuánto se razona y a quién se
+; puede dirigir. Cada mensaje va entre <|start|>, su papel, <|message|> y <|eot|>, y lo del asistente dice a quién va: a sí mismo (lo que pensó), a una
+; herramienta o al usuario. Lo que escribe quien llama no puede pasar por un token especial. Las herramientas que se ofrecen no se saben escribir aquí.
+
+; Si el carácter c es de los que quita `str.strip` de Python.
+fn pl_blanco(c: u64<wrap>) -> (si: bool)
+{
+  %si_1 = u64.sub<wrap>(c, 9:u64<wrap>)
+  %si_2 = u64.lt(%si_1, 5:u64<wrap>)
+  %si_3 = u64.sub<wrap>(c, 28:u64<wrap>)
+  %si_4 = u64.lt(%si_3, 5:u64<wrap>)
+  %si_5 = bool.or(%si_2, %si_4)
+  %si_6 = u64.eq(c, 133:u64<wrap>)
+  %si_7 = bool.or(%si_5, %si_6)
+  %si_8 = u64.eq(c, 160:u64<wrap>)
+  %si_9 = bool.or(%si_7, %si_8)
+  %si_10 = u64.eq(c, 5760:u64<wrap>)
+  %si_11 = bool.or(%si_9, %si_10)
+  %si_12 = u64.sub<wrap>(c, 8192:u64<wrap>)
+  %si_13 = u64.lt(%si_12, 11:u64<wrap>)
+  %si_14 = bool.or(%si_11, %si_13)
+  %si_15 = u64.sub<wrap>(c, 8232:u64<wrap>)
+  %si_16 = u64.lt(%si_15, 2:u64<wrap>)
+  %si_17 = bool.or(%si_14, %si_16)
+  %si_18 = u64.eq(c, 8239:u64<wrap>)
+  %si_19 = bool.or(%si_17, %si_18)
+  %si_20 = u64.eq(c, 8287:u64<wrap>)
+  %si_21 = bool.or(%si_19, %si_20)
+  %si_22 = u64.eq(c, 12288:u64<wrap>)
+  %si = bool.or(%si_21, %si_22)
+  return (%si)
+}
+
+; El tramo x[a..b), UTF-8, sin los blancos de delante ni los de detrás. Necesita 4 bytes de margen.
+fn pl_recorta<X>(x: slice<X, shr, u8<wrap>>, a: u64<wrap>, b: u64<wrap>) -> (a': u64<wrap>, b': u64<wrap>)
+{
+  %a9_1 = u64.sub<wrap>(b, a)
+  %a9 = theta_while(max = %a9_1, init = a) |%i, %p| {
+    %dentro = u64.lt(%p, b)
+    (%va, %p1) = gamma(%dentro, then = {
+      (%c, %k) = call uni_letra<X>(x, %p)
+      %si = call pl_blanco(%c)
+      %v_1 = u64.add<wrap>(%p, %k)
+      %v_2 = select(%si, %v_1, %p)
+      yield (%si, %v_2)
+    }, else = {
+      yield (false, %p)
+    })
+    yield (continue = %va, next_acc = %p1)
+  }
+  %b9_1 = u64.sub<wrap>(b, %a9)
+  %b9 = theta_while(max = %b9_1, init = b) |%i, %q| {
+    %dentro = u64.gt(%q, %a9)
+    (%va, %q1) = gamma(%dentro, then = {
+      ; Atrás hasta el primer byte del carácter: hay uno seguro.
+      %r_1 = u64.sub<wrap>(%q, 1:u64<wrap>)
+      %r = theta_while(max = 3:u64<wrap>, init = %r_1) |%j, %s| {
+        %sigue_1 = cast<u64<wrap>>(x[%s])
+        %sigue_2 = u64.shr<wrap>(%sigue_1, 6:u64<wrap>)
+        %sigue = u64.eq(%sigue_2, 2:u64<wrap>)
+        %v_3 = select(%sigue, 1:u64<wrap>, 0:u64<wrap>)
+        %v_4 = u64.sub<wrap>(%s, %v_3)
+        yield (continue = %sigue, next_acc = %v_4)
+      }
+      (%c, %k) = call uni_letra<X>(x, %r)
+      %si = call pl_blanco(%c)
+      %v_5 = select(%si, %r, %q)
+      yield (%si, %v_5)
+    }, else = {
+      yield (false, %q)
+    })
+    yield (continue = %va, next_acc = %q1)
+  }
+  return (%a9, %b9)
+}
+
+; Dónde está, la primera vez y la última, un texto de 8 bytes o menos en x[a..b): `v` son sus bytes y `n` cuántos. 2^64 - 1 si no está.
+; Tiene que empezar por <.
+fn pl_busca<X>(x: slice<X, shr, u8<wrap>>, a: u64<wrap>, b: u64<wrap>, v: u64<wrap>, n: u64<wrap>) -> (pri: u64<wrap>, ult: u64<wrap>)
+{
+  %masc_1 = u64.mul<wrap>(8:u64<wrap>, n)
+  %masc_2 = u64.sub<wrap>(64:u64<wrap>, %masc_1)
+  %masc = u64.shr<wrap>(18446744073709551615:u64<wrap>, %masc_2)
+  %v_1 = u64.sub<wrap>(b, a)
+  (%p9, %pri, %ult) = theta_while(max = %v_1, init = (a, 18446744073709551615:u64<wrap>, 18446744073709551615:u64<wrap>)) |%i, (%p, %f, %u)| {
+    %cabe_1 = u64.add<wrap>(%p, n)
+    %cabe = u64.le(%cabe_1, b)
+    (%p1, %f1, %u1) = gamma(%cabe, then = {
+      %w = call js_u64<X>(x, %p)
+      %y = u64.xor(%w, 4340410370284600380:u64<wrap>)
+      %s_1 = u64.sub<wrap>(%y, 72340172838076673:u64<wrap>)
+      %s_2 = u64.xor(%y, 18446744073709551615:u64<wrap>)
+      %s_3 = u64.and(%s_1, %s_2)
+      %s_4 = u64.and(%s_3, 9259542123273814144:u64<wrap>)
+      %s_5 = u64.ctz(%s_4)
+      %s = u64.shr<wrap>(%s_5, 3:u64<wrap>)
+      %aqui = u64.eq(%s, 0:u64<wrap>)
+      %esta_1 = u64.xor(%w, v)
+      %esta_2 = u64.and(%esta_1, %masc)
+      %esta_3 = u64.eq(%esta_2, 0:u64<wrap>)
+      %esta = bool.and(%aqui, %esta_3)
+      %v_2 = u64.max(%s, 1:u64<wrap>)
+      %v_3 = select(%esta, n, %v_2)
+      %v_4 = u64.add<wrap>(%p, %v_3)
+      %v_5 = u64.eq(%f, 18446744073709551615:u64<wrap>)
+      %v_6 = bool.and(%esta, %v_5)
+      %v_7 = select(%v_6, %p, %f)
+      %v_8 = select(%esta, %p, %u)
+      yield (%v_4, %v_7, %v_8)
+    }, else = {
+      yield (%p, %f, %u)
+    })
+    yield (continue = %cabe, next_p = %p1, next_f = %f1, next_u = %u1)
+  }
+  return (%pri, %ult)
+}
+
+; Dónde acaban los saltos de línea que hay al principio de x[a..b).
+fn pl_sin_saltos<X>(x: slice<X, shr, u8<wrap>>, a: u64<wrap>, b: u64<wrap>) -> (p: u64<wrap>)
+{
+  %p_1 = u64.sub<wrap>(b, a)
+  %p = theta_while(max = %p_1, init = a) |%i, %q| {
+    %si_1 = u64.lt(%q, b)
+    %si_2 = cast<u64<wrap>>(x[%q])
+    %si_3 = u64.eq(%si_2, 10:u64<wrap>)
+    %si = bool.and(%si_1, %si_3)
+    %v_1 = select(%si, 1:u64<wrap>, 0:u64<wrap>)
+    %v_2 = u64.add<wrap>(%q, %v_1)
+    yield (continue = %si, next_acc = %v_2)
+  }
+  return (%p)
+}
+
+; Escribe en out, desde q, lo que hay en el valor k, el contenido de un mensaje: un texto o una lista de trozos. `mal`: 0 bien, 1 la plantilla
+; no lo admite, 2 aquí no se sabe hacer. Con `sistema`, sin imágenes ni vídeos.
+fn pl_contenido<X, J, W, O>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, sistema: bool, pal: slice<W, shr, u8<wrap>>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, so: st<O>) -> (q': u64<wrap>, mal: u64<wrap>, so': st<O>)
+where disjoint(X, J, W, O)
+{
+  %que_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %que_2 = cast<u64<wrap>>(j[%que_1])
+  %que = u64.and(%que_2, 255:u64<wrap>)
+  %texto_1 = u64.gt(k, 0:u64<wrap>)
+  %texto_2 = u64.eq(%que, 5:u64<wrap>)
+  %texto_3 = u64.eq(%que, 6:u64<wrap>)
+  %texto_4 = bool.or(%texto_2, %texto_3)
+  %texto = bool.and(%texto_1, %texto_4)
+  (%q9, %m9, %s9) = gamma(%texto, then = {
+    (%q1, %m1, %s1) = call json_texto<X, J, O>(x, j, k, out, q, so)
+    yield (%q1, %m1, %s1)
+  }, else = {
+    %lista_1 = u64.gt(k, 0:u64<wrap>)
+    %lista_2 = u64.eq(%que, 7:u64<wrap>)
+    %lista = bool.and(%lista_1, %lista_2)
+    %fin_1 = call json_sigue<J>(j, k)
+    %fin = select(%lista, %fin_1, 0:u64<wrap>)
+    %v_1 = u64.add<wrap>(k, 1:u64<wrap>)
+    (%n9, %q1, %m1, %s1) = theta_while(max = %fin, init = (%v_1, q, 0:u64<wrap>, so)) |%i, (%n, %b, %m, %s)| {
+      %mas = u64.lt(%n, %fin)
+      (%b1, %m2, %s2) = gamma(%mas, then = {
+        %objeto_1 = u64.mul<wrap>(2:u64<wrap>, %n)
+        %objeto_2 = cast<u64<wrap>>(j[%objeto_1])
+        %objeto_3 = u64.and(%objeto_2, 255:u64<wrap>)
+        %objeto = u64.eq(%objeto_3, 8:u64<wrap>)
+        %pal_1 = slice.sub(pal, 0:u64<wrap>, 4:u64<wrap>)
+        %t = call json_clave<X, J, W>(x, j, %n, %pal_1)
+        %pal_2 = slice.sub(pal, 4:u64<wrap>, 4:u64<wrap>)
+        %ti = call json_clave<X, J, W>(x, j, %n, %pal_2)
+        %pal_3 = slice.sub(pal, 8:u64<wrap>, 5:u64<wrap>)
+        %im1 = call json_clave<X, J, W>(x, j, %n, %pal_3)
+        %pal_4 = slice.sub(pal, 13:u64<wrap>, 9:u64<wrap>)
+        %im2 = call json_clave<X, J, W>(x, j, %n, %pal_4)
+        %pal_5 = slice.sub(pal, 8:u64<wrap>, 5:u64<wrap>)
+        %im3 = call json_es<X, J, W>(x, j, %ti, %pal_5)
+        %pal_6 = slice.sub(pal, 22:u64<wrap>, 5:u64<wrap>)
+        %vi1 = call json_clave<X, J, W>(x, j, %n, %pal_6)
+        %pal_7 = slice.sub(pal, 22:u64<wrap>, 5:u64<wrap>)
+        %vi2 = call json_es<X, J, W>(x, j, %ti, %pal_7)
+        %imagen_1 = u64.gt(%im1, 0:u64<wrap>)
+        %imagen_2 = u64.gt(%im2, 0:u64<wrap>)
+        %imagen_3 = bool.or(%imagen_1, %imagen_2)
+        %imagen = bool.or(%imagen_3, %im3)
+        %video_1 = bool.not(%imagen)
+        %video_2 = u64.gt(%vi1, 0:u64<wrap>)
+        %video_3 = bool.or(%video_2, %vi2)
+        %video = bool.and(%video_1, %video_3)
+        %ve = bool.or(%imagen, %video)
+        %qt_1 = u64.mul<wrap>(2:u64<wrap>, %t)
+        %qt_2 = cast<u64<wrap>>(j[%qt_1])
+        %qt = u64.and(%qt_2, 255:u64<wrap>)
+        %dice_1 = u64.gt(%t, 0:u64<wrap>)
+        %dice_2 = u64.eq(%qt, 5:u64<wrap>)
+        %dice_3 = u64.eq(%qt, 6:u64<wrap>)
+        %dice_4 = bool.or(%dice_2, %dice_3)
+        %dice = bool.and(%dice_1, %dice_4)
+        (%b2, %m3, %s3) = gamma(%ve, then = {
+          (%b3, %s4) = gamma(%imagen, then = {
+            (%b4, %s5) = call json_pega<W, O>(pal, 27:u64<wrap>, 70:u64<wrap>, out, %b, %s)
+            yield (%b4, %s5)
+          }, else = {
+            (%b4, %s5) = call json_pega<W, O>(pal, 70:u64<wrap>, 113:u64<wrap>, out, %b, %s)
+            yield (%b4, %s5)
+          })
+          %v_2 = select(sistema, 1:u64<wrap>, 0:u64<wrap>)
+          yield (%b3, %v_2, %s4)
+        }, else = {
+          (%b3, %m4, %s4) = gamma(%dice, then = {
+            (%b4, %m5, %s5) = call json_texto<X, J, O>(x, j, %t, out, %b, %s)
+            yield (%b4, %m5, %s5)
+          }, else = {
+            %v_3 = u64.gt(%t, 0:u64<wrap>)
+            %v_4 = select(%v_3, 2:u64<wrap>, 1:u64<wrap>)
+            yield (%b, %v_4, %s)
+          })
+          yield (%b3, %m4, %s4)
+        })
+        %v_5 = select(%objeto, %m3, 2:u64<wrap>)
+        yield (%b2, %v_5, %s3)
+      }, else = {
+        yield (%b, %m, %s)
+      })
+      %v_6 = u64.eq(%m2, 0:u64<wrap>)
+      %v_7 = bool.and(%mas, %v_6)
+      %v_8 = select(%mas, %n, k)
+      %v_9 = call json_sigue<J>(j, %v_8)
+      yield (continue = %v_7, next_n = %v_9, next_b = %b1, next_m = %m2, next_s = %s2)
+    }
+    %nada_1 = u64.eq(k, 0:u64<wrap>)
+    %nada_2 = u64.eq(%que, 0:u64<wrap>)
+    %nada = bool.or(%nada_1, %nada_2)
+    %v_10 = bool.or(%lista, %nada)
+    %v_11 = select(%v_10, %m1, 1:u64<wrap>)
+    yield (%q1, %v_11, %s1)
+  })
+  return (%q9, %m9, %s9)
+}
+
+; Los parámetros de una llamada, que están en el objeto k.
+fn pl_parametros<X, J, W, A, O>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, pal: slice<W, shr, u8<wrap>>, aux: slice<A, mut, u8<wrap>>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, sa: st<A>, so: st<O>, w: st<world>) -> (q': u64<wrap>, mal: u64<wrap>, sa': st<A>, so': st<O>, w': st<world>)
+where disjoint(X, J, W, A, O)
+{
+  %fin = call json_sigue<J>(j, k)
+  %unicas = call json_unicas<X, J>(x, j, k)
+  %v_1 = select(%unicas, %fin, 0:u64<wrap>)
+  %v_2 = u64.add<wrap>(k, 1:u64<wrap>)
+  %v_3 = select(%unicas, 0:u64<wrap>, 2:u64<wrap>)
+  (%n9, %q9, %m9, %a9, %o9, %w9) = theta_while(max = %v_1, init = (%v_2, q, %v_3, sa, so, w)) |%i, (%n, %b, %m, %a, %o, %ww)| {
+    %mas = u64.lt(%n, %fin)
+    (%b1, %m1, %a1, %o1, %w1) = gamma(%mas, then = {
+      %v = u64.add<wrap>(%n, 1:u64<wrap>)
+      %que_1 = u64.mul<wrap>(2:u64<wrap>, %v)
+      %que_2 = cast<u64<wrap>>(j[%que_1])
+      %que = u64.and(%que_2, 255:u64<wrap>)
+      (%b2, %o2) = call json_pega<W, O>(pal, 113:u64<wrap>, 124:u64<wrap>, out, %b, %o)
+      (%b3, %m2, %o3) = call json_texto<X, J, O>(x, j, %n, out, %b2, %o2)
+      (%b4, %o4) = call json_pega<W, O>(pal, 124:u64<wrap>, 126:u64<wrap>, out, %b3, %o3)
+      %junto = u64.ge(%que, 7:u64<wrap>)
+      (%b5, %m3, %a2, %o5, %w2) = gamma(%junto, then = {
+        (%b6, %m4, %a3, %o6, %w3) = call json_escribe<X, J, A, O>(x, j, %v, aux, out, %b4, %a, %o4, %ww)
+        %v_4 = u64.mul<wrap>(2:u64<wrap>, %m4)
+        yield (%b6, %v_4, %a3, %o6, %w3)
+      }, else = {
+        %texto = u64.ge(%que, 5:u64<wrap>)
+        (%b6, %m4, %o6) = gamma(%texto, then = {
+          (%b7, %m5, %o7) = call json_texto<X, J, O>(x, j, %v, out, %b4, %o4)
+          yield (%b7, %m5, %o7)
+        }, else = {
+          %num = u64.ge(%que, 3:u64<wrap>)
+          (%b7, %m5, %o7) = gamma(%num, then = {
+            %p_1 = u64.mul<wrap>(2:u64<wrap>, %v)
+            %p_2 = cast<u64<wrap>>(j[%p_1])
+            %p = u64.shr<wrap>(%p_2, 8:u64<wrap>)
+            %z_1 = u64.mul<wrap>(2:u64<wrap>, %v)
+            %z_2 = u64.add<wrap>(%z_1, 1:u64<wrap>)
+            %z_3 = cast<u64<wrap>>(j[%z_2])
+            %z = u64.and(%z_3, 4294967295:u64<wrap>)
+            %entero = u64.eq(%que, 3:u64<wrap>)
+            %vale = gamma(%entero, then = {
+              %v_5 = cast<u64<wrap>>(x[%p])
+              %v_6 = u64.eq(%v_5, 45:u64<wrap>)
+              %v_7 = u64.add<wrap>(%p, 1:u64<wrap>)
+              %v_8 = cast<u64<wrap>>(x[%v_7])
+              %v_9 = u64.eq(%v_8, 48:u64<wrap>)
+              %v_10 = bool.and(%v_6, %v_9)
+              %v_11 = u64.sub<wrap>(%z, %p)
+              %v_12 = u64.gt(%v_11, 4000:u64<wrap>)
+              %v_13 = bool.or(%v_10, %v_12)
+              %v_14 = bool.not(%v_13)
+              yield %v_14
+            }, else = {
+              %v_15 = call json_llano<X, J>(x, j, %v)
+              yield %v_15
+            })
+            (%b8, %o8) = call json_pega<X, O>(x, %p, %z, out, %b4, %o4)
+            %v_16 = select(%vale, 0:u64<wrap>, 2:u64<wrap>)
+            yield (%b8, %v_16, %o8)
+          }, else = {
+            %si = u64.eq(%que, 2:u64<wrap>)
+            %no = u64.eq(%que, 1:u64<wrap>)
+            (%b8, %o8) = gamma(%si, then = {
+              (%ba, %oa) = call json_pega<W, O>(pal, 126:u64<wrap>, 130:u64<wrap>, out, %b4, %o4)
+              yield (%ba, %oa)
+            }, else = {
+              (%ba, %oa) = gamma(%no, then = {
+                (%bb, %ob) = call json_pega<W, O>(pal, 130:u64<wrap>, 135:u64<wrap>, out, %b4, %o4)
+                yield (%bb, %ob)
+              }, else = {
+                (%bb, %ob) = call json_pega<W, O>(pal, 135:u64<wrap>, 139:u64<wrap>, out, %b4, %o4)
+                yield (%bb, %ob)
+              })
+              yield (%ba, %oa)
+            })
+            yield (%b8, 0:u64<wrap>, %o8)
+          })
+          yield (%b7, %m5, %o7)
+        })
+        yield (%b6, %m4, %a, %o6, %ww)
+      })
+      (%bc, %oc) = call json_pega<W, O>(pal, 139:u64<wrap>, 153:u64<wrap>, out, %b5, %o5)
+      %v_17 = u64.max(%m2, %m3)
+      yield (%bc, %v_17, %a2, %oc, %w2)
+    }, else = {
+      yield (%b, %m, %a, %o, %ww)
+    })
+    %v_18 = u64.eq(%m1, 0:u64<wrap>)
+    %v_19 = bool.and(%mas, %v_18)
+    %v_20 = u64.add<wrap>(%n, 1:u64<wrap>)
+    %v_21 = select(%mas, %v_20, k)
+    %v_22 = call json_sigue<J>(j, %v_21)
+    yield (continue = %v_19, next_n = %v_22, next_b = %b1, next_m = %m1, next_a = %a1, next_o = %o1, next_ww = %w1)
+  }
+  return (%q9, %m9, %a9, %o9, %w9)
+}
+
+; Las llamadas a herramientas de un mensaje, que están en el valor k. `solo` es que delante no hay texto.
+fn pl_llamadas<X, J, W, A, O>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, solo: bool, pal: slice<W, shr, u8<wrap>>, aux: slice<A, mut, u8<wrap>>, out: slice<O, mut, u8<wrap>>, q: u64<wrap>, sa: st<A>, so: st<O>, w: st<world>) -> (q': u64<wrap>, mal: u64<wrap>, sa': st<A>, so': st<O>, w': st<world>)
+where disjoint(X, J, W, A, O)
+{
+  %que_1 = u64.mul<wrap>(2:u64<wrap>, k)
+  %que_2 = cast<u64<wrap>>(j[%que_1])
+  %que = u64.and(%que_2, 255:u64<wrap>)
+  %lista_1 = u64.gt(k, 0:u64<wrap>)
+  %lista_2 = u64.eq(%que, 7:u64<wrap>)
+  %lista = bool.and(%lista_1, %lista_2)
+  ; Un texto que no está vacío se recorrería letra a letra, y una letra no es una llamada.
+  %malo_1 = u64.gt(k, 0:u64<wrap>)
+  %malo_2 = u64.eq(%que, 6:u64<wrap>)
+  %malo_3 = u64.eq(%que, 5:u64<wrap>)
+  %malo_4 = u64.mul<wrap>(2:u64<wrap>, k)
+  %malo_5 = cast<u64<wrap>>(j[%malo_4])
+  %malo_6 = u64.shr<wrap>(%malo_5, 8:u64<wrap>)
+  %malo_7 = u64.mul<wrap>(2:u64<wrap>, k)
+  %malo_8 = u64.add<wrap>(%malo_7, 1:u64<wrap>)
+  %malo_9 = cast<u64<wrap>>(j[%malo_8])
+  %malo_10 = u64.and(%malo_9, 4294967295:u64<wrap>)
+  %malo_11 = u64.ne(%malo_6, %malo_10)
+  %malo_12 = bool.and(%malo_3, %malo_11)
+  %malo_13 = bool.or(%malo_2, %malo_12)
+  %malo = bool.and(%malo_1, %malo_13)
+  %fin_1 = call json_sigue<J>(j, k)
+  %fin = select(%lista, %fin_1, 0:u64<wrap>)
+  %v_1 = u64.add<wrap>(k, 1:u64<wrap>)
+  %v_2 = select(%malo, 1:u64<wrap>, 0:u64<wrap>)
+  (%n9, %q9, %m9, %a9, %o9, %w9) = theta_while(max = %fin, init = (%v_1, q, %v_2, sa, so, w)) |%i, (%n, %b, %m, %a, %o, %ww)| {
+    %mas = u64.lt(%n, %fin)
+    (%b1, %m1, %a1, %o1, %w1) = gamma(%mas, then = {
+      %pal_1 = slice.sub(pal, 153:u64<wrap>, 8:u64<wrap>)
+      %f = call json_clave<X, J, W>(x, j, %n, %pal_1)
+      %c_1 = u64.gt(%f, 0:u64<wrap>)
+      %c = select(%c_1, %f, %n)
+      %pal_2 = slice.sub(pal, 161:u64<wrap>, 4:u64<wrap>)
+      %no = call json_clave<X, J, W>(x, j, %c, %pal_2)
+      %pal_3 = slice.sub(pal, 165:u64<wrap>, 9:u64<wrap>)
+      %ar = call json_clave<X, J, W>(x, j, %c, %pal_3)
+      %qn_1 = u64.mul<wrap>(2:u64<wrap>, %no)
+      %qn_2 = cast<u64<wrap>>(j[%qn_1])
+      %qn = u64.and(%qn_2, 255:u64<wrap>)
+      %vale_1 = u64.gt(%no, 0:u64<wrap>)
+      %vale_2 = u64.eq(%qn, 5:u64<wrap>)
+      %vale_3 = u64.eq(%qn, 6:u64<wrap>)
+      %vale_4 = bool.or(%vale_2, %vale_3)
+      %vale_5 = bool.and(%vale_1, %vale_4)
+      %vale_6 = u64.eq(%ar, 0:u64<wrap>)
+      %vale_7 = u64.mul<wrap>(2:u64<wrap>, %ar)
+      %vale_8 = cast<u64<wrap>>(j[%vale_7])
+      %vale_9 = u64.and(%vale_8, 255:u64<wrap>)
+      %vale_10 = u64.eq(%vale_9, 8:u64<wrap>)
+      %vale_11 = bool.or(%vale_6, %vale_10)
+      %vale = bool.and(%vale_5, %vale_11)
+      (%b2, %m2, %a2, %o2, %w2) = gamma(%vale, then = {
+        %saltos_1 = u64.gt(%i, 0:u64<wrap>)
+        %saltos_2 = select(solo, 0:u64<wrap>, 2:u64<wrap>)
+        %saltos = select(%saltos_1, 1:u64<wrap>, %saltos_2)
+        %v_3 = u64.add<wrap>(427:u64<wrap>, 2:u64<wrap>)
+        %v_4 = u64.sub<wrap>(%v_3, %saltos)
+        (%b3, %o3) = call json_pega<W, O>(pal, %v_4, 451:u64<wrap>, out, %b, %o)
+        (%b4, %m3, %o4) = call json_texto<X, J, O>(x, j, %no, out, %b3, %o3)
+        (%b5, %o5) = call json_pega<W, O>(pal, 124:u64<wrap>, 126:u64<wrap>, out, %b4, %o4)
+        %hay = u64.gt(%ar, 0:u64<wrap>)
+        (%b6, %m4, %a3, %o6, %w3) = gamma(%hay, then = {
+          (%b7, %m5, %a4, %o7, %w4) = call pl_parametros<X, J, W, A, O>(x, j, %ar, pal, aux, out, %b5, %a, %o5, %ww)
+          yield (%b7, %m5, %a4, %o7, %w4)
+        }, else = {
+          yield (%b5, 0:u64<wrap>, %a, %o5, %ww)
+        })
+        (%b8, %o8) = call json_pega<W, O>(pal, 174:u64<wrap>, 198:u64<wrap>, out, %b6, %o6)
+        %v_5 = u64.max(%m3, %m4)
+        yield (%b8, %v_5, %a3, %o8, %w3)
+      }, else = {
+        yield (%b, 1:u64<wrap>, %a, %o, %ww)
+      })
+      yield (%b2, %m2, %a2, %o2, %w2)
+    }, else = {
+      yield (%b, %m, %a, %o, %ww)
+    })
+    %v_6 = u64.eq(%m1, 0:u64<wrap>)
+    %v_7 = bool.and(%mas, %v_6)
+    %v_8 = select(%mas, %n, k)
+    %v_9 = call json_sigue<J>(j, %v_8)
+    yield (continue = %v_7, next_n = %v_9, next_b = %b1, next_m = %m1, next_a = %a1, next_o = %o1, next_ww = %w1)
+  }
+  return (%q9, %m9, %a9, %o9, %w9)
+}
+
+; Si x[a..b) empieza por <tool_response> y acaba por </tool_response>.
+fn pl_es_respuesta<X, W>(x: slice<X, shr, u8<wrap>>, a: u64<wrap>, b: u64<wrap>, pal: slice<W, shr, u8<wrap>>) -> (si: bool)
+{
+  %largo = u64.sub<wrap>(b, a)
+  %puede = u64.ge(%largo, 16:u64<wrap>)
+  %si = gamma(%puede, then = {
+    %u = fold<+, u64<wrap>>(0:u64<wrap>..15:u64<wrap>, init = 0:u64<wrap>) |%i| {
+      %v_1 = u64.add<wrap>(a, %i)
+      %v_2 = cast<u64<wrap>>(x[%v_1])
+      %v_3 = u64.add<wrap>(451:u64<wrap>, %i)
+      %v_4 = cast<u64<wrap>>(pal[%v_3])
+      %v_5 = u64.ne(%v_2, %v_4)
+      %v_6 = select(%v_5, 1:u64<wrap>, 0:u64<wrap>)
+      yield %v_6
+    }
+    %v = fold<+, u64<wrap>>(0:u64<wrap>..16:u64<wrap>, init = 0:u64<wrap>) |%i| {
+      %v_7 = u64.sub<wrap>(b, 16:u64<wrap>)
+      %v_8 = u64.add<wrap>(%v_7, %i)
+      %v_9 = cast<u64<wrap>>(x[%v_8])
+      %v_10 = u64.add<wrap>(466:u64<wrap>, %i)
+      %v_11 = cast<u64<wrap>>(pal[%v_10])
+      %v_12 = u64.ne(%v_9, %v_11)
+      %v_13 = select(%v_12, 1:u64<wrap>, 0:u64<wrap>)
+      yield %v_13
+    }
+    %v_14 = u64.add<wrap>(%u, %v)
+    %v_15 = u64.eq(%v_14, 0:u64<wrap>)
+    yield %v_15
+  }, else = {
+    yield false
+  })
+  return (%si)
+}
+
+; El texto de la conversación con la plantilla de Qwen3.5, en `out`. `k` es la lista de mensajes y `piensa`, 1 si se le pide que razone. x tiene 16
+; bytes de margen y `out`, sitio para 6 len(x) + 32 len(j) + 512. `res`: 0 cuántos bytes ha escrito y 1 qué falla: 1, la plantilla no admite
+; esos mensajes; 2, llevan algo que aquí no se sabe hacer. Y 2, cuántos de esos bytes son el mensaje de sistema, que no depende de los demás.
+fn pl_qwen35<X, J, O, R>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, piensa: u64<wrap>, out: slice<O, mut, u8<wrap>>, res: slice<R, mut, u64<wrap>>, so: st<O>, sr: st<R>, w: st<world>) -> (so': st<O>, sr': st<R>, w': st<world>)
+where disjoint(X, J, O, R)
+{
+  (%pal, %tw) = region.bytes<W>("texttypeimageimage_urlvideo<|vision_start|><|image_pad|><|vision_end|><|vision_start|><|video_pad|><|vision_end|><parameter=>\nTrueFalseNone\n</parameter>\nfunctionnamearguments</function>\n</tool_call>rolecontentreasoning_contentsystemuserassistanttool<|im_start|>assistant\n<think>\n\n</think>\n\ntool_calls<|im_start|>user\n<tool_response>\n\n</tool_response><|im_start|>system\n<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n\n<tool_call>\n<function=<tool_response></tool_response>        ")
+  %w0 = region.escape(W -> world, %tw, w)
+  ; Cada nodo ocupa dos entradas. El resto de la tabla puede ser capacidad sin usar.
+  %fin = call json_sigue<J>(j, k)
+  %sitio_1 = slice.len(x)
+  %sitio_2 = u64.mul<wrap>(6:u64<wrap>, %sitio_1)
+  %usado = u64.mul<wrap>(2:u64<wrap>, %fin)
+  %capacidad = slice.len(j)
+  %sitio_3 = u64.min(%capacidad, %usado)
+  %sitio_4 = u64.mul<wrap>(32:u64<wrap>, %sitio_3)
+  %sitio_5 = u64.add<wrap>(%sitio_2, %sitio_4)
+  %sitio = u64.add<wrap>(%sitio_5, 512:u64<wrap>)
+  (%aux, %a0) = region.alloc<A>(%sitio, u8<wrap>)
+  (%buf, %b0) = region.alloc<B>(%sitio, u8<wrap>)
+  ; Primero, los contenidos sin escapes ni blancos alrededor. De cada mensaje, 6 números: su papel (1 sistema, 2 usuario, 3 asistente, 4 herramienta),
+  ; dónde empieza y acaba su contenido, su nodo, y dónde empieza y acaba lo que pensó, si lo trae aparte (si no, 2^64 - 1).
+  %v_1 = u64.sub<wrap>(%fin, k)
+  %v_2 = u64.mul<wrap>(6:u64<wrap>, %v_1)
+  (%tab, %t0) = region.alloc<Q>(%v_2, u64<wrap>)
+  %v_3 = u64.add<wrap>(k, 1:u64<wrap>)
+  (%n9, %nm, %q9, %m9, %ulti, %b9, %t9) = theta_while(max = %fin, init = (%v_3, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 18446744073709551615:u64<wrap>, %b0, %t0)) |%i, (%n, %c, %q, %m, %ul, %b, %t)| {
+    %mas = u64.lt(%n, %fin)
+    (%n1, %c1, %q1, %m1, %ul1, %b1, %t1) = gamma(%mas, then = {
+      %pal_1 = slice.sub(%pal, 198:u64<wrap>, 4:u64<wrap>)
+      %ro = call json_clave<X, J, W>(x, j, %n, %pal_1)
+      %pal_2 = slice.sub(%pal, 202:u64<wrap>, 7:u64<wrap>)
+      %co = call json_clave<X, J, W>(x, j, %n, %pal_2)
+      %pal_3 = slice.sub(%pal, 209:u64<wrap>, 17:u64<wrap>)
+      %re = call json_clave<X, J, W>(x, j, %n, %pal_3)
+      %pal_4 = slice.sub(%pal, 226:u64<wrap>, 6:u64<wrap>)
+      %e1 = call json_es<X, J, W>(x, j, %ro, %pal_4)
+      %pal_5 = slice.sub(%pal, 232:u64<wrap>, 4:u64<wrap>)
+      %e2 = call json_es<X, J, W>(x, j, %ro, %pal_5)
+      %pal_6 = slice.sub(%pal, 236:u64<wrap>, 9:u64<wrap>)
+      %e3 = call json_es<X, J, W>(x, j, %ro, %pal_6)
+      %pal_7 = slice.sub(%pal, 245:u64<wrap>, 4:u64<wrap>)
+      %e4 = call json_es<X, J, W>(x, j, %ro, %pal_7)
+      %papel_1 = select(%e4, 4:u64<wrap>, 0:u64<wrap>)
+      %papel_2 = select(%e3, 3:u64<wrap>, %papel_1)
+      %papel_3 = select(%e2, 2:u64<wrap>, %papel_2)
+      %papel = select(%e1, 1:u64<wrap>, %papel_3)
+      (%q2, %m2, %b2) = call pl_contenido<X, J, W, B>(x, j, %co, %e1, %pal, %buf, %q, %b)
+      ; El margen detrás del texto no puede tener medio carácter.
+      %b2a = call js_pon8<B>(%buf, %q2, 0:u64<wrap>, %b2)
+      (%a1, %z1, %b3) = call pl_recorta<B>(%buf, %q, %q2) lend(%b2a)
+      %qr_1 = u64.mul<wrap>(2:u64<wrap>, %re)
+      %qr_2 = cast<u64<wrap>>(j[%qr_1])
+      %qr = u64.and(%qr_2, 255:u64<wrap>)
+      %piensan_1 = u64.gt(%re, 0:u64<wrap>)
+      %piensan_2 = bool.and(%e3, %piensan_1)
+      %piensan_3 = u64.eq(%qr, 5:u64<wrap>)
+      %piensan_4 = u64.eq(%qr, 6:u64<wrap>)
+      %piensan_5 = bool.or(%piensan_3, %piensan_4)
+      %piensan = bool.and(%piensan_2, %piensan_5)
+      (%q3, %m3, %a2, %z2, %b4) = gamma(%piensan, then = {
+        (%q4, %m4, %b5) = call json_texto<X, J, B>(x, j, %re, %buf, %q2, %b3)
+        %b5a = call js_pon8<B>(%buf, %q4, 0:u64<wrap>, %b5)
+        (%a3, %z3, %b6) = call pl_recorta<B>(%buf, %q2, %q4) lend(%b5a)
+        yield (%q4, %m4, %a3, %z3, %b6)
+      }, else = {
+        yield (%q2, 0:u64<wrap>, 18446744073709551615:u64<wrap>, 0:u64<wrap>, %b3)
+      })
+      (%resp, %b7) = call pl_es_respuesta<B, W>(%buf, %a1, %z1, %pal) lend(%b4)
+      %pregunta_1 = bool.not(%resp)
+      %pregunta = bool.and(%e2, %pregunta_1)
+      %f = u64.mul<wrap>(6:u64<wrap>, %c)
+      %u0 = store<Q>(%tab, %f, %papel, %t)
+      %u1_1 = u64.add<wrap>(%f, 1:u64<wrap>)
+      %u1 = store<Q>(%tab, %u1_1, %a1, %u0)
+      %u2_1 = u64.add<wrap>(%f, 2:u64<wrap>)
+      %u2 = store<Q>(%tab, %u2_1, %z1, %u1)
+      %u3_1 = u64.add<wrap>(%f, 3:u64<wrap>)
+      %u3 = store<Q>(%tab, %u3_1, %n, %u2)
+      %u4_1 = u64.add<wrap>(%f, 4:u64<wrap>)
+      %u4 = store<Q>(%tab, %u4_1, %a2, %u3)
+      %u5_1 = u64.add<wrap>(%f, 5:u64<wrap>)
+      %u5 = store<Q>(%tab, %u5_1, %z2, %u4)
+      %mal_1 = u64.eq(%papel, 0:u64<wrap>)
+      %mal_2 = u64.gt(%c, 0:u64<wrap>)
+      %mal_3 = bool.and(%e1, %mal_2)
+      %mal = bool.or(%mal_1, %mal_3)
+      %v_4 = call json_sigue<J>(j, %n)
+      %v_5 = u64.add<wrap>(%c, 1:u64<wrap>)
+      %v_6 = u64.max(%m, %m2)
+      %v_7 = select(%mal, 1:u64<wrap>, 0:u64<wrap>)
+      %v_8 = u64.max(%m3, %v_7)
+      %v_9 = u64.max(%v_6, %v_8)
+      %v_10 = select(%pregunta, %c, %ul)
+      yield (%v_4, %v_5, %q3, %v_9, %v_10, %b7, %u5)
+    }, else = {
+      yield (%n, %c, %q, %m, %ul, %b, %t)
+    })
+    yield (continue = %mas, next_n = %n1, next_c = %c1, next_q = %q1, next_m = %m1, next_ul = %ul1, next_b = %b1, next_t = %t1)
+  }
+  (%y, %y0) = region.freeze<B -> Y>(%buf, %b9)
+  (%z, %z0) = region.freeze<Q -> Z>(%tab, %t9)
+  ; Tiene que haber alguna pregunta del usuario.
+  %mal0_1 = u64.eq(%ulti, 18446744073709551615:u64<wrap>)
+  %mal0_2 = select(%mal0_1, 1:u64<wrap>, 0:u64<wrap>)
+  %mal0 = u64.max(%m9, %mal0_2)
+  %v_11 = u64.eq(%mal0, 0:u64<wrap>)
+  %v_12 = select(%v_11, %nm, 0:u64<wrap>)
+  (%o9, %mal9, %s9, %a9, %w9) = theta_while(max = %v_12, init = (0:u64<wrap>, %mal0, so, %a0, %w0)) |%i, (%o, %m, %s, %a, %ww)| {
+    %f = u64.mul<wrap>(6:u64<wrap>, %i)
+    %papel = cast<u64<wrap>>(%z[%f])
+    %p_1 = u64.add<wrap>(%f, 1:u64<wrap>)
+    %p = cast<u64<wrap>>(%z[%p_1])
+    %q_1 = u64.add<wrap>(%f, 2:u64<wrap>)
+    %q = cast<u64<wrap>>(%z[%q_1])
+    %asis = u64.eq(%papel, 3:u64<wrap>)
+    %herr = u64.eq(%papel, 4:u64<wrap>)
+    (%o1, %m1, %s1, %a1, %w1) = gamma(%asis, then = {
+      ; Lo que pensó: aparte, o entre <think> y </think> en el propio contenido.
+      %ap_1 = u64.add<wrap>(%f, 4:u64<wrap>)
+      %ap = cast<u64<wrap>>(%z[%ap_1])
+      (%pri, %ult) = call pl_busca<Y>(%y, %p, %q, 4497810051862638396:u64<wrap>, 8:u64<wrap>)
+      %aparte = u64.ne(%ap, 18446744073709551615:u64<wrap>)
+      %dentro_1 = u64.ne(%pri, 18446744073709551615:u64<wrap>)
+      %dentro_2 = bool.not(%aparte)
+      %dentro = bool.and(%dentro_1, %dentro_2)
+      (%ra, %rb, %pc) = gamma(%dentro, then = {
+        (%x1, %x2) = call pl_busca<Y>(%y, %p, %pri, 17569570515088444:u64<wrap>, 7:u64<wrap>)
+        %v_13 = u64.eq(%x2, 18446744073709551615:u64<wrap>)
+        %v_14 = u64.add<wrap>(%x2, 7:u64<wrap>)
+        %v_15 = select(%v_13, %p, %v_14)
+        (%x3, %x4) = call pl_recorta<Y>(%y, %v_15, %pri)
+        %x5_1 = u64.add<wrap>(%ult, 8:u64<wrap>)
+        %x5 = call pl_sin_saltos<Y>(%y, %x5_1, %q)
+        yield (%x3, %x4, %x5)
+      }, else = {
+        %v_16 = select(%aparte, %ap, 0:u64<wrap>)
+        %v_17 = u64.add<wrap>(%f, 5:u64<wrap>)
+        %v_18 = cast<u64<wrap>>(%z[%v_17])
+        %v_19 = select(%aparte, %v_18, 0:u64<wrap>)
+        yield (%v_16, %v_19, %p)
+      })
+      (%o2, %s2) = call json_pega<W, O>(%pal, 249:u64<wrap>, 271:u64<wrap>, out, %o, %s)
+      %ensena = u64.gt(%i, %ulti)
+      (%o3, %s3) = gamma(%ensena, then = {
+        (%o4, %s4) = call json_pega<W, O>(%pal, 271:u64<wrap>, 279:u64<wrap>, out, %o2, %s2)
+        (%o5, %s5) = call json_pega<Y, O>(%y, %ra, %rb, out, %o4, %s4)
+        (%o6, %s6) = call json_pega<W, O>(%pal, 279:u64<wrap>, 290:u64<wrap>, out, %o5, %s5)
+        yield (%o6, %s6)
+      }, else = {
+        yield (%o2, %s2)
+      })
+      (%o7, %s7) = call json_pega<Y, O>(%y, %pc, %q, out, %o3, %s3)
+      (%c1, %c2) = call pl_recorta<Y>(%y, %pc, %q)
+      %pal_8 = slice.sub(%pal, 290:u64<wrap>, 10:u64<wrap>)
+      %ll_1 = u64.add<wrap>(%f, 3:u64<wrap>)
+      %ll_2 = cast<u64<wrap>>(%z[%ll_1])
+      %ll = call json_clave<X, J, W>(x, j, %ll_2, %pal_8)
+      %v_20 = u64.eq(%c1, %c2)
+      (%o8, %m2, %a2, %s8, %w2) = call pl_llamadas<X, J, W, A, O>(x, j, %ll, %v_20, %pal, %aux, out, %o7, %a, %s7, %ww)
+      yield (%o8, %m2, %s8, %a2, %w2)
+    }, else = {
+      (%o2, %s2) = gamma(%herr, then = {
+        %antes_1 = u64.gt(%i, 0:u64<wrap>)
+        %antes_2 = u64.gt(%i, 0:u64<wrap>)
+        %antes_3 = select(%antes_2, 6:u64<wrap>, 0:u64<wrap>)
+        %antes_4 = u64.sub<wrap>(%f, %antes_3)
+        %antes_5 = cast<u64<wrap>>(%z[%antes_4])
+        %antes = select(%antes_1, %antes_5, 4:u64<wrap>)
+        %abre = u64.ne(%antes, 4:u64<wrap>)
+        (%o3, %s3) = gamma(%abre, then = {
+          (%o4, %s4) = call json_pega<W, O>(%pal, 300:u64<wrap>, 316:u64<wrap>, out, %o, %s)
+          yield (%o4, %s4)
+        }, else = {
+          yield (%o, %s)
+        })
+        (%o5, %s5) = call json_pega<W, O>(%pal, 316:u64<wrap>, 333:u64<wrap>, out, %o3, %s3)
+        (%o6, %s6) = call json_pega<Y, O>(%y, %p, %q, out, %o5, %s5)
+        (%o7, %s7) = call json_pega<W, O>(%pal, 333:u64<wrap>, 350:u64<wrap>, out, %o6, %s6)
+        yield (%o7, %s7)
+      }, else = {
+        %sis = u64.eq(%papel, 1:u64<wrap>)
+        (%o3, %s3) = gamma(%sis, then = {
+          (%o4, %s4) = call json_pega<W, O>(%pal, 350:u64<wrap>, 369:u64<wrap>, out, %o, %s)
+          yield (%o4, %s4)
+        }, else = {
+          (%o4, %s4) = call json_pega<W, O>(%pal, 369:u64<wrap>, 386:u64<wrap>, out, %o, %s)
+          yield (%o4, %s4)
+        })
+        (%o5, %s5) = call json_pega<Y, O>(%y, %p, %q, out, %o3, %s3)
+        yield (%o5, %s5)
+      })
+      yield (%o2, 0:u64<wrap>, %s2, %a, %ww)
+    })
+    ; Varias respuestas de herramientas seguidas se cierran una sola vez.
+    %sigue_1 = u64.add<wrap>(%i, 1:u64<wrap>)
+    %sigue_2 = u64.lt(%sigue_1, %nm)
+    %sigue = bool.and(%herr, %sigue_2)
+    %junta = gamma(%sigue, then = {
+      %v_21 = u64.add<wrap>(%f, 6:u64<wrap>)
+      %v_22 = cast<u64<wrap>>(%z[%v_21])
+      %v_23 = u64.eq(%v_22, 4:u64<wrap>)
+      yield %v_23
+    }, else = {
+      yield false
+    })
+    (%ob, %sb) = gamma(%junta, then = {
+      yield (%o1, %s1)
+    }, else = {
+      (%oc, %sc) = call json_pega<W, O>(%pal, 386:u64<wrap>, 397:u64<wrap>, out, %o1, %s1)
+      yield (%oc, %sc)
+    })
+    %v_24 = u64.eq(%m1, 0:u64<wrap>)
+    yield (continue = %v_24, next_o = %ob, next_m = %m1, next_s = %sb, next_a = %a1, next_ww = %w1)
+  }
+  (%oa, %sa) = call json_pega<W, O>(%pal, 397:u64<wrap>, 427:u64<wrap>, out, %o9, %s9)
+  %calla = u64.eq(piensa, 0:u64<wrap>)
+  (%od, %sd) = gamma(%calla, then = {
+    (%oe, %se) = call json_pega<W, O>(%pal, 279:u64<wrap>, 290:u64<wrap>, out, %oa, %sa)
+    yield (%oe, %se)
+  }, else = {
+    yield (%oa, %sa)
+  })
+  %r0_1 = u64.eq(%mal9, 0:u64<wrap>)
+  %r0_2 = select(%r0_1, %od, 0:u64<wrap>)
+  %r0 = store<R>(res, 0:u64<wrap>, %r0_2, sr)
+  %r1 = store<R>(res, 1:u64<wrap>, %mal9, %r0)
+  %hay_sis_1 = cast<u64<wrap>>(%z[0:u64<wrap>])
+  %hay_sis = u64.eq(%hay_sis_1, 1:u64<wrap>)
+  %r2_1 = cast<u64<wrap>>(%z[2:u64<wrap>])
+  %r2_2 = u64.add<wrap>(30:u64<wrap>, %r2_1)
+  %r2_3 = cast<u64<wrap>>(%z[1:u64<wrap>])
+  %r2_4 = u64.sub<wrap>(%r2_2, %r2_3)
+  %r2_5 = select(%hay_sis, %r2_4, 0:u64<wrap>)
+  %r2 = store<R>(res, 2:u64<wrap>, %r2_5, %r1)
+  %w2 = region.escape(A -> world, %a9, %w9)
+  %w3 = region.escape(Y -> world, %y0, %w2)
+  %w4 = region.escape(Z -> world, %z0, %w3)
+  return (%sd, %r2, %w4)
+}
+
+; ---- Glimmer 1.5 ----
+
+; Si el valor k cuenta como verdadero en Python. El 0 es que no está.
+fn pl_cierto<X, J>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>) -> (si: bool)
+{
+  %q = u64.mul<wrap>(2:u64<wrap>, k)
+  %q_2 = cast<u64<wrap>>(j[%q])
+  %q_3 = u64.and(%q_2, 255:u64<wrap>)
+  %si = u64.ne(k, 0:u64<wrap>)
+  %si_2 = u64.ge(%q_3, 2:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %si_4 = u64.eq(%q_3, 3:u64<wrap>)
+  %si_5 = u64.eq(%q_3, 4:u64<wrap>)
+  %si_6 = bool.or(%si_4, %si_5)
+  %si_7 = bool.and(%si_3, %si_6)
+  %si_29 = gamma(%si_7, then = {
+    %si_8 = call json_real<X, J>(x, j, k)
+    %si_9 = f64.ne(%si_8, 0.000000:f64<ieee754>)
+    yield %si_9
+  }, else = {
+    %si_10 = u64.eq(%q_3, 5:u64<wrap>)
+    %si_11 = u64.eq(%q_3, 6:u64<wrap>)
+    %si_12 = bool.or(%si_10, %si_11)
+    %si_13 = bool.and(%si_3, %si_12)
+    %si_28 = gamma(%si_13, then = {
+      %si_14 = u64.mul<wrap>(2:u64<wrap>, k)
+      %si_15 = cast<u64<wrap>>(j[%si_14])
+      %si_16 = u64.shr<wrap>(%si_15, 8:u64<wrap>)
+      %si_17 = u64.mul<wrap>(2:u64<wrap>, k)
+      %si_18 = u64.add<wrap>(%si_17, 1:u64<wrap>)
+      %si_19 = cast<u64<wrap>>(j[%si_18])
+      %si_20 = u64.and(%si_19, 4294967295:u64<wrap>)
+      %si_21 = u64.lt(%si_16, %si_20)
+      yield %si_21
+    }, else = {
+      %si_22 = u64.ge(%q_3, 7:u64<wrap>)
+      %si_23 = bool.and(%si_3, %si_22)
+      %si_27 = gamma(%si_23, then = {
+        %si_24 = call json_sigue<J>(j, k)
+        %si_25 = u64.add<wrap>(k, 1:u64<wrap>)
+        %si_26 = u64.gt(%si_24, %si_25)
+        yield %si_26
+      }, else = {
+        yield %si_3
+      })
+      yield %si_27
+    })
+    yield %si_28
+  })
+  return (%si_29)
+}
+
+; Escribe `s` en `out` desde q.
+fn pl_pon<OUT, S>(out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, s: slice<S, shr, u8<wrap>>, sout: st<OUT>) -> (q2: u64<wrap>, sout': st<OUT>)
+where disjoint(OUT, S)
+{
+  %n = slice.len(s)
+  %sout_4 = theta_while(max = %n, init = sout) |%i, %sout_2| {
+    %i_2 = u64.add<wrap>(q, %i)
+    %v = cast<u64<wrap>>(s[%i])
+    %v_2 = cast<u8<wrap>>(%v)
+    %sout_3 = store<OUT>(out, %i_2, %v_2, %sout_2)
+    yield (continue = true, next_acc = %sout_3)
+  }
+  %q2 = u64.add<wrap>(q, %n)
+  return (%q2, %sout_4)
+}
+
+; Escribe s[a..z) desde q sin que nada de lo que lleve pueda pasar por un token especial de Glimmer: "<|", "<image>" y "<video>" se parten con un
+; espacio. `modo`: 0, tal cual; 1, además los saltos de línea son espacios; 2, además es el valor de un atributo. Hacen falta 8 bytes de margen en s.
+fn pl_esc<S, OUT>(s: slice<S, shr, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, modo: u64<wrap>, out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, sout: st<OUT>, w: st<world>) -> (q2: u64<wrap>, sout': st<OUT>, w': st<world>)
+where disjoint(S, OUT)
+{
+  (%pal, %tpal) = region.bytes<PAL>("&amp;&quot;&#39;&lt;&gt;")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %v = u64.sub<wrap>(z, a)
+  (%q_16, %sout_16) = theta_while(max = %v, init = (q, sout)) |%i, (%q_2, %sout_2)| {
+    %p = u64.add<wrap>(a, %i)
+    %c = cast<u64<wrap>>(s[%p])
+    %si = u64.eq(%c, 60:u64<wrap>)
+    %parte__15 = gamma(%si, then = {
+      %a_2 = u64.add<wrap>(%p, 1:u64<wrap>)
+      %v_2 = call js_u64<S>(s, %a_2)
+      %parte_ = u64.add<wrap>(%p, 1:u64<wrap>)
+      %parte__2 = u64.lt(%parte_, z)
+      %parte__3 = u64.and(%v_2, 255:u64<wrap>)
+      %parte__4 = u64.eq(%parte__3, 124:u64<wrap>)
+      %parte__5 = bool.and(%parte__2, %parte__4)
+      %parte__6 = u64.add<wrap>(%p, 7:u64<wrap>)
+      %parte__7 = u64.le(%parte__6, z)
+      %parte__8 = u64.and(%v_2, 281474976710655:u64<wrap>)
+      %parte__9 = u64.eq(%parte__8, 68605247057257:u64<wrap>)
+      %parte__10 = u64.and(%v_2, 281474976710655:u64<wrap>)
+      %parte__11 = u64.eq(%parte__10, 68648163371382:u64<wrap>)
+      %parte__12 = bool.or(%parte__9, %parte__11)
+      %parte__13 = bool.and(%parte__7, %parte__12)
+      %parte__14 = bool.or(%parte__5, %parte__13)
+      yield %parte__14
+    }, else = {
+      yield false
+    })
+    %si_2 = u64.eq(modo, 2:u64<wrap>)
+    %si_3 = u64.eq(%c, 38:u64<wrap>)
+    %si_4 = u64.eq(%c, 34:u64<wrap>)
+    %si_5 = bool.or(%si_3, %si_4)
+    %si_6 = u64.eq(%c, 39:u64<wrap>)
+    %si_7 = bool.or(%si_5, %si_6)
+    %si_8 = u64.eq(%c, 60:u64<wrap>)
+    %si_9 = bool.or(%si_7, %si_8)
+    %si_10 = u64.eq(%c, 62:u64<wrap>)
+    %si_11 = bool.or(%si_9, %si_10)
+    %si_12 = bool.and(%si_2, %si_11)
+    (%q_13, %sout_13) = gamma(%si_12, then = {
+      %si_13 = u64.eq(%c, 38:u64<wrap>)
+      (%q_11, %sout_11) = gamma(%si_13, then = {
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
+        (%q_3, %sout_3) = call pl_pon<OUT, PAL>(out, %q_2, %pal_2, %sout_2)
+        yield (%q_3, %sout_3)
+      }, else = {
+        %si_14 = u64.eq(%c, 34:u64<wrap>)
+        (%q_10, %sout_10) = gamma(%si_14, then = {
+          %pal_3 = slice.sub(%pal, 5:u64<wrap>, 6:u64<wrap>)
+          (%q_4, %sout_4) = call pl_pon<OUT, PAL>(out, %q_2, %pal_3, %sout_2)
+          yield (%q_4, %sout_4)
+        }, else = {
+          %si_15 = u64.eq(%c, 39:u64<wrap>)
+          (%q_9, %sout_9) = gamma(%si_15, then = {
+            %pal_4 = slice.sub(%pal, 11:u64<wrap>, 5:u64<wrap>)
+            (%q_5, %sout_5) = call pl_pon<OUT, PAL>(out, %q_2, %pal_4, %sout_2)
+            yield (%q_5, %sout_5)
+          }, else = {
+            %si_16 = u64.eq(%c, 60:u64<wrap>)
+            (%q_8, %sout_8) = gamma(%si_16, then = {
+              %pal_5 = slice.sub(%pal, 16:u64<wrap>, 4:u64<wrap>)
+              (%q_6, %sout_6) = call pl_pon<OUT, PAL>(out, %q_2, %pal_5, %sout_2)
+              yield (%q_6, %sout_6)
+            }, else = {
+              %pal_6 = slice.sub(%pal, 20:u64<wrap>, 4:u64<wrap>)
+              (%q_7, %sout_7) = call pl_pon<OUT, PAL>(out, %q_2, %pal_6, %sout_2)
+              yield (%q_7, %sout_7)
+            })
+            yield (%q_8, %sout_8)
+          })
+          yield (%q_9, %sout_9)
+        })
+        yield (%q_10, %sout_10)
+      })
+      yield (%q_11, %sout_11)
+    }, else = {
+      %v_3 = u64.ne(modo, 0:u64<wrap>)
+      %v_4 = u64.eq(%c, 10:u64<wrap>)
+      %v_5 = u64.eq(%c, 13:u64<wrap>)
+      %v_6 = bool.or(%v_4, %v_5)
+      %v_7 = bool.and(%v_3, %v_6)
+      %v_8 = select(%v_7, 32:u64<wrap>, %c)
+      %v_9 = cast<u8<wrap>>(%v_8)
+      %sout_12 = store<OUT>(out, %q_2, %v_9, %sout_2)
+      %q_12 = u64.add<wrap>(%q_2, 1:u64<wrap>)
+      yield (%q_12, %sout_12)
+    })
+    (%q_15, %sout_15) = gamma(%parte__15, then = {
+      %v_10 = cast<u8<wrap>>(32:u64<wrap>)
+      %sout_14 = store<OUT>(out, %q_13, %v_10, %sout_13)
+      %q_14 = u64.add<wrap>(%q_13, 1:u64<wrap>)
+      yield (%q_14, %sout_14)
+    }, else = {
+      yield (%q_13, %sout_13)
+    })
+    yield (continue = true, next_q_2 = %q_15, next_sout_2 = %sout_15)
+  }
+  return (%q_16, %sout_16, %w0)
+}
+
+; Lo mismo con el texto que hay en el valor k. `m`: 0, bien; 1, no es texto; 2, no cabe.
+fn pl_dice<X, J, BUF, OUT>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, modo: u64<wrap>, buf: slice<BUF, mut, u8<wrap>>, out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, sbuf: st<BUF>, sout: st<OUT>, w: st<world>) -> (q2: u64<wrap>, m: u64<wrap>, sbuf': st<BUF>, sout': st<OUT>, w': st<world>)
+where disjoint(X, J, BUF, OUT)
+{
+  %n = u64.mul<wrap>(2:u64<wrap>, k)
+  %n_2 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %n_3 = cast<u64<wrap>>(j[%n_2])
+  %n_4 = u64.and(%n_3, 4294967295:u64<wrap>)
+  %n_5 = u64.mul<wrap>(2:u64<wrap>, k)
+  %n_6 = cast<u64<wrap>>(j[%n_5])
+  %n_7 = u64.shr<wrap>(%n_6, 8:u64<wrap>)
+  %n_8 = u64.sub<wrap>(%n_4, %n_7)
+  %si = u64.eq(modo, 2:u64<wrap>)
+  %si_2 = select(%si, 6:u64<wrap>, 2:u64<wrap>)
+  %si_3 = u64.mul<wrap>(%si_2, %n_8)
+  %si_4 = u64.add<wrap>(q, %si_3)
+  %si_5 = u64.add<wrap>(%si_4, 256:u64<wrap>)
+  %si_6 = slice.len(out)
+  %si_7 = u64.le(%si_5, %si_6)
+  (%q_3, %m_2, %sbuf_4, %sout_3, %w_3) = gamma(%si_7, then = {
+    (%f, %m, %sbuf_2) = call json_texto<X, J, BUF>(x, j, k, buf, 0:u64<wrap>, sbuf)
+    (%q_2, %sout_2, %w_2, %sbuf_3) = call pl_esc<BUF, OUT>(buf, 0:u64<wrap>, %f, modo, out, q, sout, w) lend(%sbuf_2)
+    yield (%q_2, %m, %sbuf_3, %sout_2, %w_2)
+  }, else = {
+    yield (q, 2:u64<wrap>, sbuf, sout, w)
+  })
+  return (%q_3, %m_2, %sbuf_4, %sout_3, %w_3)
+}
+
+; El contenido de un mensaje, que es el valor k (0, no hay): un texto o una lista de trozos.
+fn pl_trozos<X, J, BUF, OUT>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, buf: slice<BUF, mut, u8<wrap>>, out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, sbuf: st<BUF>, sout: st<OUT>, w: st<world>) -> (q2: u64<wrap>, m: u64<wrap>, sbuf': st<BUF>, sout': st<OUT>, w': st<world>)
+where disjoint(X, J, BUF, OUT)
+{
+  (%pal, %tpal) = region.bytes<PAL>("typetextinput_textoutput_textimageinput_imageimage_url<|patch|>videoinput_videovideo_url<|video|>")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %t = u64.mul<wrap>(2:u64<wrap>, k)
+  %t_2 = cast<u64<wrap>>(j[%t])
+  %t_3 = u64.and(%t_2, 255:u64<wrap>)
+  %si = u64.eq(k, 0:u64<wrap>)
+  %si_2 = u64.eq(%t_3, 0:u64<wrap>)
+  %si_3 = bool.or(%si, %si_2)
+  (%q_19, %m_19, %sbuf_15, %sout_19, %w_15) = gamma(%si_3, then = {
+    yield (q, 0:u64<wrap>, sbuf, sout, %w0)
+  }, else = {
+    %si_4 = u64.eq(%t_3, 5:u64<wrap>)
+    %si_5 = u64.eq(%t_3, 6:u64<wrap>)
+    %si_6 = bool.or(%si_4, %si_5)
+    (%q_18, %m_18, %sbuf_14, %sout_18, %w_14) = gamma(%si_6, then = {
+      (%q_2, %m, %sbuf_2, %sout_2, %w_2) = call pl_dice<X, J, BUF, OUT>(x, j, k, 0:u64<wrap>, buf, out, q, sbuf, sout, %w0)
+      yield (%q_2, %m, %sbuf_2, %sout_2, %w_2)
+    }, else = {
+      %si_7 = u64.eq(%t_3, 7:u64<wrap>)
+      (%q_17, %m_17, %sbuf_13, %sout_17, %w_13) = gamma(%si_7, then = {
+        %fin = call json_sigue<J>(j, k)
+        %a = u64.add<wrap>(k, 1:u64<wrap>)
+        (%q_16, %m_11, %a_5, %sbuf_12, %sout_16, %w_12) = theta_while(max = %fin, init = (q, 0:u64<wrap>, %a, sbuf, sout, %w0)) |%i, (%q_3, %m_2, %a_2, %sbuf_3, %sout_3, %w_3)| {
+          %sigue = u64.lt(%a_2, %fin)
+          %sigue_2 = u64.eq(%m_2, 0:u64<wrap>)
+          %sigue_3 = bool.and(%sigue, %sigue_2)
+          (%q_15, %m_10, %a_4, %sbuf_11, %sout_15, %w_11) = gamma(%sigue_3, then = {
+            %si_8 = u64.mul<wrap>(2:u64<wrap>, %a_2)
+            %si_9 = cast<u64<wrap>>(j[%si_8])
+            %si_10 = u64.and(%si_9, 255:u64<wrap>)
+            %si_11 = u64.ne(%si_10, 8:u64<wrap>)
+            (%q_14, %m_9, %sbuf_10, %sout_14, %w_10) = gamma(%si_11, then = {
+              yield (%q_3, 1:u64<wrap>, %sbuf_3, %sout_3, %w_3)
+            }, else = {
+              %si_12 = u64.add<wrap>(%q_3, 256:u64<wrap>)
+              %si_13 = slice.len(out)
+              %si_14 = u64.gt(%si_12, %si_13)
+              (%q_13, %m_8, %sbuf_9, %sout_13, %w_9) = gamma(%si_14, then = {
+                yield (%q_3, 2:u64<wrap>, %sbuf_3, %sout_3, %w_3)
+              }, else = {
+                %pal_2 = slice.sub(%pal, 0:u64<wrap>, 4:u64<wrap>)
+                %ti = call json_clave<X, J, PAL>(x, j, %a_2, %pal_2)
+                %si_15 = u64.ne(%ti, 0:u64<wrap>)
+                (%q_12, %m_7, %sbuf_8, %sout_12, %w_8) = gamma(%si_15, then = {
+                  %pal_3 = slice.sub(%pal, 4:u64<wrap>, 4:u64<wrap>)
+                  %si_16 = call json_es<X, J, PAL>(x, j, %ti, %pal_3)
+                  %si_20 = gamma(%si_16, then = {
+                    yield true
+                  }, else = {
+                    %pal_4 = slice.sub(%pal, 8:u64<wrap>, 10:u64<wrap>)
+                    %si_17 = call json_es<X, J, PAL>(x, j, %ti, %pal_4)
+                    %si_19 = gamma(%si_17, then = {
+                      yield true
+                    }, else = {
+                      %pal_5 = slice.sub(%pal, 18:u64<wrap>, 11:u64<wrap>)
+                      %si_18 = call json_es<X, J, PAL>(x, j, %ti, %pal_5)
+                      yield %si_18
+                    })
+                    yield %si_19
+                  })
+                  (%q_11, %m_6, %sbuf_7, %sout_11, %w_7) = gamma(%si_20, then = {
+                    %pal_6 = slice.sub(%pal, 4:u64<wrap>, 4:u64<wrap>)
+                    %te = call json_clave<X, J, PAL>(x, j, %a_2, %pal_6)
+                    %si_21 = u64.ne(%te, 0:u64<wrap>)
+                    (%q_6, %m_5, %sbuf_6, %sout_6, %w_6) = gamma(%si_21, then = {
+                      %u = u64.mul<wrap>(2:u64<wrap>, %te)
+                      %u_2 = cast<u64<wrap>>(j[%u])
+                      %u_3 = u64.and(%u_2, 255:u64<wrap>)
+                      %si_22 = u64.eq(%u_3, 5:u64<wrap>)
+                      %si_23 = u64.eq(%u_3, 6:u64<wrap>)
+                      %si_24 = bool.or(%si_22, %si_23)
+                      (%q_5, %m_4, %sbuf_5, %sout_5, %w_5) = gamma(%si_24, then = {
+                        (%q_4, %m_3, %sbuf_4, %sout_4, %w_4) = call pl_dice<X, J, BUF, OUT>(x, j, %te, 0:u64<wrap>, buf, out, %q_3, %sbuf_3, %sout_3, %w_3)
+                        yield (%q_4, %m_3, %sbuf_4, %sout_4, %w_4)
+                      }, else = {
+                        yield (%q_3, 2:u64<wrap>, %sbuf_3, %sout_3, %w_3)
+                      })
+                      yield (%q_5, %m_4, %sbuf_5, %sout_5, %w_5)
+                    }, else = {
+                      yield (%q_3, %m_2, %sbuf_3, %sout_3, %w_3)
+                    })
+                    yield (%q_6, %m_5, %sbuf_6, %sout_6, %w_6)
+                  }, else = {
+                    %pal_7 = slice.sub(%pal, 29:u64<wrap>, 5:u64<wrap>)
+                    %si_25 = call json_es<X, J, PAL>(x, j, %ti, %pal_7)
+                    %si_29 = gamma(%si_25, then = {
+                      yield true
+                    }, else = {
+                      %pal_8 = slice.sub(%pal, 34:u64<wrap>, 11:u64<wrap>)
+                      %si_26 = call json_es<X, J, PAL>(x, j, %ti, %pal_8)
+                      %si_28 = gamma(%si_26, then = {
+                        yield true
+                      }, else = {
+                        %pal_9 = slice.sub(%pal, 45:u64<wrap>, 9:u64<wrap>)
+                        %si_27 = call json_es<X, J, PAL>(x, j, %ti, %pal_9)
+                        yield %si_27
+                      })
+                      yield %si_28
+                    })
+                    (%q_10, %sout_10) = gamma(%si_29, then = {
+                      %pal_10 = slice.sub(%pal, 54:u64<wrap>, 9:u64<wrap>)
+                      (%q_7, %sout_7) = call pl_pon<OUT, PAL>(out, %q_3, %pal_10, %sout_3)
+                      yield (%q_7, %sout_7)
+                    }, else = {
+                      %pal_11 = slice.sub(%pal, 63:u64<wrap>, 5:u64<wrap>)
+                      %si_30 = call json_es<X, J, PAL>(x, j, %ti, %pal_11)
+                      %si_34 = gamma(%si_30, then = {
+                        yield true
+                      }, else = {
+                        %pal_12 = slice.sub(%pal, 68:u64<wrap>, 11:u64<wrap>)
+                        %si_31 = call json_es<X, J, PAL>(x, j, %ti, %pal_12)
+                        %si_33 = gamma(%si_31, then = {
+                          yield true
+                        }, else = {
+                          %pal_13 = slice.sub(%pal, 79:u64<wrap>, 9:u64<wrap>)
+                          %si_32 = call json_es<X, J, PAL>(x, j, %ti, %pal_13)
+                          yield %si_32
+                        })
+                        yield %si_33
+                      })
+                      (%q_9, %sout_9) = gamma(%si_34, then = {
+                        %pal_14 = slice.sub(%pal, 88:u64<wrap>, 9:u64<wrap>)
+                        (%q_8, %sout_8) = call pl_pon<OUT, PAL>(out, %q_3, %pal_14, %sout_3)
+                        yield (%q_8, %sout_8)
+                      }, else = {
+                        yield (%q_3, %sout_3)
+                      })
+                      yield (%q_9, %sout_9)
+                    })
+                    yield (%q_10, %m_2, %sbuf_3, %sout_10, %w_3)
+                  })
+                  yield (%q_11, %m_6, %sbuf_7, %sout_11, %w_7)
+                }, else = {
+                  yield (%q_3, %m_2, %sbuf_3, %sout_3, %w_3)
+                })
+                yield (%q_12, %m_7, %sbuf_8, %sout_12, %w_8)
+              })
+              yield (%q_13, %m_8, %sbuf_9, %sout_13, %w_9)
+            })
+            %a_3 = call json_sigue<J>(j, %a_2)
+            yield (%q_14, %m_9, %a_3, %sbuf_10, %sout_14, %w_10)
+          }, else = {
+            yield (%q_3, %m_2, %a_2, %sbuf_3, %sout_3, %w_3)
+          })
+          yield (continue = %sigue_3, next_q_3 = %q_15, next_m_2 = %m_10, next_a_2 = %a_4, next_sbuf_3 = %sbuf_11, next_sout_3 = %sout_15, next_w_3 = %w_11)
+        }
+        yield (%q_16, %m_11, %sbuf_12, %sout_16, %w_12)
+      }, else = {
+        %si_35 = u64.eq(%t_3, 8:u64<wrap>)
+        %m_16 = gamma(%si_35, then = {
+          %m_12 = call json_sigue<J>(j, k)
+          %m_13 = u64.add<wrap>(k, 1:u64<wrap>)
+          %m_14 = u64.gt(%m_12, %m_13)
+          %m_15 = select(%m_14, 1:u64<wrap>, 0:u64<wrap>)
+          yield %m_15
+        }, else = {
+          yield 1:u64<wrap>
+        })
+        yield (q, %m_16, sbuf, sout, %w0)
+      })
+      yield (%q_17, %m_17, %sbuf_13, %sout_17, %w_13)
+    })
+    yield (%q_18, %m_18, %sbuf_14, %sout_18, %w_14)
+  })
+  return (%q_19, %m_19, %sbuf_15, %sout_19, %w_15)
+}
+
+; Los argumentos de una llamada, que están en el objeto k.
+fn pl_atem<X, J, BUF, AUX, OUT>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, buf: slice<BUF, mut, u8<wrap>>, aux: slice<AUX, mut, u8<wrap>>, out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, sbuf: st<BUF>, saux: st<AUX>, sout: st<OUT>, w: st<world>) -> (q2: u64<wrap>, m: u64<wrap>, sbuf': st<BUF>, saux': st<AUX>, sout': st<OUT>, w': st<world>)
+where disjoint(X, J, BUF, AUX, OUT)
+{
+  (%pal, %tpal) = region.bytes<PAL>("<atem:parameter name=\"\">nullfalsetrue</atem:parameter>\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %m = call json_unicas<X, J>(x, j, k)
+  %m_2 = select(%m, 0:u64<wrap>, 2:u64<wrap>)
+  %fin = call json_sigue<J>(j, k)
+  %a = u64.add<wrap>(k, 1:u64<wrap>)
+  (%q_22, %m_16, %a_6, %sbuf_16, %saux_11, %sout_23, %w_18) = theta_while(max = %fin, init = (q, %m_2, %a, sbuf, saux, sout, %w0)) |%i, (%q_2, %m_3, %a_2, %sbuf_2, %saux_2, %sout_2, %w_2)| {
+    %sigue = u64.lt(%a_2, %fin)
+    %sigue_2 = u64.eq(%m_3, 0:u64<wrap>)
+    %sigue_3 = bool.and(%sigue, %sigue_2)
+    (%q_21, %m_15, %a_5, %sbuf_15, %saux_10, %sout_22, %w_17) = gamma(%sigue_3, then = {
+      %v = u64.add<wrap>(%a_2, 1:u64<wrap>)
+      %t = u64.mul<wrap>(2:u64<wrap>, %v)
+      %t_2 = cast<u64<wrap>>(j[%t])
+      %t_3 = u64.and(%t_2, 255:u64<wrap>)
+      %p = u64.mul<wrap>(2:u64<wrap>, %v)
+      %p_2 = cast<u64<wrap>>(j[%p])
+      %p_3 = u64.shr<wrap>(%p_2, 8:u64<wrap>)
+      %z = u64.mul<wrap>(2:u64<wrap>, %v)
+      %z_2 = u64.add<wrap>(%z, 1:u64<wrap>)
+      %z_3 = cast<u64<wrap>>(j[%z_2])
+      %z_4 = u64.and(%z_3, 4294967295:u64<wrap>)
+      %si = u64.add<wrap>(%q_2, 256:u64<wrap>)
+      %si_2 = slice.len(out)
+      %si_3 = u64.gt(%si, %si_2)
+      (%q_4, %m_5, %sbuf_4, %sout_5, %w_4) = gamma(%si_3, then = {
+        yield (%q_2, 2:u64<wrap>, %sbuf_2, %sout_2, %w_2)
+      }, else = {
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 22:u64<wrap>)
+        (%a_3, %sout_3) = call pl_pon<OUT, PAL>(out, %q_2, %pal_2, %sout_2)
+        (%q_3, %m_4, %sbuf_3, %sout_4, %w_3) = call pl_dice<X, J, BUF, OUT>(x, j, %a_2, 2:u64<wrap>, buf, out, %a_3, %sbuf_2, %sout_3, %w_2)
+        yield (%q_3, %m_4, %sbuf_3, %sout_4, %w_3)
+      })
+      %si_4 = u64.eq(%m_5, 0:u64<wrap>)
+      (%q_20, %m_14, %sbuf_14, %saux_9, %sout_21, %w_16) = gamma(%si_4, then = {
+        %pal_3 = slice.sub(%pal, 22:u64<wrap>, 2:u64<wrap>)
+        (%q_5, %sout_6) = call pl_pon<OUT, PAL>(out, %q_4, %pal_3, %sout_5)
+        %si_5 = u64.eq(%t_3, 5:u64<wrap>)
+        %si_6 = u64.eq(%t_3, 6:u64<wrap>)
+        %si_7 = bool.or(%si_5, %si_6)
+        (%q_18, %m_13, %sbuf_13, %saux_8, %sout_19, %w_15) = gamma(%si_7, then = {
+          (%q_6, %m_6, %sbuf_5, %sout_7, %w_5) = call pl_dice<X, J, BUF, OUT>(x, j, %v, 0:u64<wrap>, buf, out, %q_5, %sbuf_4, %sout_6, %w_4)
+          yield (%q_6, %m_6, %sbuf_5, %saux_2, %sout_7, %w_5)
+        }, else = {
+          %si_8 = u64.eq(%t_3, 0:u64<wrap>)
+          (%q_17, %m_12, %sbuf_12, %saux_7, %sout_18, %w_14) = gamma(%si_8, then = {
+            %pal_4 = slice.sub(%pal, 24:u64<wrap>, 4:u64<wrap>)
+            (%q_7, %sout_8) = call pl_pon<OUT, PAL>(out, %q_5, %pal_4, %sout_6)
+            yield (%q_7, %m_5, %sbuf_4, %saux_2, %sout_8, %w_4)
+          }, else = {
+            %si_9 = u64.eq(%t_3, 1:u64<wrap>)
+            (%q_16, %m_11, %sbuf_11, %saux_6, %sout_17, %w_13) = gamma(%si_9, then = {
+              %pal_5 = slice.sub(%pal, 28:u64<wrap>, 5:u64<wrap>)
+              (%q_8, %sout_9) = call pl_pon<OUT, PAL>(out, %q_5, %pal_5, %sout_6)
+              yield (%q_8, %m_5, %sbuf_4, %saux_2, %sout_9, %w_4)
+            }, else = {
+              %si_10 = u64.eq(%t_3, 2:u64<wrap>)
+              (%q_15, %m_10, %sbuf_10, %saux_5, %sout_16, %w_12) = gamma(%si_10, then = {
+                %pal_6 = slice.sub(%pal, 33:u64<wrap>, 4:u64<wrap>)
+                (%q_9, %sout_10) = call pl_pon<OUT, PAL>(out, %q_5, %pal_6, %sout_6)
+                yield (%q_9, %m_5, %sbuf_4, %saux_2, %sout_10, %w_4)
+              }, else = {
+                %si_11 = u64.eq(%t_3, 3:u64<wrap>)
+                %si_12 = u64.eq(%t_3, 4:u64<wrap>)
+                %si_13 = bool.or(%si_11, %si_12)
+                (%q_14, %m_9, %sbuf_9, %saux_4, %sout_15, %w_11) = gamma(%si_13, then = {
+                  ; Solo los que Python escribiría igual.
+                  %bien = u64.sub<wrap>(%z_4, %p_3)
+                  %bien_2 = u64.lt(%bien, 4000:u64<wrap>)
+                  %bien_3 = u64.add<wrap>(%q_5, %z_4)
+                  %bien_4 = u64.sub<wrap>(%bien_3, %p_3)
+                  %bien_5 = u64.add<wrap>(%bien_4, 256:u64<wrap>)
+                  %bien_6 = slice.len(out)
+                  %bien_7 = u64.le(%bien_5, %bien_6)
+                  %bien_8 = bool.and(%bien_2, %bien_7)
+                  %si_14 = u64.eq(%t_3, 4:u64<wrap>)
+                  %bien_19 = gamma(%si_14, then = {
+                    %bien_10 = gamma(%bien_8, then = {
+                      %bien_9 = call json_llano<X, J>(x, j, %v)
+                      yield %bien_9
+                    }, else = {
+                      yield false
+                    })
+                    yield %bien_10
+                  }, else = {
+                    %bien_18 = gamma(%bien_8, then = {
+                      %bien_11 = cast<u64<wrap>>(x[%p_3])
+                      %bien_12 = u64.eq(%bien_11, 45:u64<wrap>)
+                      %bien_16 = gamma(%bien_12, then = {
+                        %bien_13 = u64.add<wrap>(%p_3, 1:u64<wrap>)
+                        %bien_14 = cast<u64<wrap>>(x[%bien_13])
+                        %bien_15 = u64.eq(%bien_14, 48:u64<wrap>)
+                        yield %bien_15
+                      }, else = {
+                        yield false
+                      })
+                      %bien_17 = bool.not(%bien_16)
+                      yield %bien_17
+                    }, else = {
+                      yield false
+                    })
+                    yield %bien_18
+                  })
+                  (%q_11, %m_7, %sout_12, %w_7) = gamma(%bien_19, then = {
+                    (%q_10, %sout_11, %w_6) = call pl_esc<X, OUT>(x, %p_3, %z_4, 0:u64<wrap>, out, %q_5, %sout_6, %w_4)
+                    yield (%q_10, %m_5, %sout_11, %w_6)
+                  }, else = {
+                    yield (%q_5, 2:u64<wrap>, %sout_6, %w_4)
+                  })
+                  yield (%q_11, %m_7, %sbuf_4, %saux_2, %sout_12, %w_7)
+                }, else = {
+                  (%f, %mal, %saux_3, %sbuf_6, %w_8) = call json_escribe<X, J, AUX, BUF>(x, j, %v, aux, buf, 0:u64<wrap>, %saux_2, %sbuf_4, %w_4)
+                  %si_15 = u64.ne(%mal, 0:u64<wrap>)
+                  %si_16 = u64.mul<wrap>(2:u64<wrap>, %f)
+                  %si_17 = u64.add<wrap>(%q_5, %si_16)
+                  %si_18 = u64.add<wrap>(%si_17, 256:u64<wrap>)
+                  %si_19 = slice.len(out)
+                  %si_20 = u64.gt(%si_18, %si_19)
+                  %si_21 = bool.or(%si_15, %si_20)
+                  (%q_13, %m_8, %sbuf_8, %sout_14, %w_10) = gamma(%si_21, then = {
+                    yield (%q_5, 2:u64<wrap>, %sbuf_6, %sout_6, %w_8)
+                  }, else = {
+                    (%q_12, %sout_13, %w_9, %sbuf_7) = call pl_esc<BUF, OUT>(buf, 0:u64<wrap>, %f, 0:u64<wrap>, out, %q_5, %sout_6, %w_8) lend(%sbuf_6)
+                    yield (%q_12, %m_5, %sbuf_7, %sout_13, %w_9)
+                  })
+                  yield (%q_13, %m_8, %sbuf_8, %saux_3, %sout_14, %w_10)
+                })
+                yield (%q_14, %m_9, %sbuf_9, %saux_4, %sout_15, %w_11)
+              })
+              yield (%q_15, %m_10, %sbuf_10, %saux_5, %sout_16, %w_12)
+            })
+            yield (%q_16, %m_11, %sbuf_11, %saux_6, %sout_17, %w_13)
+          })
+          yield (%q_17, %m_12, %sbuf_12, %saux_7, %sout_18, %w_14)
+        })
+        %pal_7 = slice.sub(%pal, 37:u64<wrap>, 18:u64<wrap>)
+        (%q_19, %sout_20) = call pl_pon<OUT, PAL>(out, %q_18, %pal_7, %sout_19)
+        yield (%q_19, %m_13, %sbuf_13, %saux_8, %sout_20, %w_15)
+      }, else = {
+        yield (%q_4, %m_5, %sbuf_4, %saux_2, %sout_5, %w_4)
+      })
+      %a_4 = call json_sigue<J>(j, %v)
+      yield (%q_20, %m_14, %a_4, %sbuf_14, %saux_9, %sout_21, %w_16)
+    }, else = {
+      yield (%q_2, %m_3, %a_2, %sbuf_2, %saux_2, %sout_2, %w_2)
+    })
+    yield (continue = %sigue_3, next_q_2 = %q_21, next_m_3 = %m_15, next_a_2 = %a_5, next_sbuf_2 = %sbuf_15, next_saux_2 = %saux_10, next_sout_2 = %sout_22, next_w_2 = %w_17)
+  }
+  return (%q_22, %m_16, %sbuf_16, %saux_11, %sout_23, %w_18)
+}
+
+; Una llamada a una herramienta, que es el valor k.
+fn pl_llama<X, J, BUF, AUX, OUT>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, buf: slice<BUF, mut, u8<wrap>>, aux: slice<AUX, mut, u8<wrap>>, out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, sbuf: st<BUF>, saux: st<AUX>, sout: st<OUT>, w: st<world>) -> (q2: u64<wrap>, m: u64<wrap>, sbuf': st<BUF>, saux': st<AUX>, sout': st<OUT>, w': st<world>)
+where disjoint(X, J, BUF, AUX, OUT)
+{
+  (%pal, %tpal) = region.bytes<PAL>("functionargumentsname<|start|>assistant to=<|message|><atem:function_calls>\n<atem:invoke name=\"\">\n</atem:invoke>\n</atem:function_calls>")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 8:u64<wrap>)
+  %f = call json_clave<X, J, PAL>(x, j, k, %pal_2)
+  %si = u64.ne(%f, 0:u64<wrap>)
+  (%q_12, %m_12, %sbuf_9, %saux_6, %sout_13, %w_9) = gamma(%si, then = {
+    %pal_3 = slice.sub(%pal, 8:u64<wrap>, 9:u64<wrap>)
+    %a = call json_clave<X, J, PAL>(x, j, %f, %pal_3)
+    %pal_4 = slice.sub(%pal, 17:u64<wrap>, 4:u64<wrap>)
+    %na = call json_clave<X, J, PAL>(x, j, %f, %pal_4)
+    %t = u64.mul<wrap>(2:u64<wrap>, %na)
+    %t_2 = cast<u64<wrap>>(j[%t])
+    %t_3 = u64.and(%t_2, 255:u64<wrap>)
+    %si_2 = u64.ne(%a, 0:u64<wrap>)
+    %si_7 = gamma(%si_2, then = {
+      %si_3 = u64.mul<wrap>(2:u64<wrap>, %a)
+      %si_4 = cast<u64<wrap>>(j[%si_3])
+      %si_5 = u64.and(%si_4, 255:u64<wrap>)
+      %si_6 = u64.eq(%si_5, 8:u64<wrap>)
+      yield %si_6
+    }, else = {
+      yield false
+    })
+    (%q_11, %m_11, %sbuf_8, %saux_5, %sout_12, %w_8) = gamma(%si_7, then = {
+      %m = u64.eq(%t_3, 5:u64<wrap>)
+      %m_2 = u64.eq(%t_3, 6:u64<wrap>)
+      %m_3 = bool.or(%m, %m_2)
+      %m_4 = select(%m_3, 0:u64<wrap>, 2:u64<wrap>)
+      %si_8 = u64.ne(%na, 0:u64<wrap>)
+      %si_9 = u64.eq(%m_4, 0:u64<wrap>)
+      %si_10 = bool.and(%si_8, %si_9)
+      (%q_10, %m_10, %sbuf_7, %saux_4, %sout_11, %w_7) = gamma(%si_10, then = {
+        %pal_5 = slice.sub(%pal, 21:u64<wrap>, 22:u64<wrap>)
+        (%a_2, %sout_2) = call pl_pon<OUT, PAL>(out, q, %pal_5, sout)
+        (%q_2, %m_5, %sbuf_2, %sout_3, %w_2) = call pl_dice<X, J, BUF, OUT>(x, j, %na, 1:u64<wrap>, buf, out, %a_2, sbuf, %sout_2, %w0)
+        %pal_6 = slice.sub(%pal, 43:u64<wrap>, 52:u64<wrap>)
+        (%q_3, %sout_4) = call pl_pon<OUT, PAL>(out, %q_2, %pal_6, %sout_3)
+        %si_11 = u64.eq(%m_5, 0:u64<wrap>)
+        (%q_6, %m_7, %sbuf_4, %sout_7, %w_4) = gamma(%si_11, then = {
+          (%q_4, %m_6, %sbuf_3, %sout_5, %w_3) = call pl_dice<X, J, BUF, OUT>(x, j, %na, 2:u64<wrap>, buf, out, %q_3, %sbuf_2, %sout_4, %w_2)
+          %pal_7 = slice.sub(%pal, 95:u64<wrap>, 3:u64<wrap>)
+          (%q_5, %sout_6) = call pl_pon<OUT, PAL>(out, %q_4, %pal_7, %sout_5)
+          yield (%q_5, %m_6, %sbuf_3, %sout_6, %w_3)
+        }, else = {
+          yield (%q_3, %m_5, %sbuf_2, %sout_4, %w_2)
+        })
+        %si_12 = u64.eq(%m_7, 0:u64<wrap>)
+        (%q_9, %m_9, %sbuf_6, %saux_3, %sout_10, %w_6) = gamma(%si_12, then = {
+          (%q_7, %m_8, %sbuf_5, %saux_2, %sout_8, %w_5) = call pl_atem<X, J, BUF, AUX, OUT>(x, j, %a, buf, aux, out, %q_6, %sbuf_4, saux, %sout_7, %w_4)
+          %pal_8 = slice.sub(%pal, 98:u64<wrap>, 37:u64<wrap>)
+          (%q_8, %sout_9) = call pl_pon<OUT, PAL>(out, %q_7, %pal_8, %sout_8)
+          yield (%q_8, %m_8, %sbuf_5, %saux_2, %sout_9, %w_5)
+        }, else = {
+          yield (%q_6, %m_7, %sbuf_4, saux, %sout_7, %w_4)
+        })
+        yield (%q_9, %m_9, %sbuf_6, %saux_3, %sout_10, %w_6)
+      }, else = {
+        yield (q, 2:u64<wrap>, sbuf, saux, sout, %w0)
+      })
+      yield (%q_10, %m_10, %sbuf_7, %saux_4, %sout_11, %w_7)
+    }, else = {
+      yield (q, 1:u64<wrap>, sbuf, saux, sout, %w0)
+    })
+    yield (%q_11, %m_11, %sbuf_8, %saux_5, %sout_12, %w_8)
+  }, else = {
+    yield (q, 1:u64<wrap>, sbuf, saux, sout, %w0)
+  })
+  return (%q_12, %m_12, %sbuf_9, %saux_6, %sout_13, %w_9)
+}
+
+; De qué herramienta es la respuesta que hay en el mensaje n: el valor con su nombre, o el de su identificador si nadie la ha llamado con él. 0 si no
+; hay, y `m`, 2, si no se sabe decir igual o hay que mirar demasiado.
+fn pl_quien<X, J, CUE, BUF>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, ms: u64<wrap>, n: u64<wrap>, cuenta: slice<CUE, mut, u64<wrap>>, buf: slice<BUF, mut, u8<wrap>>, scue: st<CUE>, sbuf: st<BUF>, w: st<world>) -> (k: u64<wrap>, m: u64<wrap>, scue': st<CUE>, sbuf': st<BUF>, w': st<world>)
+where disjoint(X, J, CUE, BUF)
+{
+  (%pal, %tpal) = region.bytes<PAL>("nametool_call_idtool_callsfunction")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 4:u64<wrap>)
+  %k = call json_clave<X, J, PAL>(x, j, n, %pal_2)
+  %si = call pl_cierto<X, J>(x, j, %k)
+  %si_2 = bool.not(%si)
+  (%m_15, %k_17, %scue_16, %sbuf_14) = gamma(%si_2, then = {
+    %pal_3 = slice.sub(%pal, 4:u64<wrap>, 12:u64<wrap>)
+    %k_2 = call json_clave<X, J, PAL>(x, j, n, %pal_3)
+    %t = u64.mul<wrap>(2:u64<wrap>, %k_2)
+    %t_2 = cast<u64<wrap>>(j[%t])
+    %t_3 = u64.and(%t_2, 255:u64<wrap>)
+    %si_3 = u64.eq(%k_2, 0:u64<wrap>)
+    %si_4 = u64.eq(%t_3, 0:u64<wrap>)
+    %si_5 = bool.or(%si_3, %si_4)
+    (%m_14, %k_16, %scue_15, %sbuf_13) = gamma(%si_5, then = {
+      yield (0:u64<wrap>, 0:u64<wrap>, scue, sbuf)
+    }, else = {
+      %si_6 = u64.ne(%t_3, 5:u64<wrap>)
+      %si_7 = u64.ne(%t_3, 6:u64<wrap>)
+      %si_8 = bool.and(%si_6, %si_7)
+      (%m_13, %k_15, %scue_14, %sbuf_12) = gamma(%si_8, then = {
+        yield (2:u64<wrap>, %k_2, scue, sbuf)
+      }, else = {
+        (%l, %m, %sbuf_2) = call json_texto<X, J, BUF>(x, j, %k_2, buf, 0:u64<wrap>, sbuf)
+        %si_9 = u64.eq(%l, 0:u64<wrap>)
+        %k_3 = gamma(%si_9, then = {
+          yield 0:u64<wrap>
+        }, else = {
+          yield %k_2
+        })
+        %fin = call json_sigue<J>(j, ms)
+        %a = u64.add<wrap>(ms, 1:u64<wrap>)
+        (%m_12, %k_14, %a_5, %scue_13, %sbuf_11) = theta_while(max = %fin, init = (%m, %k_3, %a, scue, %sbuf_2)) |%i, (%m_2, %k_4, %a_2, %scue_2, %sbuf_3)| {
+          %sigue = u64.lt(%a_2, %fin)
+          %sigue_2 = u64.eq(%m_2, 0:u64<wrap>)
+          %sigue_3 = bool.and(%sigue, %sigue_2)
+          (%m_11, %k_13, %a_4, %scue_12, %sbuf_10) = gamma(%sigue_3, then = {
+            %pal_4 = slice.sub(%pal, 16:u64<wrap>, 10:u64<wrap>)
+            %b = call json_clave<X, J, PAL>(x, j, %a_2, %pal_4)
+            %si_10 = u64.ne(%b, 0:u64<wrap>)
+            %si_15 = gamma(%si_10, then = {
+              %si_11 = u64.mul<wrap>(2:u64<wrap>, %b)
+              %si_12 = cast<u64<wrap>>(j[%si_11])
+              %si_13 = u64.and(%si_12, 255:u64<wrap>)
+              %si_14 = u64.eq(%si_13, 7:u64<wrap>)
+              yield %si_14
+            }, else = {
+              yield false
+            })
+            (%m_9, %k_12, %scue_8, %sbuf_9) = gamma(%si_15, then = {
+              %z = call json_sigue<J>(j, %b)
+              %c = u64.add<wrap>(%b, 1:u64<wrap>)
+              (%m_8, %k_11, %c_5, %scue_7, %sbuf_8) = theta_while(max = %z, init = (%m_2, %k_4, %c, %scue_2, %sbuf_3)) |%i_2, (%m_3, %k_5, %c_2, %scue_3, %sbuf_4)| {
+                %sigue_4 = u64.lt(%c_2, %z)
+                %sigue_5 = u64.eq(%m_3, 0:u64<wrap>)
+                %sigue_6 = bool.and(%sigue_4, %sigue_5)
+                (%m_7, %k_10, %c_4, %scue_6, %sbuf_7) = gamma(%sigue_6, then = {
+                  %pal_5 = slice.sub(%pal, 14:u64<wrap>, 2:u64<wrap>)
+                  %i_3 = call json_clave<X, J, PAL>(x, j, %c_2, %pal_5)
+                  %si_16 = u64.ne(%i_3, 0:u64<wrap>)
+                  (%si_18, %sbuf_6) = gamma(%si_16, then = {
+                    %z_2 = slice.sub(buf, 0:u64<wrap>, %l)
+                    (%si_17, %sbuf_5) = call json_es<X, J, BUF>(x, j, %i_3, %z_2) lend(%sbuf_4)
+                    yield (%si_17, %sbuf_5)
+                  }, else = {
+                    yield (false, %sbuf_4)
+                  })
+                  (%m_6, %k_9) = gamma(%si_18, then = {
+                    %pal_6 = slice.sub(%pal, 26:u64<wrap>, 8:u64<wrap>)
+                    %f = call json_clave<X, J, PAL>(x, j, %c_2, %pal_6)
+                    %k_6 = u64.ne(%f, 0:u64<wrap>)
+                    %k_8 = gamma(%k_6, then = {
+                      %pal_7 = slice.sub(%pal, 0:u64<wrap>, 4:u64<wrap>)
+                      %k_7 = call json_clave<X, J, PAL>(x, j, %f, %pal_7)
+                      yield %k_7
+                    }, else = {
+                      yield 0:u64<wrap>
+                    })
+                    %m_4 = u64.eq(%k_8, 0:u64<wrap>)
+                    %m_5 = select(%m_4, 2:u64<wrap>, 0:u64<wrap>)
+                    yield (%m_5, %k_8)
+                  }, else = {
+                    yield (%m_3, %k_5)
+                  })
+                  (%v, %scue_4) = load<CUE>(cuenta, 0:u64<wrap>, %scue_3)
+                  %v_2 = u64.add<wrap>(%v, 1:u64<wrap>)
+                  %scue_5 = store<CUE>(cuenta, 0:u64<wrap>, %v_2, %scue_4)
+                  %c_3 = call json_sigue<J>(j, %c_2)
+                  yield (%m_6, %k_9, %c_3, %scue_5, %sbuf_6)
+                }, else = {
+                  yield (%m_3, %k_5, %c_2, %scue_3, %sbuf_4)
+                })
+                yield (continue = %sigue_6, next_m_3 = %m_7, next_k_5 = %k_10, next_c_2 = %c_4, next_scue_3 = %scue_6, next_sbuf_4 = %sbuf_7)
+              }
+              yield (%m_8, %k_11, %scue_7, %sbuf_8)
+            }, else = {
+              yield (%m_2, %k_4, %scue_2, %sbuf_3)
+            })
+            (%v_3, %scue_9) = load<CUE>(cuenta, 0:u64<wrap>, %scue_8)
+            %v_4 = u64.add<wrap>(%v_3, 1:u64<wrap>)
+            %scue_10 = store<CUE>(cuenta, 0:u64<wrap>, %v_4, %scue_9)
+            (%si_19, %scue_11) = load<CUE>(cuenta, 0:u64<wrap>, %scue_10)
+            %si_20 = u64.gt(%si_19, 20000000:u64<wrap>)
+            %m_10 = gamma(%si_20, then = {
+              yield 2:u64<wrap>
+            }, else = {
+              yield %m_9
+            })
+            %a_3 = call json_sigue<J>(j, %a_2)
+            yield (%m_10, %k_12, %a_3, %scue_11, %sbuf_9)
+          }, else = {
+            yield (%m_2, %k_4, %a_2, %scue_2, %sbuf_3)
+          })
+          yield (continue = %sigue_3, next_m_2 = %m_11, next_k_4 = %k_13, next_a_2 = %a_4, next_scue_2 = %scue_12, next_sbuf_3 = %sbuf_10)
+        }
+        yield (%m_12, %k_14, %scue_13, %sbuf_11)
+      })
+      yield (%m_13, %k_15, %scue_14, %sbuf_12)
+    })
+    yield (%m_14, %k_16, %scue_15, %sbuf_13)
+  }, else = {
+    yield (0:u64<wrap>, %k, scue, sbuf)
+  })
+  %si_21 = u64.eq(%m_15, 0:u64<wrap>)
+  %si_22 = u64.ne(%k_17, 0:u64<wrap>)
+  %si_23 = bool.and(%si_21, %si_22)
+  (%m_17, %k_20) = gamma(%si_23, then = {
+    %t_4 = u64.mul<wrap>(2:u64<wrap>, %k_17)
+    %t_5 = cast<u64<wrap>>(j[%t_4])
+    %t_6 = u64.and(%t_5, 255:u64<wrap>)
+    %si_24 = u64.ne(%t_6, 5:u64<wrap>)
+    %si_25 = u64.ne(%t_6, 6:u64<wrap>)
+    %si_26 = bool.and(%si_24, %si_25)
+    (%m_16, %k_19) = gamma(%si_26, then = {
+      yield (2:u64<wrap>, %k_17)
+    }, else = {
+      %si_27 = u64.mul<wrap>(2:u64<wrap>, %k_17)
+      %si_28 = u64.add<wrap>(%si_27, 1:u64<wrap>)
+      %si_29 = cast<u64<wrap>>(j[%si_28])
+      %si_30 = u64.and(%si_29, 4294967295:u64<wrap>)
+      %si_31 = u64.mul<wrap>(2:u64<wrap>, %k_17)
+      %si_32 = cast<u64<wrap>>(j[%si_31])
+      %si_33 = u64.shr<wrap>(%si_32, 8:u64<wrap>)
+      %si_34 = u64.eq(%si_30, %si_33)
+      %k_18 = gamma(%si_34, then = {
+        yield 0:u64<wrap>
+      }, else = {
+        yield %k_17
+      })
+      yield (%m_15, %k_18)
+    })
+    yield (%m_16, %k_19)
+  }, else = {
+    yield (%m_15, %k_17)
+  })
+  return (%k_20, %m_17, %scue_16, %sbuf_14, %w0)
+}
+
+; Las instrucciones, que están en out[a..z), con «effort» cambiado por «strength» donde habla de razonar. `tiene`: si ya dicen cuánto.
+fn pl_fuerza<OUT, AUX>(out: slice<OUT, mut, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, aux: slice<AUX, mut, u8<wrap>>, sout: st<OUT>, saux: st<AUX>, w: st<world>) -> (q: u64<wrap>, tiene: bool, sout': st<OUT>, saux': st<AUX>, w': st<world>)
+where disjoint(OUT, AUX)
+{
+  (%pal, %tpal) = region.bytes<PAL>("STRENGTHStrengthstrength")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %v = u64.sub<wrap>(z, a)
+  (%sout_4, %saux_4) = theta_while(max = %v, init = (sout, saux)) |%i, (%sout_2, %saux_2)| {
+    %v_2 = u64.add<wrap>(a, %i)
+    (%v_4, %sout_3) = load<OUT>(out, %v_2, %sout_2)
+    %v_3 = cast<u64<wrap>>(%v_4)
+    %v_5 = cast<u8<wrap>>(%v_3)
+    %saux_3 = store<AUX>(aux, %i, %v_5, %saux_2)
+    yield (continue = true, next_sout_2 = %sout_3, next_saux_2 = %saux_3)
+  }
+  %saux_7 = theta_while(max = 16:u64<wrap>, init = %saux_4) |%i_2, %saux_5| {
+    %i_3 = u64.sub<wrap>(z, a)
+    %i_4 = u64.add<wrap>(%i_3, %i_2)
+    %v_6 = cast<u8<wrap>>(0:u64<wrap>)
+    %saux_6 = store<AUX>(aux, %i_4, %v_6, %saux_5)
+    yield (continue = true, next_acc = %saux_6)
+  }
+  %n = u64.sub<wrap>(z, a)
+  (%q_10, %i_12, %sout_17, %saux_20) = theta_while(max = %n, init = (a, 0:u64<wrap>, %sout_4, %saux_7)) |%i_5, (%q, %i_6, %sout_5, %saux_8)| {
+    %sigue = u64.lt(%i_6, %n)
+    (%q_9, %i_11, %sout_16, %saux_19) = gamma(%sigue, then = {
+      (%c_2, %saux_9) = load<AUX>(aux, %i_6, %saux_8)
+      %c = cast<u64<wrap>>(%c_2)
+      %si = u64.eq(%c, 82:u64<wrap>)
+      %si_2 = u64.eq(%c, 114:u64<wrap>)
+      %si_3 = bool.or(%si, %si_2)
+      %si_4 = u64.add<wrap>(%i_6, 16:u64<wrap>)
+      %si_5 = u64.le(%si_4, %n)
+      %si_6 = bool.and(%si_3, %si_5)
+      (%va_14, %v_8, %saux_12) = gamma(%si_6, then = {
+        (%u, %saux_10) = call js_u64<AUX>(aux, %i_6) lend(%saux_9)
+        %a_2 = u64.add<wrap>(%i_6, 8:u64<wrap>)
+        (%v_7, %saux_11) = call js_u64<AUX>(aux, %a_2) lend(%saux_10)
+        ; «Reasoning effort», «Reasoning Effort», «reasoning effort» y «REASONING EFFORT».
+        %va = u64.eq(%u, 7956011641682879826:u64<wrap>)
+        %va_2 = u64.eq(%v_7, 8390891541339906151:u64<wrap>)
+        %va_3 = u64.eq(%v_7, 8390891541337808999:u64<wrap>)
+        %va_4 = bool.or(%va_2, %va_3)
+        %va_5 = bool.and(%va, %va_4)
+        %va_6 = u64.eq(%u, 7956011641682879858:u64<wrap>)
+        %va_7 = u64.eq(%v_7, 8390891541339906151:u64<wrap>)
+        %va_8 = bool.and(%va_6, %va_7)
+        %va_9 = bool.or(%va_5, %va_8)
+        %va_10 = u64.eq(%u, 5641126110864426322:u64<wrap>)
+        %va_11 = u64.eq(%v_7, 6076006010521460807:u64<wrap>)
+        %va_12 = bool.and(%va_10, %va_11)
+        %va_13 = bool.or(%va_9, %va_12)
+        yield (%va_13, %v_7, %saux_11)
+      }, else = {
+        yield (false, 0:u64<wrap>, %saux_9)
+      })
+      (%q_8, %i_10, %sout_15, %saux_18) = gamma(%va_14, then = {
+        %alta = u64.and(%v_8, 255:u64<wrap>)
+        %alta_2 = u64.eq(%alta, 71:u64<wrap>)
+        (%sout_8, %saux_15) = theta_while(max = 10:u64<wrap>, init = (%sout_5, %saux_12)) |%k, (%sout_6, %saux_13)| {
+          %i_7 = u64.add<wrap>(%q, %k)
+          %v_9 = u64.add<wrap>(%i_6, %k)
+          (%v_11, %saux_14) = load<AUX>(aux, %v_9, %saux_13)
+          %v_10 = cast<u64<wrap>>(%v_11)
+          %v_12 = cast<u8<wrap>>(%v_10)
+          %sout_7 = store<OUT>(out, %i_7, %v_12, %sout_6)
+          yield (continue = true, next_sout_6 = %sout_7, next_saux_13 = %saux_14)
+        }
+        (%q_6, %sout_13, %saux_17) = gamma(%alta_2, then = {
+          %a_3 = u64.add<wrap>(%q, 10:u64<wrap>)
+          %pal_2 = slice.sub(%pal, 0:u64<wrap>, 8:u64<wrap>)
+          (%q_2, %sout_9) = call pl_pon<OUT, PAL>(out, %a_3, %pal_2, %sout_8)
+          yield (%q_2, %sout_9, %saux_15)
+        }, else = {
+          %si_7 = u64.add<wrap>(%i_6, 10:u64<wrap>)
+          (%si_9, %saux_16) = load<AUX>(aux, %si_7, %saux_15)
+          %si_8 = cast<u64<wrap>>(%si_9)
+          %si_10 = u64.eq(%si_8, 69:u64<wrap>)
+          (%q_5, %sout_12) = gamma(%si_10, then = {
+            %a_4 = u64.add<wrap>(%q, 10:u64<wrap>)
+            %pal_3 = slice.sub(%pal, 8:u64<wrap>, 8:u64<wrap>)
+            (%q_3, %sout_10) = call pl_pon<OUT, PAL>(out, %a_4, %pal_3, %sout_8)
+            yield (%q_3, %sout_10)
+          }, else = {
+            %a_5 = u64.add<wrap>(%q, 10:u64<wrap>)
+            %pal_4 = slice.sub(%pal, 16:u64<wrap>, 8:u64<wrap>)
+            (%q_4, %sout_11) = call pl_pon<OUT, PAL>(out, %a_5, %pal_4, %sout_8)
+            yield (%q_4, %sout_11)
+          })
+          yield (%q_5, %sout_12, %saux_16)
+        })
+        %i_8 = u64.add<wrap>(%i_6, 16:u64<wrap>)
+        yield (%q_6, %i_8, %sout_13, %saux_17)
+      }, else = {
+        %v_13 = cast<u8<wrap>>(%c)
+        %sout_14 = store<OUT>(out, %q, %v_13, %sout_5)
+        %q_7 = u64.add<wrap>(%q, 1:u64<wrap>)
+        %i_9 = u64.add<wrap>(%i_6, 1:u64<wrap>)
+        yield (%q_7, %i_9, %sout_14, %saux_12)
+      })
+      yield (%q_8, %i_10, %sout_15, %saux_18)
+    }, else = {
+      yield (%q, %i_6, %sout_5, %saux_8)
+    })
+    yield (continue = %sigue, next_q = %q_9, next_i_6 = %i_11, next_sout_5 = %sout_16, next_saux_8 = %saux_19)
+  }
+  %max = u64.mul<wrap>(%n, 2:u64<wrap>)
+  (%tiene_9, %p_4, %sout_26) = theta_while(max = %max, init = (false, a, %sout_17)) |%i_13, (%tiene, %p, %sout_18)| {
+    %sigue_2 = u64.add<wrap>(%p, 19:u64<wrap>)
+    %sigue_3 = u64.le(%sigue_2, %q_10)
+    %sigue_4 = bool.not(%tiene)
+    %sigue_5 = bool.and(%sigue_3, %sigue_4)
+    (%tiene_8, %p_3, %sout_25) = gamma(%sigue_5, then = {
+      (%b_2, %sout_19) = load<OUT>(out, %p, %sout_18)
+      %b = cast<u64<wrap>>(%b_2)
+      %b_3 = u64.or(%b, 32:u64<wrap>)
+      %si_11 = u64.eq(%b_3, 114:u64<wrap>)
+      (%tiene_7, %b_15, %sout_24) = gamma(%si_11, then = {
+        (%tiene_6, %b_14, %k_5, %sout_23) = theta_while(max = 19:u64<wrap>, init = (true, %b_3, 1:u64<wrap>, %sout_19)) |%i_14, (%tiene_2, %b_4, %k_2, %sout_20)| {
+          %sigue_6 = u64.lt(%k_2, 19:u64<wrap>)
+          %sigue_7 = bool.and(%tiene_2, %sigue_6)
+          (%tiene_5, %b_13, %k_4, %sout_22) = gamma(%sigue_7, then = {
+            %b_5 = u64.add<wrap>(%p, %k_2)
+            (%b_7, %sout_21) = load<OUT>(out, %b_5, %sout_20)
+            %b_6 = cast<u64<wrap>>(%b_7)
+            %b_8 = u64.ge(%b_6, 65:u64<wrap>)
+            %b_9 = u64.le(%b_6, 90:u64<wrap>)
+            %b_10 = bool.and(%b_8, %b_9)
+            %b_11 = u64.add<wrap>(%b_6, 32:u64<wrap>)
+            %b_12 = select(%b_10, %b_11, %b_6)
+            %tiene_3 = call pl_letra(%k_2)
+            %tiene_4 = u64.eq(%b_12, %tiene_3)
+            %k_3 = u64.add<wrap>(%k_2, 1:u64<wrap>)
+            yield (%tiene_4, %b_12, %k_3, %sout_21)
+          }, else = {
+            yield (%tiene_2, %b_4, %k_2, %sout_20)
+          })
+          yield (continue = %sigue_7, next_tiene_2 = %tiene_5, next_b_4 = %b_13, next_k_2 = %k_4, next_sout_20 = %sout_22)
+        }
+        yield (%tiene_6, %b_14, %sout_23)
+      }, else = {
+        yield (%tiene, %b_3, %sout_19)
+      })
+      %p_2 = u64.add<wrap>(%p, 1:u64<wrap>)
+      yield (%tiene_7, %p_2, %sout_24)
+    }, else = {
+      yield (%tiene, %p, %sout_18)
+    })
+    yield (continue = %sigue_5, next_tiene = %tiene_8, next_p = %p_3, next_sout_18 = %sout_25)
+  }
+  return (%q_10, %tiene_9, %sout_26, %saux_20, %w0)
+}
+
+; La letra k de «reasoning strength:».
+fn pl_letra<>(k: u64<wrap>) -> (c: u64<wrap>)
+{
+  %si = u64.ge(k, 8:u64<wrap>)
+  %v_3 = gamma(%si, then = {
+    %v = u64.ge(k, 16:u64<wrap>)
+    %v_2 = select(%v, 3827828:u64<wrap>, 7453005975599128679:u64<wrap>)
+    yield %v_2
+  }, else = {
+    yield 7956011641682879858:u64<wrap>
+  })
+  %c = u64.and(k, 7:u64<wrap>)
+  %c_2 = u64.mul<wrap>(8:u64<wrap>, %c)
+  %c_3 = u64.shr<wrap>(%v_3, %c_2)
+  %c_4 = u64.and(%c_3, 255:u64<wrap>)
+  return (%c_4)
+}
+
+; Una fecha, que llega como 20261224, escrita 2026-12-24.
+fn pl_fecha<OUT>(out: slice<OUT, mut, u8<wrap>>, q: u64<wrap>, v: u64<wrap>, sout: st<OUT>) -> (q2: u64<wrap>, sout': st<OUT>)
+{
+  (%q_6, %d_3, %sout_6) = theta_while(max = 8:u64<wrap>, init = (q, 10000000:u64<wrap>, sout)) |%i, (%q_2, %d, %sout_2)| {
+    %si = u64.eq(%i, 4:u64<wrap>)
+    %si_2 = u64.eq(%i, 6:u64<wrap>)
+    %si_3 = bool.or(%si, %si_2)
+    (%q_4, %sout_4) = gamma(%si_3, then = {
+      %v_2 = cast<u8<wrap>>(45:u64<wrap>)
+      %sout_3 = store<OUT>(out, %q_2, %v_2, %sout_2)
+      %q_3 = u64.add<wrap>(%q_2, 1:u64<wrap>)
+      yield (%q_3, %sout_3)
+    }, else = {
+      yield (%q_2, %sout_2)
+    })
+    %v_3 = u64.div<wrap>(v, %d)
+    %v_4 = u64.rem<wrap>(%v_3, 10:u64<wrap>)
+    %v_5 = u64.add<wrap>(48:u64<wrap>, %v_4)
+    %v_6 = cast<u8<wrap>>(%v_5)
+    %sout_5 = store<OUT>(out, %q_4, %v_6, %sout_4)
+    %q_5 = u64.add<wrap>(%q_4, 1:u64<wrap>)
+    %d_2 = u64.div<wrap>(%d, 10:u64<wrap>)
+    yield (continue = true, next_q_2 = %q_5, next_d = %d_2, next_sout_2 = %sout_5)
+  }
+  return (%q_6, %sout_6)
+}
+
+; Cuánto se razona, según el valor de reasoning_effort: 512 si no dice nada y 0 si no es ninguno de los que hay.
+fn pl_cuanto<X, J>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, v: u64<wrap>, w: st<world>) -> (n: u64<wrap>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("xhighmediumlow")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %si = call pl_cierto<X, J>(x, j, v)
+  %si_2 = bool.not(%si)
+  %si_4 = gamma(%si_2, then = {
+    yield true
+  }, else = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
+    %si_3 = call json_es<X, J, PAL>(x, j, v, %pal_2)
+    yield %si_3
+  })
+  %n_4 = gamma(%si_4, then = {
+    yield 512:u64<wrap>
+  }, else = {
+    %pal_3 = slice.sub(%pal, 1:u64<wrap>, 4:u64<wrap>)
+    %si_5 = call json_es<X, J, PAL>(x, j, v, %pal_3)
+    %n_3 = gamma(%si_5, then = {
+      yield 256:u64<wrap>
+    }, else = {
+      %pal_4 = slice.sub(%pal, 5:u64<wrap>, 6:u64<wrap>)
+      %si_6 = call json_es<X, J, PAL>(x, j, v, %pal_4)
+      %n_2 = gamma(%si_6, then = {
+        yield 32:u64<wrap>
+      }, else = {
+        %pal_5 = slice.sub(%pal, 11:u64<wrap>, 3:u64<wrap>)
+        %si_7 = call json_es<X, J, PAL>(x, j, v, %pal_5)
+        %n = gamma(%si_7, then = {
+          yield 8:u64<wrap>
+        }, else = {
+          yield 0:u64<wrap>
+        })
+        yield %n
+      })
+      yield %n_2
+    })
+    yield %n_3
+  })
+  return (%n_4, %w0)
+}
+
+; El texto de la conversación con la plantilla de Glimmer 1.5, en `out`. `k` es la lista de mensajes, `op`, el objeto con las opciones que se le dan a
+; la plantilla (0, ninguna) y `hoy`, la fecha, como 20261224. Se admiten las opciones reasoning_effort, current_date y cutoff_date; con `tools` y las
+; demás, `res` dice que no se sabe. `enable_thinking` no cambia nada. `esf`: el reasoning_effort que va fuera de ellas, o 0; mandan ellas. x tiene 16 bytes de margen y `out`, sitio para 6 len(x) + 32 len(j) + 2048. `res`, como
+; en `pl_qwen35`; en el 2 cuentan también los demás mensajes de sistema que haya al principio.
+fn pl_glimmer<X, J, OUT, RES>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, k: u64<wrap>, op: u64<wrap>, esf: u64<wrap>, hoy: u64<wrap>, out: slice<OUT, mut, u8<wrap>>, res: slice<RES, mut, u64<wrap>>, sout: st<OUT>, sres: st<RES>, w: st<world>) -> (sout': st<OUT>, sres': st<RES>, w': st<world>)
+where disjoint(X, J, OUT, RES)
+{
+  (%pal, %tpal) = region.bytes<PAL>("reasoning_effortcurrent_datecutoff_dateenable_thinking<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: roledevelopercontent\n\nReasoning strength: 51225632\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|><|start|>user<|message|>render_timestamp<|start|>developer<|message|><|start|>tool <|message|><tool_output name=\"\">\n\n</tool_output><|eot|>reasoning_content<|start|>assistant to=self<|message|><|eom|>tool_calls<|start|>assistant to=commentary<|message|>end_turn")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %fuerza = u64.ne(esf, 0:u64<wrap>)
+  (%fuerza_3, %sworld) = gamma(%fuerza, then = {
+    (%fuerza_2, %w_2) = call pl_cuanto<X, J>(x, j, esf, %w0)
+    yield (%fuerza_2, %w_2)
+  }, else = {
+    yield (512:u64<wrap>, %w0)
+  })
+  %si = u64.ne(op, 0:u64<wrap>)
+  %si_6 = gamma(%si, then = {
+    %si_2 = u64.mul<wrap>(2:u64<wrap>, op)
+    %si_3 = cast<u64<wrap>>(j[%si_2])
+    %si_4 = u64.and(%si_3, 255:u64<wrap>)
+    %si_5 = u64.eq(%si_4, 8:u64<wrap>)
+    yield %si_5
+  }, else = {
+    yield false
+  })
+  (%hoy_8, %m_11, %fuerza_9, %corte_8, %dia_8, %w_8) = gamma(%si_6, then = {
+    %fin = call json_sigue<J>(j, op)
+    %a = u64.add<wrap>(op, 1:u64<wrap>)
+    (%hoy_7, %m_10, %fuerza_8, %corte_7, %dia_7, %a_5, %w_7) = theta_while(max = %fin, init = (hoy, 0:u64<wrap>, %fuerza_3, 0:u64<wrap>, 0:u64<wrap>, %a, %sworld)) |%i, (%hoy_2, %m, %fuerza_4, %corte, %dia, %a_2, %w_3)| {
+      %sigue = u64.lt(%a_2, %fin)
+      (%hoy_6, %m_9, %fuerza_7, %corte_6, %dia_6, %a_4, %w_6) = gamma(%sigue, then = {
+        %v = u64.add<wrap>(%a_2, 1:u64<wrap>)
+        %t = u64.mul<wrap>(2:u64<wrap>, %v)
+        %t_2 = cast<u64<wrap>>(j[%t])
+        %t_3 = u64.and(%t_2, 255:u64<wrap>)
+        %texto = u64.eq(%t_3, 5:u64<wrap>)
+        %texto_2 = u64.eq(%t_3, 6:u64<wrap>)
+        %texto_3 = bool.or(%texto, %texto_2)
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 16:u64<wrap>)
+        %si_7 = call json_es<X, J, PAL>(x, j, %a_2, %pal_2)
+        (%hoy_5, %m_8, %fuerza_6, %corte_5, %dia_5, %w_5) = gamma(%si_7, then = {
+          (%fuerza_5, %w_4) = call pl_cuanto<X, J>(x, j, %v, %w_3)
+          yield (%hoy_2, %m, %fuerza_5, %corte, %dia, %w_4)
+        }, else = {
+          %pal_3 = slice.sub(%pal, 16:u64<wrap>, 12:u64<wrap>)
+          %si_8 = call json_es<X, J, PAL>(x, j, %a_2, %pal_3)
+          (%hoy_4, %m_7, %corte_4, %dia_4) = gamma(%si_8, then = {
+            %si_9 = call pl_cierto<X, J>(x, j, %v)
+            %si_10 = bool.not(%si_9)
+            (%hoy_3, %m_3, %dia_3) = gamma(%si_10, then = {
+              yield (0:u64<wrap>, %m, 0:u64<wrap>)
+            }, else = {
+              (%m_2, %dia_2) = gamma(%texto_3, then = {
+                yield (%m, %v)
+              }, else = {
+                yield (2:u64<wrap>, %dia)
+              })
+              yield (%hoy_2, %m_2, %dia_2)
+            })
+            yield (%hoy_3, %m_3, %corte, %dia_3)
+          }, else = {
+            %pal_4 = slice.sub(%pal, 28:u64<wrap>, 11:u64<wrap>)
+            %si_11 = call json_es<X, J, PAL>(x, j, %a_2, %pal_4)
+            (%m_6, %corte_3) = gamma(%si_11, then = {
+              (%m_4, %corte_2) = gamma(%texto_3, then = {
+                yield (%m, %v)
+              }, else = {
+                yield (2:u64<wrap>, %corte)
+              })
+              yield (%m_4, %corte_2)
+            }, else = {
+              %pal_5 = slice.sub(%pal, 39:u64<wrap>, 15:u64<wrap>)
+              %si_12 = call json_es<X, J, PAL>(x, j, %a_2, %pal_5)
+              %si_13 = bool.not(%si_12)
+              %m_5 = gamma(%si_13, then = {
+                yield 2:u64<wrap>
+              }, else = {
+                yield %m
+              })
+              yield (%m_5, %corte)
+            })
+            yield (%hoy_2, %m_6, %corte_3, %dia)
+          })
+          yield (%hoy_4, %m_7, %fuerza_4, %corte_4, %dia_4, %w_3)
+        })
+        %a_3 = call json_sigue<J>(j, %v)
+        yield (%hoy_5, %m_8, %fuerza_6, %corte_5, %dia_5, %a_3, %w_5)
+      }, else = {
+        yield (%hoy_2, %m, %fuerza_4, %corte, %dia, %a_2, %w_3)
+      })
+      yield (continue = %sigue, next_hoy_2 = %hoy_6, next_m = %m_9, next_fuerza_4 = %fuerza_7, next_corte = %corte_6, next_dia = %dia_6, next_a_2 = %a_4, next_w_3 = %w_6)
+    }
+    yield (%hoy_7, %m_10, %fuerza_8, %corte_7, %dia_7, %w_7)
+  }, else = {
+    yield (hoy, 0:u64<wrap>, %fuerza_3, 0:u64<wrap>, 0:u64<wrap>, %sworld)
+  })
+  %si_14 = u64.eq(%fuerza_9, 0:u64<wrap>)
+  %m_13 = gamma(%si_14, then = {
+    %m_12 = u64.max(%m_11, 1:u64<wrap>)
+    yield %m_12
+  }, else = {
+    yield %m_11
+  })
+  %v_2 = slice.len(x)
+  %v_3 = u64.mul<wrap>(6:u64<wrap>, %v_2)
+  %v_4 = u64.add<wrap>(%v_3, 64:u64<wrap>)
+  (%buf, %srbuf) = region.alloc<RBUF>(%v_4, u8<wrap>)
+  %v_5 = slice.len(x)
+  %v_6 = u64.mul<wrap>(6:u64<wrap>, %v_5)
+  %v_7 = u64.add<wrap>(%v_6, 64:u64<wrap>)
+  (%aux, %sraux) = region.alloc<RAUX>(%v_7, u8<wrap>)
+  (%cuenta, %srcuenta) = region.alloc<RCUENTA>(1:u64<wrap>, u64<wrap>)
+  %srcuenta_2 = store<RCUENTA>(%cuenta, 0:u64<wrap>, 0:u64<wrap>, %srcuenta)
+  %si_15 = slice.len(out)
+  %si_16 = u64.lt(%si_15, 2048:u64<wrap>)
+  %m_14 = gamma(%si_16, then = {
+    yield 2:u64<wrap>
+  }, else = {
+    yield %m_13
+  })
+  %si_17 = u64.eq(%m_14, 0:u64<wrap>)
+  (%m_17, %q_6, %sout_7, %srbuf_5) = gamma(%si_17, then = {
+    %pal_6 = slice.sub(%pal, 54:u64<wrap>, 145:u64<wrap>)
+    (%q, %sout_2) = call pl_pon<OUT, PAL>(out, 0:u64<wrap>, %pal_6, sout)
+    %si_18 = u64.ne(%corte_8, 0:u64<wrap>)
+    (%m_16, %q_4, %sout_5, %srbuf_4) = gamma(%si_18, then = {
+      (%f, %m_15, %srbuf_2) = call json_texto<X, J, RBUF>(x, j, %corte_8, %buf, 0:u64<wrap>, %srbuf)
+      %z = slice.sub(%buf, 0:u64<wrap>, %f)
+      (%q_2, %sout_3, %srbuf_3) = call pl_pon<OUT, RBUF>(out, %q, %z, %sout_2) lend(%srbuf_2)
+      yield (%m_15, %q_2, %sout_3, %srbuf_3)
+    }, else = {
+      %pal_7 = slice.sub(%pal, 199:u64<wrap>, 10:u64<wrap>)
+      (%q_3, %sout_4) = call pl_pon<OUT, PAL>(out, %q, %pal_7, %sout_2)
+      yield (%m_14, %q_3, %sout_4, %srbuf)
+    })
+    %pal_8 = slice.sub(%pal, 209:u64<wrap>, 1:u64<wrap>)
+    (%q_5, %sout_6) = call pl_pon<OUT, PAL>(out, %q_4, %pal_8, %sout_5)
+    yield (%m_16, %q_5, %sout_6, %srbuf_4)
+  }, else = {
+    yield (%m_14, 0:u64<wrap>, sout, %srbuf)
+  })
+  %si_19 = u64.eq(%m_17, 0:u64<wrap>)
+  %si_20 = u64.ne(%dia_8, 0:u64<wrap>)
+  %si_21 = u64.ne(%hoy_8, 0:u64<wrap>)
+  %si_22 = bool.or(%si_20, %si_21)
+  %si_23 = bool.and(%si_19, %si_22)
+  (%m_20, %q_12, %sout_13, %srbuf_9) = gamma(%si_23, then = {
+    %pal_9 = slice.sub(%pal, 210:u64<wrap>, 16:u64<wrap>)
+    (%q_7, %sout_8) = call pl_pon<OUT, PAL>(out, %q_6, %pal_9, %sout_7)
+    %si_24 = u64.ne(%dia_8, 0:u64<wrap>)
+    (%m_19, %q_10, %sout_11, %srbuf_8) = gamma(%si_24, then = {
+      (%f_2, %m_18, %srbuf_6) = call json_texto<X, J, RBUF>(x, j, %dia_8, %buf, 0:u64<wrap>, %srbuf_5)
+      %z_2 = slice.sub(%buf, 0:u64<wrap>, %f_2)
+      (%q_8, %sout_9, %srbuf_7) = call pl_pon<OUT, RBUF>(out, %q_7, %z_2, %sout_8) lend(%srbuf_6)
+      yield (%m_18, %q_8, %sout_9, %srbuf_7)
+    }, else = {
+      (%q_9, %sout_10) = call pl_fecha<OUT>(out, %q_7, %hoy_8, %sout_8)
+      yield (%m_17, %q_9, %sout_10, %srbuf_5)
+    })
+    %pal_10 = slice.sub(%pal, 209:u64<wrap>, 1:u64<wrap>)
+    (%q_11, %sout_12) = call pl_pon<OUT, PAL>(out, %q_10, %pal_10, %sout_11)
+    yield (%m_19, %q_11, %sout_12, %srbuf_8)
+  }, else = {
+    yield (%m_17, %q_6, %sout_7, %srbuf_5)
+  })
+  %fin_2 = call json_sigue<J>(j, k)
+  %n = u64.add<wrap>(k, 1:u64<wrap>)
+  %si_25 = u64.eq(%m_20, 0:u64<wrap>)
+  (%m_23, %q_16, %n_4, %solo_5, %tiene_4, %sout_19, %w_13, %srbuf_12, %sraux_5) = gamma(%si_25, then = {
+    %pal_11 = slice.sub(%pal, 226:u64<wrap>, 4:u64<wrap>)
+    %ro = call json_clave<X, J, PAL>(x, j, %n, %pal_11)
+    %si_26 = u64.ne(%ro, 0:u64<wrap>)
+    %solo_4 = gamma(%si_26, then = {
+      %pal_12 = slice.sub(%pal, 80:u64<wrap>, 6:u64<wrap>)
+      %solo = call json_es<X, J, PAL>(x, j, %ro, %pal_12)
+      %solo_3 = gamma(%solo, then = {
+        yield true
+      }, else = {
+        %pal_13 = slice.sub(%pal, 230:u64<wrap>, 9:u64<wrap>)
+        %solo_2 = call json_es<X, J, PAL>(x, j, %ro, %pal_13)
+        yield %solo_2
+      })
+      yield %solo_3
+    }, else = {
+      yield false
+    })
+    (%m_22, %q_15, %n_3, %tiene_3, %sout_18, %w_12, %srbuf_11, %sraux_4) = gamma(%solo_4, then = {
+      %pal_14 = slice.sub(%pal, 239:u64<wrap>, 7:u64<wrap>)
+      %a_6 = call json_clave<X, J, PAL>(x, j, %n, %pal_14)
+      %pal_15 = slice.sub(%pal, 179:u64<wrap>, 2:u64<wrap>)
+      (%a_7, %sout_14) = call pl_pon<OUT, PAL>(out, %q_12, %pal_15, %sout_13)
+      (%q1, %m_21, %srbuf_10, %sout_15, %w_9) = call pl_trozos<X, J, RBUF, OUT>(x, j, %a_6, %buf, out, %a_7, %srbuf_9, %sout_14, %w_8)
+      %si_27 = u64.add<wrap>(%q_12, 2:u64<wrap>)
+      %si_28 = u64.gt(%q1, %si_27)
+      %si_29 = u64.eq(%m_21, 0:u64<wrap>)
+      %si_30 = bool.and(%si_28, %si_29)
+      (%q_14, %tiene_2, %sout_17, %w_11, %sraux_3) = gamma(%si_30, then = {
+        %a_8 = u64.add<wrap>(%q_12, 2:u64<wrap>)
+        (%q_13, %tiene, %sout_16, %sraux_2, %w_10) = call pl_fuerza<OUT, RAUX>(out, %a_8, %q1, %aux, %sout_15, %sraux, %w_9)
+        yield (%q_13, %tiene, %sout_16, %w_10, %sraux_2)
+      }, else = {
+        yield (%q_12, false, %sout_15, %w_9, %sraux)
+      })
+      %n_2 = call json_sigue<J>(j, %n)
+      yield (%m_21, %q_14, %n_2, %tiene_2, %sout_17, %w_11, %srbuf_10, %sraux_3)
+    }, else = {
+      yield (%m_20, %q_12, %n, false, %sout_13, %w_8, %srbuf_9, %sraux)
+    })
+    yield (%m_22, %q_15, %n_3, %solo_4, %tiene_3, %sout_18, %w_12, %srbuf_11, %sraux_4)
+  }, else = {
+    yield (%m_20, %q_12, %n, false, false, %sout_13, %w_8, %srbuf_9, %sraux)
+  })
+  %si_31 = u64.eq(%m_23, 0:u64<wrap>)
+  %si_32 = u64.add<wrap>(%q_16, 1024:u64<wrap>)
+  %si_33 = slice.len(out)
+  %si_34 = u64.gt(%si_32, %si_33)
+  %si_35 = bool.and(%si_31, %si_34)
+  %m_24 = gamma(%si_35, then = {
+    yield 2:u64<wrap>
+  }, else = {
+    yield %m_23
+  })
+  %si_36 = u64.eq(%m_24, 0:u64<wrap>)
+  (%q_29, %sis_2, %sout_32) = gamma(%si_36, then = {
+    %si_37 = bool.not(%tiene_4)
+    (%q_26, %sout_29) = gamma(%si_37, then = {
+      %pal_16 = slice.sub(%pal, 246:u64<wrap>, 22:u64<wrap>)
+      (%q_17, %sout_20) = call pl_pon<OUT, PAL>(out, %q_16, %pal_16, %sout_19)
+      %si_38 = u64.eq(%fuerza_9, 512:u64<wrap>)
+      (%q_24, %sout_27) = gamma(%si_38, then = {
+        %pal_17 = slice.sub(%pal, 268:u64<wrap>, 3:u64<wrap>)
+        (%q_18, %sout_21) = call pl_pon<OUT, PAL>(out, %q_17, %pal_17, %sout_20)
+        yield (%q_18, %sout_21)
+      }, else = {
+        %si_39 = u64.eq(%fuerza_9, 256:u64<wrap>)
+        (%q_23, %sout_26) = gamma(%si_39, then = {
+          %pal_18 = slice.sub(%pal, 271:u64<wrap>, 3:u64<wrap>)
+          (%q_19, %sout_22) = call pl_pon<OUT, PAL>(out, %q_17, %pal_18, %sout_20)
+          yield (%q_19, %sout_22)
+        }, else = {
+          %si_40 = u64.eq(%fuerza_9, 32:u64<wrap>)
+          (%q_22, %sout_25) = gamma(%si_40, then = {
+            %pal_19 = slice.sub(%pal, 274:u64<wrap>, 2:u64<wrap>)
+            (%q_20, %sout_23) = call pl_pon<OUT, PAL>(out, %q_17, %pal_19, %sout_20)
+            yield (%q_20, %sout_23)
+          }, else = {
+            %pal_20 = slice.sub(%pal, 208:u64<wrap>, 1:u64<wrap>)
+            (%q_21, %sout_24) = call pl_pon<OUT, PAL>(out, %q_17, %pal_20, %sout_20)
+            yield (%q_21, %sout_24)
+          })
+          yield (%q_22, %sout_25)
+        })
+        yield (%q_23, %sout_26)
+      })
+      %pal_21 = slice.sub(%pal, 209:u64<wrap>, 1:u64<wrap>)
+      (%q_25, %sout_28) = call pl_pon<OUT, PAL>(out, %q_24, %pal_21, %sout_27)
+      yield (%q_25, %sout_28)
+    }, else = {
+      yield (%q_16, %sout_19)
+    })
+    %pal_22 = slice.sub(%pal, 276:u64<wrap>, 257:u64<wrap>)
+    (%q_27, %sout_30) = call pl_pon<OUT, PAL>(out, %q_26, %pal_22, %sout_29)
+    %pal_23 = slice.sub(%pal, 533:u64<wrap>, 247:u64<wrap>)
+    (%q_28, %sout_31) = call pl_pon<OUT, PAL>(out, %q_27, %pal_23, %sout_30)
+    %sis = gamma(%solo_5, then = {
+      yield %q_28
+    }, else = {
+      yield 0:u64<wrap>
+    })
+    yield (%q_28, %sis, %sout_31)
+  }, else = {
+    yield (%q_16, 0:u64<wrap>, %sout_19)
+  })
+  (%m_62, %q_79, %sis_7, %n_7, %solo_10, %sout_89, %w_46, %srbuf_45, %sraux_20, %srcuenta_9) = theta_while(max = %fin_2, init = (%m_24, %q_29, %sis_2, %n_4, %solo_5, %sout_32, %w_13, %srbuf_12, %sraux_5, %srcuenta_2)) |%i_2, (%m_25, %q_30, %sis_3, %n_5, %solo_6, %sout_33, %w_14, %srbuf_13, %sraux_6, %srcuenta_3)| {
+    %sigue_2 = u64.lt(%n_5, %fin_2)
+    %sigue_3 = u64.eq(%m_25, 0:u64<wrap>)
+    %sigue_4 = bool.and(%sigue_2, %sigue_3)
+    (%m_61, %q_78, %sis_6, %n_6, %solo_9, %sout_88, %w_45, %srbuf_44, %sraux_19, %srcuenta_8) = gamma(%sigue_4, then = {
+      %pal_24 = slice.sub(%pal, 226:u64<wrap>, 4:u64<wrap>)
+      %ro_2 = call json_clave<X, J, PAL>(x, j, %n_5, %pal_24)
+      %pal_25 = slice.sub(%pal, 239:u64<wrap>, 7:u64<wrap>)
+      %co = call json_clave<X, J, PAL>(x, j, %n_5, %pal_25)
+      %sig = call json_sigue<J>(j, %n_5)
+      %si_41 = u64.ne(%ro_2, 0:u64<wrap>)
+      %es_6 = gamma(%si_41, then = {
+        %pal_26 = slice.sub(%pal, 390:u64<wrap>, 4:u64<wrap>)
+        %si_42 = call json_es<X, J, PAL>(x, j, %ro_2, %pal_26)
+        %es_5 = gamma(%si_42, then = {
+          yield 1:u64<wrap>
+        }, else = {
+          %pal_27 = slice.sub(%pal, 434:u64<wrap>, 9:u64<wrap>)
+          %si_43 = call json_es<X, J, PAL>(x, j, %ro_2, %pal_27)
+          %es_4 = gamma(%si_43, then = {
+            yield 2:u64<wrap>
+          }, else = {
+            %pal_28 = slice.sub(%pal, 80:u64<wrap>, 6:u64<wrap>)
+            %si_44 = call json_es<X, J, PAL>(x, j, %ro_2, %pal_28)
+            %es_3 = gamma(%si_44, then = {
+              yield 3:u64<wrap>
+            }, else = {
+              %pal_29 = slice.sub(%pal, 230:u64<wrap>, 9:u64<wrap>)
+              %si_45 = call json_es<X, J, PAL>(x, j, %ro_2, %pal_29)
+              %es_2 = gamma(%si_45, then = {
+                yield 4:u64<wrap>
+              }, else = {
+                %pal_30 = slice.sub(%pal, 359:u64<wrap>, 4:u64<wrap>)
+                %si_46 = call json_es<X, J, PAL>(x, j, %ro_2, %pal_30)
+                %es = gamma(%si_46, then = {
+                  yield 5:u64<wrap>
+                }, else = {
+                  yield 0:u64<wrap>
+                })
+                yield %es
+              })
+              yield %es_2
+            })
+            yield %es_3
+          })
+          yield %es_4
+        })
+        yield %es_5
+      }, else = {
+        yield 0:u64<wrap>
+      })
+      %si_47 = u64.add<wrap>(%q_30, 512:u64<wrap>)
+      %si_48 = slice.len(out)
+      %si_49 = u64.gt(%si_47, %si_48)
+      (%m_60, %q_77, %sout_87, %w_44, %srbuf_43, %sraux_18, %srcuenta_7) = gamma(%si_49, then = {
+        yield (2:u64<wrap>, %q_30, %sout_33, %w_14, %srbuf_13, %sraux_6, %srcuenta_3)
+      }, else = {
+        %si_50 = u64.eq(%es_6, 1:u64<wrap>)
+        %si_51 = u64.eq(%es_6, 3:u64<wrap>)
+        %si_52 = bool.or(%si_50, %si_51)
+        %si_53 = u64.eq(%es_6, 4:u64<wrap>)
+        %si_54 = bool.or(%si_52, %si_53)
+        (%m_59, %q_76, %sout_86, %w_43, %srbuf_42, %sraux_17, %srcuenta_6) = gamma(%si_54, then = {
+          %si_55 = u64.eq(%es_6, 1:u64<wrap>)
+          (%m_27, %q_35, %sout_38) = gamma(%si_55, then = {
+            %pal_31 = slice.sub(%pal, 780:u64<wrap>, 24:u64<wrap>)
+            (%q_31, %sout_34) = call pl_pon<OUT, PAL>(out, %q_30, %pal_31, %sout_33)
+            %pal_32 = slice.sub(%pal, 804:u64<wrap>, 16:u64<wrap>)
+            %a_9 = call json_clave<X, J, PAL>(x, j, %n_5, %pal_32)
+            %si_56 = call pl_cierto<X, J>(x, j, %a_9)
+            %si_58 = gamma(%si_56, then = {
+              %pal_33 = slice.sub(%pal, 811:u64<wrap>, 9:u64<wrap>)
+              %a_10 = call json_clave<X, J, PAL>(x, j, %n_5, %pal_33)
+              %si_57 = call pl_cierto<X, J>(x, j, %a_10)
+              yield %si_57
+            }, else = {
+              yield false
+            })
+            %m_26 = gamma(%si_58, then = {
+              yield 2:u64<wrap>
+            }, else = {
+              yield %m_25
+            })
+            yield (%m_26, %q_31, %sout_34)
+          }, else = {
+            %si_59 = u64.eq(%es_6, 3:u64<wrap>)
+            (%q_34, %sout_37) = gamma(%si_59, then = {
+              %pal_34 = slice.sub(%pal, 71:u64<wrap>, 26:u64<wrap>)
+              (%q_32, %sout_35) = call pl_pon<OUT, PAL>(out, %q_30, %pal_34, %sout_33)
+              yield (%q_32, %sout_35)
+            }, else = {
+              %pal_35 = slice.sub(%pal, 820:u64<wrap>, 29:u64<wrap>)
+              (%q_33, %sout_36) = call pl_pon<OUT, PAL>(out, %q_30, %pal_35, %sout_33)
+              yield (%q_33, %sout_36)
+            })
+            yield (%m_25, %q_34, %sout_37)
+          })
+          %si_60 = u64.eq(%m_27, 0:u64<wrap>)
+          (%m_29, %q_38, %sout_41, %w_16, %srbuf_15) = gamma(%si_60, then = {
+            (%q_36, %m_28, %srbuf_14, %sout_39, %w_15) = call pl_trozos<X, J, RBUF, OUT>(x, j, %co, %buf, out, %q_35, %srbuf_13, %sout_38, %w_14)
+            %pal_36 = slice.sub(%pal, 773:u64<wrap>, 7:u64<wrap>)
+            (%q_37, %sout_40) = call pl_pon<OUT, PAL>(out, %q_36, %pal_36, %sout_39)
+            yield (%m_28, %q_37, %sout_40, %w_15, %srbuf_14)
+          }, else = {
+            yield (%m_27, %q_35, %sout_38, %w_14, %srbuf_13)
+          })
+          yield (%m_29, %q_38, %sout_41, %w_16, %srbuf_15, %sraux_6, %srcuenta_3)
+        }, else = {
+          %si_61 = u64.eq(%es_6, 5:u64<wrap>)
+          (%m_58, %q_75, %sout_85, %w_42, %srbuf_41, %sraux_16, %srcuenta_5) = gamma(%si_61, then = {
+            (%na, %m_30, %srcuenta_4, %srbuf_16, %w_17) = call pl_quien<X, J, RCUENTA, RBUF>(x, j, k, %n_5, %cuenta, %buf, %srcuenta_3, %srbuf_13, %w_14)
+            %si_62 = u64.eq(%na, 0:u64<wrap>)
+            %si_63 = u64.eq(%m_30, 0:u64<wrap>)
+            %si_64 = bool.and(%si_62, %si_63)
+            %m_31 = gamma(%si_64, then = {
+              yield 1:u64<wrap>
+            }, else = {
+              yield %m_30
+            })
+            %si_65 = u64.eq(%m_31, 0:u64<wrap>)
+            (%m_33, %q_40, %sout_44, %w_19, %srbuf_18) = gamma(%si_65, then = {
+              %pal_37 = slice.sub(%pal, 849:u64<wrap>, 14:u64<wrap>)
+              (%a_11, %sout_42) = call pl_pon<OUT, PAL>(out, %q_30, %pal_37, %sout_33)
+              (%q_39, %m_32, %srbuf_17, %sout_43, %w_18) = call pl_dice<X, J, RBUF, OUT>(x, j, %na, 1:u64<wrap>, %buf, out, %a_11, %srbuf_16, %sout_42, %w_17)
+              yield (%m_32, %q_39, %sout_43, %w_18, %srbuf_17)
+            }, else = {
+              yield (%m_31, %q_30, %sout_33, %w_17, %srbuf_16)
+            })
+            %si_66 = u64.eq(%m_33, 0:u64<wrap>)
+            (%m_35, %q_42, %sout_47, %w_21, %srbuf_20) = gamma(%si_66, then = {
+              %pal_38 = slice.sub(%pal, 863:u64<wrap>, 30:u64<wrap>)
+              (%a_12, %sout_45) = call pl_pon<OUT, PAL>(out, %q_40, %pal_38, %sout_44)
+              (%q_41, %m_34, %srbuf_19, %sout_46, %w_20) = call pl_dice<X, J, RBUF, OUT>(x, j, %na, 2:u64<wrap>, %buf, out, %a_12, %srbuf_18, %sout_45, %w_19)
+              yield (%m_34, %q_41, %sout_46, %w_20, %srbuf_19)
+            }, else = {
+              yield (%m_33, %q_40, %sout_44, %w_19, %srbuf_18)
+            })
+            %si_67 = u64.eq(%m_35, 0:u64<wrap>)
+            (%m_37, %q_45, %sout_51, %w_23, %srbuf_22) = gamma(%si_67, then = {
+              %pal_39 = slice.sub(%pal, 893:u64<wrap>, 3:u64<wrap>)
+              (%a_13, %sout_48) = call pl_pon<OUT, PAL>(out, %q_42, %pal_39, %sout_47)
+              (%q_43, %m_36, %srbuf_21, %sout_49, %w_22) = call pl_trozos<X, J, RBUF, OUT>(x, j, %co, %buf, out, %a_13, %srbuf_20, %sout_48, %w_21)
+              %pal_40 = slice.sub(%pal, 896:u64<wrap>, 22:u64<wrap>)
+              (%q_44, %sout_50) = call pl_pon<OUT, PAL>(out, %q_43, %pal_40, %sout_49)
+              yield (%m_36, %q_44, %sout_50, %w_22, %srbuf_21)
+            }, else = {
+              yield (%m_35, %q_42, %sout_47, %w_21, %srbuf_20)
+            })
+            yield (%m_37, %q_45, %sout_51, %w_23, %srbuf_22, %sraux_6, %srcuenta_4)
+          }, else = {
+            %si_68 = u64.eq(%es_6, 2:u64<wrap>)
+            (%m_57, %q_74, %sout_84, %w_41, %srbuf_40, %sraux_15) = gamma(%si_68, then = {
+              %pal_41 = slice.sub(%pal, 918:u64<wrap>, 17:u64<wrap>)
+              %pi = call json_clave<X, J, PAL>(x, j, %n_5, %pal_41)
+              %si_69 = call pl_cierto<X, J>(x, j, %pi)
+              %si_70 = bool.not(%si_69)
+              %pi_3 = gamma(%si_70, then = {
+                %pal_42 = slice.sub(%pal, 0:u64<wrap>, 9:u64<wrap>)
+                %pi_2 = call json_clave<X, J, PAL>(x, j, %n_5, %pal_42)
+                yield %pi_2
+              }, else = {
+                yield %pi
+              })
+              %piensa = call pl_cierto<X, J>(x, j, %pi_3)
+              (%m_40, %q_49, %sout_56, %w_26, %srbuf_25) = gamma(%piensa, then = {
+                %t_4 = u64.mul<wrap>(2:u64<wrap>, %pi_3)
+                %t_5 = cast<u64<wrap>>(j[%t_4])
+                %t_6 = u64.and(%t_5, 255:u64<wrap>)
+                %si_71 = u64.eq(%t_6, 5:u64<wrap>)
+                %si_72 = u64.eq(%t_6, 6:u64<wrap>)
+                %si_73 = bool.or(%si_71, %si_72)
+                (%m_39, %q_48, %sout_55, %w_25, %srbuf_24) = gamma(%si_73, then = {
+                  %pal_43 = slice.sub(%pal, 935:u64<wrap>, 37:u64<wrap>)
+                  (%a_14, %sout_52) = call pl_pon<OUT, PAL>(out, %q_30, %pal_43, %sout_33)
+                  (%q_46, %m_38, %srbuf_23, %sout_53, %w_24) = call pl_dice<X, J, RBUF, OUT>(x, j, %pi_3, 0:u64<wrap>, %buf, out, %a_14, %srbuf_13, %sout_52, %w_14)
+                  %pal_44 = slice.sub(%pal, 972:u64<wrap>, 7:u64<wrap>)
+                  (%q_47, %sout_54) = call pl_pon<OUT, PAL>(out, %q_46, %pal_44, %sout_53)
+                  yield (%m_38, %q_47, %sout_54, %w_24, %srbuf_23)
+                }, else = {
+                  yield (2:u64<wrap>, %q_30, %sout_33, %w_14, %srbuf_13)
+                })
+                yield (%m_39, %q_48, %sout_55, %w_25, %srbuf_24)
+              }, else = {
+                yield (%m_25, %q_30, %sout_33, %w_14, %srbuf_13)
+              })
+              %pal_45 = slice.sub(%pal, 979:u64<wrap>, 10:u64<wrap>)
+              %ll = call json_clave<X, J, PAL>(x, j, %n_5, %pal_45)
+              %si_74 = u64.ne(%m_40, 0:u64<wrap>)
+              (%m_56, %q_73, %sout_83, %w_40, %srbuf_39, %sraux_14) = gamma(%si_74, then = {
+                yield (%m_40, %q_49, %sout_56, %w_26, %srbuf_25, %sraux_6)
+              }, else = {
+                %si_75 = call pl_cierto<X, J>(x, j, %ll)
+                (%m_55, %q_72, %q0_2, %sout_82, %w_39, %srbuf_38, %sraux_13) = gamma(%si_75, then = {
+                  %pal_46 = slice.sub(%pal, 989:u64<wrap>, 43:u64<wrap>)
+                  (%q0, %sout_57) = call pl_pon<OUT, PAL>(out, %q_49, %pal_46, %sout_56)
+                  (%q1_2, %m_41, %srbuf_26, %sout_58, %w_27) = call pl_trozos<X, J, RBUF, OUT>(x, j, %co, %buf, out, %q0, %srbuf_25, %sout_57, %w_26)
+                  %si_76 = u64.gt(%q1_2, %q0)
+                  (%q_51, %sout_60) = gamma(%si_76, then = {
+                    %pal_47 = slice.sub(%pal, 972:u64<wrap>, 7:u64<wrap>)
+                    (%q_50, %sout_59) = call pl_pon<OUT, PAL>(out, %q1_2, %pal_47, %sout_58)
+                    yield (%q_50, %sout_59)
+                  }, else = {
+                    yield (%q_49, %sout_58)
+                  })
+                  %z_3 = call json_sigue<J>(j, %ll)
+                  %c = u64.add<wrap>(%ll, 1:u64<wrap>)
+                  %si_77 = u64.mul<wrap>(2:u64<wrap>, %ll)
+                  %si_78 = cast<u64<wrap>>(j[%si_77])
+                  %si_79 = u64.and(%si_78, 255:u64<wrap>)
+                  %si_80 = u64.ne(%si_79, 7:u64<wrap>)
+                  %m_43 = gamma(%si_80, then = {
+                    %m_42 = u64.max(%m_41, 1:u64<wrap>)
+                    yield %m_42
+                  }, else = {
+                    yield %m_41
+                  })
+                  (%m_49, %q_60, %c_5, %sout_69, %w_33, %srbuf_32, %sraux_12) = theta_while(max = %z_3, init = (%m_43, %q_51, %c, %sout_60, %w_27, %srbuf_26, %sraux_6)) |%i_3, (%m_44, %q_52, %c_2, %sout_61, %w_28, %srbuf_27, %sraux_7)| {
+                    %sigue_5 = u64.lt(%c_2, %z_3)
+                    %sigue_6 = u64.eq(%m_44, 0:u64<wrap>)
+                    %sigue_7 = bool.and(%sigue_5, %sigue_6)
+                    (%m_48, %q_59, %c_4, %sout_68, %w_32, %srbuf_31, %sraux_11) = gamma(%sigue_7, then = {
+                      %si_81 = u64.add<wrap>(%q_52, 512:u64<wrap>)
+                      %si_82 = slice.len(out)
+                      %si_83 = u64.gt(%si_81, %si_82)
+                      (%m_47, %q_55, %sout_64, %w_31, %srbuf_30, %sraux_10) = gamma(%si_83, then = {
+                        yield (2:u64<wrap>, %q_52, %sout_61, %w_28, %srbuf_27, %sraux_7)
+                      }, else = {
+                        %si_84 = u64.mul<wrap>(2:u64<wrap>, %c_2)
+                        %si_85 = cast<u64<wrap>>(j[%si_84])
+                        %si_86 = u64.and(%si_85, 255:u64<wrap>)
+                        %si_87 = u64.ne(%si_86, 8:u64<wrap>)
+                        (%m_46, %q_54, %sout_63, %w_30, %srbuf_29, %sraux_9) = gamma(%si_87, then = {
+                          yield (1:u64<wrap>, %q_52, %sout_61, %w_28, %srbuf_27, %sraux_7)
+                        }, else = {
+                          (%q_53, %m_45, %srbuf_28, %sraux_8, %sout_62, %w_29) = call pl_llama<X, J, RBUF, RAUX, OUT>(x, j, %c_2, %buf, %aux, out, %q_52, %srbuf_27, %sraux_7, %sout_61, %w_28)
+                          yield (%m_45, %q_53, %sout_62, %w_29, %srbuf_28, %sraux_8)
+                        })
+                        yield (%m_46, %q_54, %sout_63, %w_30, %srbuf_29, %sraux_9)
+                      })
+                      %c_3 = call json_sigue<J>(j, %c_2)
+                      %cierra = u64.eq(%c_3, %z_3)
+                      %si_88 = u64.lt(%sig, %fin_2)
+                      %si_89 = bool.and(%cierra, %si_88)
+                      %cierra_5 = gamma(%si_89, then = {
+                        %pal_48 = slice.sub(%pal, 226:u64<wrap>, 4:u64<wrap>)
+                        %r2 = call json_clave<X, J, PAL>(x, j, %sig, %pal_48)
+                        %si_90 = u64.ne(%r2, 0:u64<wrap>)
+                        %cierra_4 = gamma(%si_90, then = {
+                          %pal_49 = slice.sub(%pal, 434:u64<wrap>, 9:u64<wrap>)
+                          %cierra_2 = call json_es<X, J, PAL>(x, j, %r2, %pal_49)
+                          %cierra_3 = bool.not(%cierra_2)
+                          yield %cierra_3
+                        }, else = {
+                          yield %cierra
+                        })
+                        yield %cierra_4
+                      }, else = {
+                        yield %cierra
+                      })
+                      (%q_58, %sout_67) = gamma(%cierra_5, then = {
+                        %pal_50 = slice.sub(%pal, 773:u64<wrap>, 7:u64<wrap>)
+                        (%q_56, %sout_65) = call pl_pon<OUT, PAL>(out, %q_55, %pal_50, %sout_64)
+                        yield (%q_56, %sout_65)
+                      }, else = {
+                        %pal_51 = slice.sub(%pal, 972:u64<wrap>, 7:u64<wrap>)
+                        (%q_57, %sout_66) = call pl_pon<OUT, PAL>(out, %q_55, %pal_51, %sout_64)
+                        yield (%q_57, %sout_66)
+                      })
+                      yield (%m_47, %q_58, %c_3, %sout_67, %w_31, %srbuf_30, %sraux_10)
+                    }, else = {
+                      yield (%m_44, %q_52, %c_2, %sout_61, %w_28, %srbuf_27, %sraux_7)
+                    })
+                    yield (continue = %sigue_7, next_m_44 = %m_48, next_q_52 = %q_59, next_c_2 = %c_4, next_sout_61 = %sout_68, next_w_28 = %w_32, next_srbuf_27 = %srbuf_31, next_sraux_7 = %sraux_11)
+                  }
+                  yield (%m_49, %q_60, %q0, %sout_69, %w_33, %srbuf_32, %sraux_12)
+                }, else = {
+                  ; A quién va: si no lo dice, al usuario.
+                  %pal_52 = slice.sub(%pal, 298:u64<wrap>, 9:u64<wrap>)
+                  %re = call json_clave<X, J, PAL>(x, j, %n_5, %pal_52)
+                  %otro = call pl_cierto<X, J>(x, j, %re)
+                  %pal_53 = slice.sub(%pal, 935:u64<wrap>, 22:u64<wrap>)
+                  (%q_61, %sout_70) = call pl_pon<OUT, PAL>(out, %q_49, %pal_53, %sout_56)
+                  (%m_52, %q_65, %acaba_10, %sout_74, %w_36, %srbuf_35) = gamma(%otro, then = {
+                    %t_7 = u64.mul<wrap>(2:u64<wrap>, %re)
+                    %t_8 = cast<u64<wrap>>(j[%t_7])
+                    %t_9 = u64.and(%t_8, 255:u64<wrap>)
+                    %si_91 = u64.ne(%t_9, 5:u64<wrap>)
+                    %si_92 = u64.ne(%t_9, 6:u64<wrap>)
+                    %si_93 = bool.and(%si_91, %si_92)
+                    (%m_51, %q_63, %acaba_9, %sout_72, %w_35, %srbuf_34) = gamma(%si_93, then = {
+                      yield (2:u64<wrap>, %q_61, true, %sout_70, %w_26, %srbuf_25)
+                    }, else = {
+                      (%q_62, %m_50, %srbuf_33, %sout_71, %w_34) = call pl_dice<X, J, RBUF, OUT>(x, j, %re, 1:u64<wrap>, %buf, out, %q_61, %srbuf_25, %sout_70, %w_26)
+                      %pal_54 = slice.sub(%pal, 390:u64<wrap>, 4:u64<wrap>)
+                      %si_94 = call json_es<X, J, PAL>(x, j, %re, %pal_54)
+                      %si_95 = bool.not(%si_94)
+                      %acaba_8 = gamma(%si_95, then = {
+                        %pal_55 = slice.sub(%pal, 1032:u64<wrap>, 8:u64<wrap>)
+                        %en = call json_clave<X, J, PAL>(x, j, %n_5, %pal_55)
+                        %pal_56 = slice.sub(%pal, 330:u64<wrap>, 4:u64<wrap>)
+                        %acaba = call json_es<X, J, PAL>(x, j, %re, %pal_56)
+                        %acaba_2 = bool.not(%acaba)
+                        %acaba_7 = gamma(%acaba_2, then = {
+                          %pal_57 = slice.sub(%pal, 377:u64<wrap>, 10:u64<wrap>)
+                          %acaba_3 = call json_es<X, J, PAL>(x, j, %re, %pal_57)
+                          %acaba_4 = bool.not(%acaba_3)
+                          %acaba_6 = gamma(%acaba_4, then = {
+                            %acaba_5 = call pl_cierto<X, J>(x, j, %en)
+                            yield %acaba_5
+                          }, else = {
+                            yield false
+                          })
+                          yield %acaba_6
+                        }, else = {
+                          yield false
+                        })
+                        yield %acaba_7
+                      }, else = {
+                        yield true
+                      })
+                      yield (%m_50, %q_62, %acaba_8, %sout_71, %w_34, %srbuf_33)
+                    })
+                    yield (%m_51, %q_63, %acaba_9, %sout_72, %w_35, %srbuf_34)
+                  }, else = {
+                    %pal_58 = slice.sub(%pal, 390:u64<wrap>, 4:u64<wrap>)
+                    (%q_64, %sout_73) = call pl_pon<OUT, PAL>(out, %q_61, %pal_58, %sout_70)
+                    yield (%m_40, %q_64, true, %sout_73, %w_26, %srbuf_25)
+                  })
+                  %si_96 = u64.eq(%m_52, 0:u64<wrap>)
+                  (%m_54, %q_71, %sout_81, %w_38, %srbuf_37) = gamma(%si_96, then = {
+                    %pal_59 = slice.sub(%pal, 86:u64<wrap>, 11:u64<wrap>)
+                    (%q_66, %sout_75) = call pl_pon<OUT, PAL>(out, %q_65, %pal_59, %sout_74)
+                    (%q1_3, %m_53, %srbuf_36, %sout_76, %w_37) = call pl_trozos<X, J, RBUF, OUT>(x, j, %co, %buf, out, %q_66, %srbuf_35, %sout_75, %w_36)
+                    %si_97 = u64.eq(%q1_3, %q_66)
+                    %si_98 = bool.and(%si_97, %piensa)
+                    (%q_70, %sout_80) = gamma(%si_98, then = {
+                      yield (%q_49, %sout_76)
+                    }, else = {
+                      (%q_69, %sout_79) = gamma(%acaba_10, then = {
+                        %pal_60 = slice.sub(%pal, 773:u64<wrap>, 7:u64<wrap>)
+                        (%q_67, %sout_77) = call pl_pon<OUT, PAL>(out, %q1_3, %pal_60, %sout_76)
+                        yield (%q_67, %sout_77)
+                      }, else = {
+                        %pal_61 = slice.sub(%pal, 972:u64<wrap>, 7:u64<wrap>)
+                        (%q_68, %sout_78) = call pl_pon<OUT, PAL>(out, %q1_3, %pal_61, %sout_76)
+                        yield (%q_68, %sout_78)
+                      })
+                      yield (%q_69, %sout_79)
+                    })
+                    yield (%m_53, %q_70, %sout_80, %w_37, %srbuf_36)
+                  }, else = {
+                    yield (%m_52, %q_65, %sout_74, %w_36, %srbuf_35)
+                  })
+                  yield (%m_54, %q_71, %q_49, %sout_81, %w_38, %srbuf_37, %sraux_6)
+                })
+                yield (%m_55, %q_72, %sout_82, %w_39, %srbuf_38, %sraux_13)
+              })
+              yield (%m_56, %q_73, %sout_83, %w_40, %srbuf_39, %sraux_14)
+            }, else = {
+              yield (%m_25, %q_30, %sout_33, %w_14, %srbuf_13, %sraux_6)
+            })
+            yield (%m_57, %q_74, %sout_84, %w_41, %srbuf_40, %sraux_15, %srcuenta_3)
+          })
+          yield (%m_58, %q_75, %sout_85, %w_42, %srbuf_41, %sraux_16, %srcuenta_5)
+        })
+        yield (%m_59, %q_76, %sout_86, %w_43, %srbuf_42, %sraux_17, %srcuenta_6)
+      })
+      (%sis_5, %solo_8) = gamma(%solo_6, then = {
+        %si_99 = u64.eq(%es_6, 3:u64<wrap>)
+        %si_100 = u64.eq(%es_6, 4:u64<wrap>)
+        %si_101 = bool.or(%si_99, %si_100)
+        (%sis_4, %solo_7) = gamma(%si_101, then = {
+          yield (%q_77, %solo_6)
+        }, else = {
+          yield (%sis_3, false)
+        })
+        yield (%sis_4, %solo_7)
+      }, else = {
+        yield (%sis_3, %solo_6)
+      })
+      yield (%m_60, %q_77, %sis_5, %sig, %solo_8, %sout_87, %w_44, %srbuf_43, %sraux_18, %srcuenta_7)
+    }, else = {
+      yield (%m_25, %q_30, %sis_3, %n_5, %solo_6, %sout_33, %w_14, %srbuf_13, %sraux_6, %srcuenta_3)
+    })
+    yield (continue = %sigue_4, next_m_25 = %m_61, next_q_30 = %q_78, next_sis_3 = %sis_6, next_n_5 = %n_6, next_solo_6 = %solo_9, next_sout_33 = %sout_88, next_w_14 = %w_45, next_srbuf_13 = %srbuf_44, next_sraux_6 = %sraux_19, next_srcuenta_3 = %srcuenta_8)
+  }
+  %sis_8 = gamma(%solo_10, then = {
+    ; Solo hay instrucciones.
+    yield 0:u64<wrap>
+  }, else = {
+    yield %sis_7
+  })
+  %si_102 = u64.eq(%m_62, 0:u64<wrap>)
+  (%q_81, %sout_91) = gamma(%si_102, then = {
+    %pal_62 = slice.sub(%pal, 935:u64<wrap>, 18:u64<wrap>)
+    (%q_80, %sout_90) = call pl_pon<OUT, PAL>(out, %q_79, %pal_62, %sout_89)
+    yield (%q_80, %sout_90)
+  }, else = {
+    yield (%q_79, %sout_89)
+  })
+  %v_8 = u64.eq(%m_62, 0:u64<wrap>)
+  %v_9 = select(%v_8, %q_81, 0:u64<wrap>)
+  %sres_2 = store<RES>(res, 0:u64<wrap>, %v_9, sres)
+  %sres_3 = store<RES>(res, 1:u64<wrap>, %m_62, %sres_2)
+  %v_10 = u64.eq(%m_62, 0:u64<wrap>)
+  %v_11 = select(%v_10, %sis_8, 0:u64<wrap>)
+  %sres_4 = store<RES>(res, 2:u64<wrap>, %v_11, %sres_3)
+  %w_47 = region.escape(RCUENTA -> world, %srcuenta_9, %w_46)
+  %w_48 = region.escape(RAUX -> world, %sraux_20, %w_47)
+  %w_49 = region.escape(RBUF -> world, %srbuf_45, %w_48)
+  return (%sout_91, %sres_4, %w_49)
+}

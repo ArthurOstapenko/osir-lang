@@ -1,0 +1,81 @@
+module parallel.devices v1
+
+; El índice de la suma pertenece a la entrada completa.
+fn shifted<R, S>(
+  x: slice<R, shr, u64<wrap>>,
+  y: slice<S, mut, u64<wrap>>,
+  sy: st<S>
+) -> (sy': st<S>)
+where disjoint(R,S), len(x) == len(y)
+{
+  %s = par_for<S>(out = (y, sy)) |%i| {
+    %v = u64.add<wrap>(x[%i], %i)
+    yield %v
+  }
+  return (%s)
+}
+
+; El 17 debe incorporarse una sola vez.
+fn sum_reassoc<R_in, R_out>(
+  x: slice<R_in, shr, f32<reassoc(ulp=4)>>,
+  y: slice<R_out, mut, f32<reassoc(ulp=4)>>,
+  s_in: st<R_in>,
+  s_out: st<R_out>
+) -> (m: f32<reassoc(ulp=4)>, s_in': st<R_in>, s_out': st<R_out>)
+where disjoint(R_in, R_out), len(x) == len(y)
+{
+  (%m, %a, %b) = par_map_reduce<R_in, R_out, +, f32<reassoc(ulp=4)>>(in = (x, s_in), out = (y, s_out), init = 17.0:f32<reassoc(ulp=4)>) |%i, %v| {
+    %sq = f32.mul<reassoc(ulp=4)>(%v, %v)
+    yield (write_out = %sq, accum = %sq)
+  }
+  return (%m, %a, %b)
+}
+
+; Filtrado estable con salida de distinta anchura.
+fn keep_even<R, Q>(x: slice<R, shr, i32<wrap>>, out: slice<Q, mut, i64<wrap>>, s: st<R>, t: st<Q>) -> (n: u64<wrap>, s': st<R>, t': st<Q>)
+where disjoint(R, Q)
+{
+  (%n, %a, %b) = par_compact<R, Q>(in = (x, s), out = (out, t)) |%i, %v| {
+    %m = i32.and<wrap>(%v, 1:i32<wrap>)
+    %k = i32.eq(%m, 0:i32<wrap>)
+    %w = cast<i64<wrap>>(%i)
+    %w2 = i64.mul<wrap>(%w, 1000:i64<wrap>)
+    %v64 = cast<i64<wrap>>(%v)
+    %val = i64.add<wrap>(%w2, %v64)
+    yield (keep = %k, value = %val)
+  }
+  return (%n, %a, %b)
+}
+
+fn relu<R>(x: slice<R, mut, f32<ieee754>>, sx: st<R>) -> (sx': st<R>) {
+  %s = call osir.relu_f32<R>(x, sx)
+  return (%s)
+}
+
+fn scale<R, S>(
+  x: slice<R, shr, f32<ieee754>>, y: slice<S, mut, f32<ieee754>>,
+  factor: f32<ieee754>, sx: st<R>, sy: st<S>
+) -> (sx': st<R>, sy': st<S>)
+where disjoint(R, S), len(x) == len(y)
+{
+  (%a, %b) = par_map<R, S>(in = (x, sx), out = (y, sy)) |%i, %v| {
+    %scaled = f32.mul<reassoc(ulp=4)>(%v, factor)
+    yield %scaled
+  }
+  return (%a, %b)
+}
+
+; Trabajo de cálculo por fila controlado por k.
+fn sample_sum<R>(out: slice<R, mut, u64<wrap>>, k: u64<wrap>, so: st<R>) -> (so': st<R>)
+{
+  %s = par_for<R>(out = (out, so)) |%i| {
+    %sum = fold<+, u64<wrap>>(0..k, init = 0:u64<wrap>) |%j| {
+      %a = u64.xor<wrap>(%j, %i)
+      %b = u64.mul<wrap>(%a, 2654435761:u64<wrap>)
+      %c = u64.xor<wrap>(%b, %j)
+      yield %c
+    }
+    yield %sum
+  }
+  return (%s)
+}

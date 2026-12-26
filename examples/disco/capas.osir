@@ -1,0 +1,370 @@
+module disco.capas v1
+
+; Una red cuyos pesos no están en memoria: salen del disco capa a capa mientras la GPU calcula. En
+; memoria solo hay dos huecos. En cuanto la GPU acaba con uno, el disco trae a él la capa de dos más
+; allá, sin copias de por medio. Con esto se puede usar un modelo mayor que la memoria del equipo.
+;
+;   capas FORMA LADO CAPAS FILAS FICHERO
+;
+; Cada capa es una matriz de LADO×LADO en `f32` y se aplica a FILAS vectores a la vez. CAPAS tiene
+; que ser par. FORMA:
+;   0  escribe el fichero de pesos
+;   1  lee una capa, la calcula y pasa a la siguiente
+;   2  lee cada capa mientras se calcula la anterior
+;   3  igual, con todo encargado a la GPU de una vez (una tanda). Le ahorra parar en cada capa, pero
+;      deja de ayudarla la CPU: en un M4 no gana a la 2, y con muchas filas pierde. Está para los
+;      programas que ya abren tandas por otra razón
+;
+; Se compila con `--target=auto` junto con lib/texto/texto.osir y lib/texto/consola.osir. Sale con 0
+; si va bien, 1 si falla el fichero y 2 si no entiende la orden.
+
+foreign "C" fn osir_rt_lote_inicio(w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn osir_rt_lote_fin(w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn osir_rt_residente(x: slice<world, shr, u8<wrap>>, w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_trae(x: slice<world, mut, u8<wrap>>, w: st<world>) -> (st<world>)
+
+; Dice al runtime que `x` se le va a pasar muchas veces a la GPU.
+fn registra<X>(x: slice<X, mut, u8<wrap>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%r, %w1, %s1) = foreign.call "C" osir_rt_residente<X>(x, w) lend(sx)
+  return (%s1, %w1)
+}
+
+; Lo mismo para `x` e `y`: con una GPU NVIDIA, dentro de una tanda solo se calcula en ella lo que
+; escribe en memoria que ya conoce.
+fn registra_f32<X>(x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+  (%sb1, %w1) = call registra<B>(%b, %sb, w)
+  %sx1 = region.unview<B -> X>(%sb1)
+  return (%sx1, %w1)
+}
+
+; Cada fila de `y` es la misma fila de `x` por la matriz de pesos.
+fn producto<P, X, Y>(p: slice<P, shr, f32<ieee754>>, lado: u64<wrap>, x: slice<X, shr, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(P, Y), disjoint(X, Y)
+{
+  %s = par_for<Y>(out = (y, sy)) |%k| {
+    %f = u64.div<wrap>(%k, lado)
+    %c = u64.rem<wrap>(%k, lado)
+    %x0 = u64.mul<wrap>(%f, lado)
+    %p0 = u64.mul<wrap>(%c, lado)
+    %v = fold<+, f32<ieee754>>(0..lado, init = 0.0:f32<ieee754>) |%j| {
+      %i = u64.add<wrap>(%p0, %j)
+      %l = u64.add<wrap>(%x0, %j)
+      %z = f32.mul<ieee754>(p[%i], x[%l])
+      yield %z
+    }
+    yield %v
+  }
+  return (%s)
+}
+
+; Aplica la capa que hay en el hueco `h`: de `x` a `y`.
+fn aplica<H, X, Y>(h: slice<H, mut, u8<wrap>>, lado: u64<wrap>, x: slice<X, mut, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sh: st<H>, sx: st<X>, sy: st<Y>) -> (sh': st<H>, sx': st<X>, sy': st<Y>)
+where disjoint(H, X, Y)
+{
+  (%p, %sp) = region.view<H -> P, f32<ieee754>>(h, sh)
+  (%y1, %p1, %x1) = call producto<P, X, Y>(%p, lado, x, y, sy) lend(%sp, sx)
+  %h1 = region.unview<P -> H>(%p1)
+  return (%h1, %x1, %y1)
+}
+
+; Lo que la GPU haya escrito en `x`, a la vista de la CPU. En un Mac ya lo está.
+fn trae<X>(x: slice<X, mut, f32<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  (%b, %sb) = region.view<X -> B, u8<wrap>>(x, sx)
+  (%w1, %sb1) = foreign.call "C" osir_rt_residente_trae<B>(%b, w) lend(%sb)
+  %sx1 = region.unview<B -> X>(%sb1)
+  return (%sx1, %w1)
+}
+
+; El error que ya hubiera, el de esta lectura o un 5 si ha traído menos de `t` bytes.
+fn suma_error(antes: u32<wrap>, e: u32<wrap>, n: u64<wrap>, t: u64<wrap>) -> (err: u32<wrap>)
+{
+  %corta = u64.ne(n, t)
+  %c = select(%corta, 5:u32<wrap>, 0:u32<wrap>)
+  %m = u32.max(e, %c)
+  %v = u32.max(antes, %m)
+  return (%v)
+}
+
+; Una capa detrás de otra.
+fn seguidas<A, X, Y>(fd: i32<wrap>, lado: u64<wrap>, capas: u64<wrap>, a: slice<A, mut, u8<wrap>>, x: slice<X, mut, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sa: st<A>, sx: st<X>, sy: st<Y>, w: st<world>) -> (err: u32<wrap>, sa': st<A>, sx': st<X>, sy': st<Y>, w': st<world>)
+where disjoint(A, X, Y)
+{
+  %b = slice.len(a)
+  %pares = u64.shr<wrap>(capas, 1:u64<wrap>)
+  (%n9, %a9, %x9, %y9, %w9) = theta_while(max = %pares, init = (0:u32<wrap>, sa, sx, sy, w)) |%i, (%n, %s, %u, %v, %ww)| {
+    %k = u64.shl<wrap>(%i, 1:u64<wrap>)
+    %o0 = u64.mul<wrap>(%k, %b)
+    %o1 = u64.add<wrap>(%o0, %b)
+    (%n1, %e1, %s1, %w1) = io.read(fd, a, %o0, %s, %ww)
+    (%s2, %u1, %v1) = call aplica<A, X, Y>(a, lado, x, y, %s1, %u, %v)
+    (%n2, %e2, %s3, %w2) = io.read(fd, a, %o1, %s2, %w1)
+    (%s4, %v2, %u2) = call aplica<A, Y, X>(a, lado, y, x, %s3, %v1, %u1)
+    %n3 = call suma_error(%n, %e1, %n1, %b)
+    %n4 = call suma_error(%n3, %e2, %n2, %b)
+    yield (continue = true, next_n = %n4, next_s = %s4, next_u = %u2, next_v = %v2, next_ww = %w2)
+  }
+  return (%n9, %a9, %x9, %y9, %w9)
+}
+
+; Mientras se calcula la capa de un hueco, la siguiente entra en el otro. La GPU nunca lee un hueco a
+; medias: la lectura espera a que acabe con lo que había, y ella, a que la lectura termine.
+fn solapadas<A, B, X, Y>(fd: i32<wrap>, lado: u64<wrap>, capas: u64<wrap>, a: slice<A, mut, u8<wrap>>, b: slice<B, mut, u8<wrap>>, x: slice<X, mut, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sa: st<A>, sb: st<B>, sx: st<X>, sy: st<Y>, w: st<world>) -> (err: u32<wrap>, sa': st<A>, sb': st<B>, sx': st<X>, sy': st<Y>, w': st<world>)
+where disjoint(A, B, X, Y)
+{
+  %t = slice.len(a)
+  %pares = u64.shr<wrap>(capas, 1:u64<wrap>)
+  (%h0, %p0, %w0) = io.read_start<PA>(fd, a, 0:u64<wrap>, %t, sa, w)
+  (%n9, %h9, %p9, %b9, %x9, %y9, %w9) = theta_while(max = %pares, init = (0:u32<wrap>, %h0, %p0, sb, sx, sy, %w0)) |%i, (%n, %h, %p, %s, %u, %v, %ww)| {
+    %k = u64.shl<wrap>(%i, 1:u64<wrap>)
+    %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %k2 = u64.add<wrap>(%k, 2:u64<wrap>)
+    %o1 = u64.mul<wrap>(%k1, %t)
+    %o2 = u64.mul<wrap>(%k2, %t)
+    ; Tras la última no hay más: se piden cero bytes.
+    %hay = u64.lt(%k2, capas)
+    %t2 = select(%hay, %t, 0:u64<wrap>)
+    (%n1, %e1, %a1, %w1) = io.read_wait<PA -> A>(%h, a, %p, %ww)
+    (%hb, %pb, %w2) = io.read_start<PB>(fd, b, %o1, %t, %s, %w1)
+    (%a2, %u1, %v1) = call aplica<A, X, Y>(a, lado, x, y, %a1, %u, %v)
+    (%n2, %e2, %b1, %w3) = io.read_wait<PB -> B>(%hb, b, %pb, %w2)
+    (%h1, %p1, %w4) = io.read_start<PA>(fd, a, %o2, %t2, %a2, %w3)
+    (%b2, %v2, %u2) = call aplica<B, Y, X>(b, lado, y, x, %b1, %v1, %u1)
+    %n3 = call suma_error(%n, %e1, %n1, %t)
+    %n4 = call suma_error(%n3, %e2, %n2, %t)
+    yield (continue = true, next_n = %n4, next_h = %h1, next_p = %p1, next_s = %b2, next_u = %u2, next_v = %v2, next_ww = %w4)
+  }
+  (%n5, %e5, %a5, %w5) = io.read_wait<PA -> A>(%h9, a, %p9, %w9)
+  %n6 = call suma_error(%n9, %e5, %n5, 0:u64<wrap>)
+  return (%n6, %a5, %b9, %x9, %y9, %w5)
+}
+
+; Una pasada de la forma pedida. `mal` es 1 si la GPU no ha podido con ella: no vale y se repite de
+; la primera forma, que no abre tanda.
+fn pasada<A, B, X, Y>(forma: u64<wrap>, fd: i32<wrap>, lado: u64<wrap>, capas: u64<wrap>, a: slice<A, mut, u8<wrap>>, b: slice<B, mut, u8<wrap>>, x: slice<X, mut, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sa: st<A>, sb: st<B>, sx: st<X>, sy: st<Y>, w: st<world>) -> (err: u32<wrap>, mal: u64<wrap>, sa': st<A>, sb': st<B>, sx': st<X>, sy': st<Y>, w': st<world>)
+where disjoint(A, B, X, Y)
+{
+  %s0 = par_for<X>(out = (x, sx)) |%i| {
+    %r = u64.and<wrap>(%i, 7:u64<wrap>)
+    %q = cast<f32<ieee754>>(%r)
+    %z = f32.mul<ieee754>(%q, 0.0625:f32<ieee754>)
+    %v = f32.add<ieee754>(%z, 0.75:f32<ieee754>)
+    yield %v
+  }
+  %una = u64.eq(forma, 1:u64<wrap>)
+  (%n9, %m9, %a9, %b9, %x9, %y9, %w9) = gamma(%una, then = {
+    (%n1, %a1, %x1, %y1, %w1) = call seguidas<A, X, Y>(fd, lado, capas, a, x, y, sa, %s0, sy, w)
+    yield (%n1, 0:u64<wrap>, %a1, sb, %x1, %y1, %w1)
+  }, else = {
+    %tanda = u64.eq(forma, 3:u64<wrap>)
+    (%abre, %w2) = gamma(%tanda, then = {
+      (%r, %wa) = foreign.call "C" osir_rt_lote_inicio(w)
+      %si = i32.eq(%r, 0:i32<wrap>)
+      yield (%si, %wa)
+    }, else = {
+      yield (false, w)
+    })
+    (%n1, %a1, %b1, %x1, %y1, %w3) = call solapadas<A, B, X, Y>(fd, lado, capas, a, b, x, y, sa, sb, %s0, sy, %w2)
+    (%m, %w4) = gamma(%abre, then = {
+      (%q, %wb) = foreign.call "C" osir_rt_lote_fin(%w3)
+      %bien = i32.eq(%q, 0:i32<wrap>)
+      %mm = select(%bien, 0:u64<wrap>, 1:u64<wrap>)
+      yield (%mm, %wb)
+    }, else = {
+      yield (0:u64<wrap>, %w3)
+    })
+    yield (%n1, %m, %a1, %b1, %x1, %y1, %w4)
+  })
+  return (%n9, %m9, %a9, %b9, %x9, %y9, %w9)
+}
+
+; Los pesos de cada capa salen de su fila, su columna y el número de capa.
+fn escribe<A>(fd: i32<wrap>, lado: u64<wrap>, capas: u64<wrap>, a: slice<A, mut, u8<wrap>>, sa: st<A>, w: st<world>) -> (err: u32<wrap>, sa': st<A>, w': st<world>)
+{
+  %tam = slice.len(a)
+  %l = cast<f32<ieee754>>(lado)
+  %esc = f32.div<ieee754>(0.03:f32<ieee754>, %l)
+  (%n9, %a9, %w9) = theta_while(max = capas, init = (0:u32<wrap>, sa, w)) |%c, (%n, %s, %ww)| {
+    (%p, %sp) = region.view<A -> P, f32<ieee754>>(a, %s)
+    %sp1 = par_for<P>(out = (%p, %sp)) |%k| {
+      %i = u64.div<wrap>(%k, lado)
+      %j = u64.rem<wrap>(%k, lado)
+      %q = u64.add<wrap>(%i, %j)
+      %r = u64.add<wrap>(%q, %c)
+      %m = u64.and<wrap>(%r, 63:u64<wrap>)
+      %m1 = u64.add<wrap>(%m, 1:u64<wrap>)
+      %f = cast<f32<ieee754>>(%m1)
+      %v = f32.mul<ieee754>(%f, %esc)
+      yield %v
+    }
+    %s1 = region.unview<P -> A>(%sp1)
+    (%k, %e, %s2, %w1) = io.write(fd, a, %s1, %ww)
+    %n1 = call suma_error(%n, %e, %k, %tam)
+    %bien = u32.eq(%n1, 0:u32<wrap>)
+    yield (continue = %bien, next_n = %n1, next_s = %s2, next_ww = %w1)
+  }
+  return (%n9, %a9, %w9)
+}
+
+fn huella<X>(x: slice<X, mut, f32<ieee754>>, sx: st<X>) -> (h: u64<wrap>, sx': st<X>)
+{
+  %n = slice.len(x)
+  (%h9, %s9) = theta_while(max = %n, init = (14695981039346656037:u64<wrap>, sx)) |%i, (%h, %s)| {
+    (%v, %s1) = load<X>(x, %i, %s)
+    %b = f32.to_bits<wrap>(%v)
+    %b64 = cast<u64<wrap>>(%b)
+    %x1 = u64.xor(%h, %b64)
+    %h1 = u64.mul<wrap>(%x1, 1099511628211:u64<wrap>)
+    yield (continue = true, next_h = %h1, next_s = %s1)
+  }
+  return (%h9, %s9)
+}
+
+; El número en decimal de x[de..a), de una a siete cifras.
+fn numero<X>(x: slice<X, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>) -> (v: u64<wrap>, bien: bool)
+{
+  %l = u64.sub<wrap>(a, de)
+  %l1 = u64.sub<wrap>(%l, 1:u64<wrap>)
+  %corto = u64.lt(%l1, 7:u64<wrap>)
+  %max = select(%corto, %l, 0:u64<wrap>)
+  (%v9, %b9) = theta_while(max = %max, init = (0:u64<wrap>, %corto)) |%i, (%v, %b)| {
+    %j = u64.add<wrap>(de, %i)
+    %c = cast<u64<wrap>>(x[%j])
+    %d = u64.sub<wrap>(%c, 48:u64<wrap>)
+    %cifra = u64.lt(%d, 10:u64<wrap>)
+    %v1 = u64.mul<wrap>(%v, 10:u64<wrap>)
+    %v2 = u64.add<wrap>(%v1, %d)
+    %b1 = bool.and(%b, %cifra)
+    yield (continue = %b1, next_v = %v2, next_b = %b1)
+  }
+  return (%v9, %b9)
+}
+
+fn main<R>(argv: slice<R, shr, u8<wrap>>, argi: slice<R, shr, u64<wrap>>, sr: st<R>, w: st<world>) -> (code: u32<wrap>, sr': st<R>, w': st<world>)
+{
+  %m = slice.len(argi)
+  %cabe = u64.eq(%m, 7:u64<wrap>)
+  (%forma, %lado, %capas, %filas, %de, %largo, %bien) = gamma(%cabe, then = {
+    %q1 = u64.add<wrap>(argi[1:u64<wrap>], 0:u64<wrap>)
+    %q2 = u64.add<wrap>(argi[2:u64<wrap>], 0:u64<wrap>)
+    %q3 = u64.add<wrap>(argi[3:u64<wrap>], 0:u64<wrap>)
+    %q4 = u64.add<wrap>(argi[4:u64<wrap>], 0:u64<wrap>)
+    %q5 = u64.add<wrap>(argi[5:u64<wrap>], 0:u64<wrap>)
+    %q6 = u64.add<wrap>(argi[6:u64<wrap>], 0:u64<wrap>)
+    (%v1, %b1) = call numero<R>(argv, %q1, %q2)
+    (%v2, %b2) = call numero<R>(argv, %q2, %q3)
+    (%v3, %b3) = call numero<R>(argv, %q3, %q4)
+    (%v4, %b4) = call numero<R>(argv, %q4, %q5)
+    %c1 = u64.lt(%v1, 4:u64<wrap>)
+    %c2 = u64.gt(%v2, 0:u64<wrap>)
+    %c3 = u64.gt(%v3, 0:u64<wrap>)
+    %c4 = u64.gt(%v4, 0:u64<wrap>)
+    %impar = u64.and<wrap>(%v3, 1:u64<wrap>)
+    %c5 = u64.eq(%impar, 0:u64<wrap>)
+    %d1 = bool.and(%b1, %c1)
+    %d2 = bool.and(%b2, %c2)
+    %d3 = bool.and(%b3, %c3)
+    %d4 = bool.and(%b4, %c4)
+    %e1 = bool.and(%d1, %d2)
+    %e2 = bool.and(%d3, %d4)
+    %e3 = bool.and(%e1, %e2)
+    %e4 = bool.and(%e3, %c5)
+    %l = u64.sub<wrap>(%q6, %q5)
+    yield (%v1, %v2, %v3, %v4, %q5, %l, %e4)
+  }, else = {
+    yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, false)
+  })
+  %l1 = select(%bien, %lado, 0:u64<wrap>)
+  %celdas = u64.mul<wrap>(%l1, %l1)
+  %hueco = u64.shl<wrap>(%celdas, 2:u64<wrap>)
+  %vec = u64.mul<wrap>(%l1, %filas)
+  (%a, %sa0) = region.alloc<A>(%hueco, u8<wrap>)
+  (%b, %sb0) = region.alloc<B>(%hueco, u8<wrap>)
+  (%x, %sx0) = region.alloc<X>(%vec, f32<ieee754>)
+  (%y, %sy0) = region.alloc<Y>(%vec, f32<ieee754>)
+  (%sa1, %w1) = call registra<A>(%a, %sa0, w)
+  (%sb1, %w7) = call registra<B>(%b, %sb0, %w1)
+  (%sx1, %w8) = call registra_f32<X>(%x, %sx0, %w7)
+  (%sy1, %w2) = call registra_f32<Y>(%y, %sy0, %w8)
+  %crea = u64.eq(%forma, 0:u64<wrap>)
+  ; 3 escribe sin caché y 6 lee sin ella: con ella, cada capa ocuparía dos veces.
+  %como = select(%crea, 3:u32<wrap>, 6:u32<wrap>)
+  %camino = slice.sub(argv, %de, %largo)
+  (%fd, %ea, %w3) = gamma(%bien, then = {
+    (%f, %e, %w4) = io.open(%camino, %como, %w2)
+    yield (%f, %e, %w4)
+  }, else = {
+    yield (0:i32<wrap>, 1:u32<wrap>, %w2)
+  })
+  %abierto = u32.eq(%ea, 0:u32<wrap>)
+  %lee = bool.xor(%crea, true)
+  %calcula = bool.and(%abierto, %lee)
+  %graba = bool.and(%abierto, %crea)
+  (%n0, %sa2, %w5) = gamma(%graba, then = {
+    (%n, %s, %w6) = call escribe<A>(%fd, %l1, %capas, %a, %sa1, %w3)
+    yield (%n, %s, %w6)
+  }, else = {
+    yield (%ea, %sa1, %w3)
+  })
+  %veces = select(%calcula, 5:u64<wrap>, 0:u64<wrap>)
+  ; La mejor de cinco: la primera compila los kernels.
+  (%n9, %mejor, %rep, %a9, %b9, %x9, %y9, %w9) = theta_while(max = %veces, init = (%n0, 1000000000000:u64<wrap>, 0:u64<wrap>, %sa2, %sb1, %sx1, %sy1, %w5)) |%i, (%n, %mm, %r, %s, %t, %u, %v, %ww)| {
+    (%t0, %w6) = io.clock(%ww)
+    (%n1, %mal1, %s1, %u0, %u1, %v1, %w7) = call pasada<A, B, X, Y>(%forma, %fd, %l1, %capas, %a, %b, %x, %y, %s, %t, %u, %v, %w6)
+    (%t1, %w8) = io.clock(%w7)
+    %ns = u64.sub<wrap>(%t1, %t0)
+    %mal = u64.ne(%mal1, 0:u64<wrap>)
+    (%n2, %s2, %t2, %u2, %v2, %w10) = gamma(%mal, then = {
+      (%n3, %nada, %s3, %t3, %u3, %v3, %w11) = call pasada<A, B, X, Y>(1:u64<wrap>, %fd, %l1, %capas, %a, %b, %x, %y, %s1, %u0, %u1, %v1, %w8)
+      yield (%n3, %s3, %t3, %u3, %v3, %w11)
+    }, else = {
+      yield (%n1, %s1, %u0, %u1, %v1, %w8)
+    })
+    %r1 = u64.add<wrap>(%r, %mal1)
+    %mm1 = u64.min(%mm, %ns)
+    %todo = u32.eq(%n2, 0:u32<wrap>)
+    yield (continue = %todo, next_n = %n2, next_mm = %mm1, next_r = %r1, next_s = %s2, next_t = %t2, next_u = %u2, next_v = %v2, next_ww = %w10)
+  }
+  (%x10, %w12) = call trae<X>(%x, %x9, %w9)
+  %entero = u32.eq(%n9, 0:u32<wrap>)
+  %va = bool.and(%calcula, %entero)
+  %mira = select(%va, %vec, 0:u64<wrap>)
+  %xs = slice.sub(%x, 0:u64<wrap>, %mira)
+  (%h, %x11) = call huella<X>(%xs, %x10)
+  (%lin, %l0) = region.alloc<L>(160:u64<wrap>, u8<wrap>)
+  (%t1, %z1) = region.bytes<T1>("huella ")
+  (%t2, %z2) = region.bytes<T2>("  us por pasada ")
+  (%t3, %z3) = region.bytes<T3>("  pasadas repetidas ")
+  (%p1, %l2) = call texto_pega<T1, L>(%lin, 0:u64<wrap>, %t1, %l0)
+  (%p2, %l3) = call texto_pon_u64<L>(%lin, %p1, %h, %l2)
+  (%p3, %l4) = call texto_pega<T2, L>(%lin, %p2, %t2, %l3)
+  %us = u64.div<wrap>(%mejor, 1000:u64<wrap>)
+  (%p4, %l5) = call texto_pon_u64<L>(%lin, %p3, %us, %l4)
+  (%p5, %l6) = call texto_pega<T3, L>(%lin, %p4, %t3, %l5)
+  (%p6, %l7) = call texto_pon_u64<L>(%lin, %p5, %rep, %l6)
+  %l8 = store<L>(%lin, %p6, 10:u8<wrap>, %l7)
+  %p7 = u64.add<wrap>(%p6, 1:u64<wrap>)
+  (%ew, %l9, %w13) = gamma(%va, then = {
+    (%ec, %lz, %wz) = call consola_escribe<L>(1:i32<wrap>, %lin, %p7, %l8, %w12)
+    yield (%ec, %lz, %wz)
+  }, else = {
+    yield (0:u32<wrap>, %l8, %w12)
+  })
+  %q1 = bool.and(%abierto, %entero)
+  %q2 = u32.eq(%ew, 0:u32<wrap>)
+  %ok = bool.and(%q1, %q2)
+  %k1 = select(%ok, 0:u32<wrap>, 1:u32<wrap>)
+  %code = select(%bien, %k1, 2:u32<wrap>)
+  %y1 = region.escape(A -> world, %a9, %w13)
+  %y2 = region.escape(B -> world, %b9, %y1)
+  %y3 = region.escape(X -> world, %x11, %y2)
+  %y4 = region.escape(Y -> world, %y9, %y3)
+  %y5 = region.escape(L -> world, %l9, %y4)
+  %y6 = region.escape(T1 -> world, %z1, %y5)
+  %y7 = region.escape(T2 -> world, %z2, %y6)
+  %y8 = region.escape(T3 -> world, %z3, %y7)
+  return (%code, sr, %y8)
+}

@@ -1,0 +1,16 @@
+module example.bounded v1
+; Steps may grow the DAG. Saturation keeps the original as a candidate.
+law magnitude = abs(neg(x)) -> abs(x) by bits
+rewrite fold_magnitude = apply(magnitude)
+law push_relu = relu(minimum(a,b)) -> minimum(relu(a),relu(b)) by lattice
+law positive = relu(relu(x)) -> relu(x) by signs
+law square_positive = relu(mul(x,x)) -> mul(x,x) by signs
+rewrite distribute = apply(push_relu)
+rewrite once = apply(positive)
+rewrite square = apply(square_positive)
+strategy find { saturate(once,square,distribute,fold_magnitude) budget(100,65536) cost(peak) verify(exact) }
+pipeline run using find = graph(8) {
+    a = relu(x) b = relu(neg(x))
+    c = relu(minimum(a,b))
+    y = add(c,relu(mul(x,x))) output(y)
+}

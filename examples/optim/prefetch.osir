@@ -1,0 +1,9 @@
+module example.ahead v1
+; Distances count elements of the named input. The baseline is implicit.
+schedule near { prefetch(w,16) }
+schedule far { prefetch(w,256) }
+schedule indices { prefetch(idx,64) }
+; Only the calibration workload has regularly spaced columns.
+workload requests { rows(1,17,257) column_stride(16) }
+schedule search { autotune(algorithms(near,far,indices),workload(requests)) }
+tensor product using search = contract_tensor(specialize(64,256),sparse<ell,4>)

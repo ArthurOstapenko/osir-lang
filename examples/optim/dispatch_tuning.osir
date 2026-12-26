@@ -1,0 +1,9 @@
+module example.dispatch_tuning v1
+
+; Five recurring requests. Keep the large request in the single-entry cache.
+workload mixed { rows(8,16,24,32,128,8,16,24,32,128,8,16,24,32,128) cycle(5) }
+stage activate(v) = gelu(v)
+schedule keep { delta(rows,8192) }
+pipeline plain = graph(64) { a = activate(x) output(a) }
+pipeline cached using keep = graph(64) { y = gelu(x) output(y) }
+pipeline run = dispatch(autotune(rows,workload(mixed)),plain,cached)

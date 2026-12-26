@@ -1,0 +1,48 @@
+module llm.ops v1
+
+; Kernel genérico RMSNorm (operación central de Llama/Qwen/Mistral) compilado
+; íntegramente por el lowering genérico RVSDG -> LLVM IR de OSIR (sin plantilla ad hoc):
+;   1. `par_map_reduce`: calcula sum(x[i]^2) bajo contrato `f64<reassoc(ulp=4)>`.
+;   2. Calcula `inv_rms = 1.0 / sqrt(sum_sq / n + eps)`.
+;   3. `par_map`: escala `out[i] = x[i] * inv_rms` en paralelo SIMD.
+
+fn rms_norm_f64<R_in, R_out>(
+  x:     slice<R_in,  shr, f64<ieee754>>,
+  out:   slice<R_out, mut, f64<ieee754>>,
+  eps:   f64<ieee754>,
+  s_in:  st<R_in>,
+  s_out: st<R_out>
+) -> (inv_rms: f64<ieee754>, s_in': st<R_in>, s_out': st<R_out>)
+where
+  disjoint(R_in, R_out),
+  disjoint(R_out, world),
+  len(x) == len(out)
+{
+  %n_u64 = slice.len(x)
+  %n_f64 = cast<f64<ieee754>>(%n_u64)
+
+  (%sum_sq, %s_in1, %s_out1) = par_map_reduce<R_in, R_out, +, f64<reassoc(ulp=4)>>(
+    in = (x, s_in),
+    out = (out, s_out),
+    init = 0.0:f64<reassoc(ulp=4)>
+  ) |%i, %v| {
+    %sq = f64.mul<reassoc(ulp=4)>(%v, %v)
+    yield (write_out = %v, accum = %sq)
+  }
+
+  %sum_ieee = cast<f64<ieee754>>(%sum_sq)
+  %mean     = f64.div<ieee754>(%sum_ieee, %n_f64)
+  %mean_eps = f64.add<ieee754>(%mean, eps)
+  %rms      = f64.sqrt(%mean_eps)
+  %inv_rms  = f64.div<ieee754>(1.0:f64<ieee754>, %rms)
+
+  (%s_in2, %s_out2) = par_map<R_in, R_out>(
+    in = (x, %s_in1),
+    out = (out, %s_out1)
+  ) |%i, %v| {
+    %scaled = f64.mul<reassoc(ulp=4)>(%v, %inv_rms)
+    yield %scaled
+  }
+
+  return (%inv_rms, %s_in2, %s_out2)
+}

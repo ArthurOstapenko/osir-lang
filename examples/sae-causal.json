@@ -1,0 +1,342 @@
+{
+  "expresión": [
+    {
+      "multiplicación": [
+        "Calcula: 2*2=",
+        "4"
+      ],
+      "suma": [
+        "Calcula: 2+2=",
+        "4"
+      ],
+      "resta": [
+        "Calcula: 2-2=",
+        "0"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 3*2=",
+        "6"
+      ],
+      "suma": [
+        "Calcula: 3+2=",
+        "5"
+      ],
+      "resta": [
+        "Calcula: 3-2=",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 3*3=",
+        "9"
+      ],
+      "suma": [
+        "Calcula: 3+3=",
+        "6"
+      ],
+      "resta": [
+        "Calcula: 3-3=",
+        "0"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 4*2=",
+        "8"
+      ],
+      "suma": [
+        "Calcula: 4+2=",
+        "6"
+      ],
+      "resta": [
+        "Calcula: 4-2=",
+        "2"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 4*3=",
+        "12"
+      ],
+      "suma": [
+        "Calcula: 4+3=",
+        "7"
+      ],
+      "resta": [
+        "Calcula: 4-3=",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 5*2=",
+        "10"
+      ],
+      "suma": [
+        "Calcula: 5+2=",
+        "7"
+      ],
+      "resta": [
+        "Calcula: 5-2=",
+        "3"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 5*4=",
+        "20"
+      ],
+      "suma": [
+        "Calcula: 5+4=",
+        "9"
+      ],
+      "resta": [
+        "Calcula: 5-4=",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 6*3=",
+        "18"
+      ],
+      "suma": [
+        "Calcula: 6+3=",
+        "9"
+      ],
+      "resta": [
+        "Calcula: 6-3=",
+        "3"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 6*4=",
+        "24"
+      ],
+      "suma": [
+        "Calcula: 6+4=",
+        "10"
+      ],
+      "resta": [
+        "Calcula: 6-4=",
+        "2"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 7*2=",
+        "14"
+      ],
+      "suma": [
+        "Calcula: 7+2=",
+        "9"
+      ],
+      "resta": [
+        "Calcula: 7-2=",
+        "5"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 8*3=",
+        "24"
+      ],
+      "suma": [
+        "Calcula: 8+3=",
+        "11"
+      ],
+      "resta": [
+        "Calcula: 8-3=",
+        "5"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Calcula: 9*4=",
+        "36"
+      ],
+      "suma": [
+        "Calcula: 9+4=",
+        "13"
+      ],
+      "resta": [
+        "Calcula: 9-4=",
+        "5"
+      ]
+    }
+  ],
+  "relato": [
+    {
+      "multiplicación": [
+        "Ana tiene 2 cajas de 2 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "4"
+      ],
+      "suma": [
+        "Ana tiene 2 canicas y recibe 2 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "4"
+      ],
+      "resta": [
+        "Ana tiene 2 canicas y regala 2. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "0"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 3 cajas de 2 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "6"
+      ],
+      "suma": [
+        "Ana tiene 3 canicas y recibe 2 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "5"
+      ],
+      "resta": [
+        "Ana tiene 3 canicas y regala 2. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 3 cajas de 3 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "9"
+      ],
+      "suma": [
+        "Ana tiene 3 canicas y recibe 3 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "6"
+      ],
+      "resta": [
+        "Ana tiene 3 canicas y regala 3. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "0"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 4 cajas de 2 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "8"
+      ],
+      "suma": [
+        "Ana tiene 4 canicas y recibe 2 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "6"
+      ],
+      "resta": [
+        "Ana tiene 4 canicas y regala 2. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "2"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 4 cajas de 3 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "12"
+      ],
+      "suma": [
+        "Ana tiene 4 canicas y recibe 3 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "7"
+      ],
+      "resta": [
+        "Ana tiene 4 canicas y regala 3. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 5 cajas de 2 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "10"
+      ],
+      "suma": [
+        "Ana tiene 5 canicas y recibe 2 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "7"
+      ],
+      "resta": [
+        "Ana tiene 5 canicas y regala 2. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "3"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 5 cajas de 4 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "20"
+      ],
+      "suma": [
+        "Ana tiene 5 canicas y recibe 4 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "9"
+      ],
+      "resta": [
+        "Ana tiene 5 canicas y regala 4. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "1"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 6 cajas de 3 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "18"
+      ],
+      "suma": [
+        "Ana tiene 6 canicas y recibe 3 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "9"
+      ],
+      "resta": [
+        "Ana tiene 6 canicas y regala 3. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "3"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 6 cajas de 4 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "24"
+      ],
+      "suma": [
+        "Ana tiene 6 canicas y recibe 4 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "10"
+      ],
+      "resta": [
+        "Ana tiene 6 canicas y regala 4. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "2"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 7 cajas de 2 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "14"
+      ],
+      "suma": [
+        "Ana tiene 7 canicas y recibe 2 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "9"
+      ],
+      "resta": [
+        "Ana tiene 7 canicas y regala 2. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "5"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 8 cajas de 3 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "24"
+      ],
+      "suma": [
+        "Ana tiene 8 canicas y recibe 3 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "11"
+      ],
+      "resta": [
+        "Ana tiene 8 canicas y regala 3. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "5"
+      ]
+    },
+    {
+      "multiplicación": [
+        "Ana tiene 9 cajas de 4 canicas cada una. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "36"
+      ],
+      "suma": [
+        "Ana tiene 9 canicas y recibe 4 más. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "13"
+      ],
+      "resta": [
+        "Ana tiene 9 canicas y regala 4. ¿Cuántas canicas tiene ahora? Respuesta:",
+        "5"
+      ]
+    }
+  ]
+}

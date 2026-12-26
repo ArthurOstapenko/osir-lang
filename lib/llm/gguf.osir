@@ -1,0 +1,1436 @@
+module osir.llm.gguf v1
+
+; Los pesos cuantizados de un fichero GGUF, tal como están en el fichero. Cada producto lee los
+; bloques donde los dejó `llama.cpp`, sin convertirlos ni copiarlos antes: valen con el fichero
+; proyectado en memoria. Los pesos que salen son los mismos que abre `cuantiza.py`, y con ellos
+; se hace y[t, o] = sum_k w[o, k]·x[t, k], con x de (filas, k) e y de (filas, n).
+;
+; Los bloques, en bytes (los números de más de un byte, el pequeño primero):
+;   Q4_K, 256 columnas, 144: d f16, m f16, 12 de escalas, 128 de códigos.
+;   Q5_K, 256 columnas, 176: d f16, m f16, 12 de escalas, 32 con el quinto bit, 128 de códigos.
+;   Q6_K, 256 columnas, 210: 128 de códigos, 64 con los bits quinto y sexto, 16 escalas i8, d f16.
+;   Q8_0,  32 columnas,  34: d f16, 32 códigos i8.
+;
+; Hay dos formas de cada uno. La de bytes es la que LLVM vectoriza en la CPU. La de palabras
+; (`_w`) lee u32, o u16 donde el bloque no es múltiplo de cuatro, y es la que conviene a una GPU.
+; F16 y F32 van con una sola, y BF16 con `llm_linear_bf16`.
+;
+; En un GGUF cada matriz va en su formato, también las que leen la misma entrada. `gguf_junta`
+; deja sus salidas como las daría una sola matriz con todas las filas.
+
+; El f16 que empieza en el byte `i`.
+fn gguf_f16<Q>(q: slice<Q, shr, u8<wrap>>, i: u64<wrap>) -> (v: f32<reassoc(ulp=4)>)
+{
+  %i1 = u64.add<wrap>(i, 1:u64<wrap>)
+  %a = cast<u16<wrap>>(q[i])
+  %b = cast<u16<wrap>>(q[%i1])
+  %c = u16.shl<wrap>(%b, 8:u16<wrap>)
+  %d = u16.or(%a, %c)
+  %h = f16.from_bits<ieee754>(%d)
+  %r = cast<f32<reassoc(ulp=4)>>(%h)
+  return (%r)
+}
+
+; Las ocho escalas de Q4_K y Q5_K y sus ocho mínimos, de 6 bits, empiezan en el byte `i`. Escala
+; del grupo `g`: los 6 bits bajos del byte g, o de g ≥ 4, 4 bits del byte g + 4 y 2 del g − 4.
+fn gguf_escala<Q>(q: slice<Q, shr, u8<wrap>>, i: u64<wrap>, g: u64<wrap>) -> (v: f32<reassoc(ulp=4)>)
+{
+  %g3 = u64.and(g, 3:u64<wrap>)
+  %ib = u64.add<wrap>(i, %g3)
+  %ia = u64.add<wrap>(%ib, 8:u64<wrap>)
+  %b = cast<u32<wrap>>(q[%ib])
+  %a = cast<u32<wrap>>(q[%ia])
+  %bajo = u32.and(%b, 63:u32<wrap>)
+  %a4 = u32.and(%a, 15:u32<wrap>)
+  %b2 = u32.shr<wrap>(%b, 6:u32<wrap>)
+  %b24 = u32.shl<wrap>(%b2, 4:u32<wrap>)
+  %alto = u32.or(%a4, %b24)
+  %es = u64.lt(g, 4:u64<wrap>)
+  %s = select(%es, %bajo, %alto)
+  %r = cast<f32<reassoc(ulp=4)>>(%s)
+  return (%r)
+}
+
+; El mínimo del grupo `g`: como la escala, con los bytes de cuatro más allá y el nibble alto.
+fn gguf_minimo<Q>(q: slice<Q, shr, u8<wrap>>, i: u64<wrap>, g: u64<wrap>) -> (v: f32<reassoc(ulp=4)>)
+{
+  %g3 = u64.and(g, 3:u64<wrap>)
+  %i0 = u64.add<wrap>(i, %g3)
+  %ib = u64.add<wrap>(%i0, 4:u64<wrap>)
+  %ia = u64.add<wrap>(%i0, 8:u64<wrap>)
+  %b = cast<u32<wrap>>(q[%ib])
+  %a = cast<u32<wrap>>(q[%ia])
+  %bajo = u32.and(%b, 63:u32<wrap>)
+  %a4 = u32.shr<wrap>(%a, 4:u32<wrap>)
+  %b2 = u32.shr<wrap>(%b, 6:u32<wrap>)
+  %b24 = u32.shl<wrap>(%b2, 4:u32<wrap>)
+  %alto = u32.or(%a4, %b24)
+  %es = u64.lt(g, 4:u64<wrap>)
+  %s = select(%es, %bajo, %alto)
+  %r = cast<f32<reassoc(ulp=4)>>(%s)
+  return (%r)
+}
+
+; Q4_K. `xs` son las sumas de `x` de 32 en 32 (`q35_block_sums`): con ellas el mínimo de cada
+; grupo se aplica una sola vez.
+fn gguf_lineal_q4_k<X, T, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, xs: slice<T, shr, f32<ieee754>>, q: slice<Q, shr, u8<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(T, Y), disjoint(Q, Y)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nb = u64.shr<wrap>(k, 8:u64<wrap>)
+  %fila = u64.mul<wrap>(%nb, 144:u64<wrap>)
+  ; Siempre 32, pero sin que LLVM lo sepa: con la constante desenrolla el bucle antes de
+  ; vectorizarlo (lib/llm/gemv.osir, `llm_linear_q4g`).
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %fila)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nb, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+      %b144 = u64.mul<wrap>(%b, 144:u64<wrap>)
+      %p0 = u64.add<wrap>(%qb, %b144)
+      %pm = u64.add<wrap>(%p0, 2:u64<wrap>)
+      %pe = u64.add<wrap>(%p0, 4:u64<wrap>)
+      %pq = u64.add<wrap>(%p0, 16:u64<wrap>)
+      %d = call gguf_f16<Q>(q, %p0)
+      %m = call gguf_f16<Q>(q, %pm)
+      %b256 = u64.shl<wrap>(%b, 8:u64<wrap>)
+      %x0 = u64.add<wrap>(%xb, %b256)
+      %b8 = u64.shl<wrap>(%b, 3:u64<wrap>)
+      %xs0 = u64.add<wrap>(%xgb, %b8)
+      %tb4 = fold<+, f32<reassoc(ulp=4)>>(0..4:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+        %g0 = u64.shl<wrap>(%c, 1:u64<wrap>)
+        %g1 = u64.add<wrap>(%g0, 1:u64<wrap>)
+        %e0 = call gguf_escala<Q>(q, %pe, %g0)
+        %e1 = call gguf_escala<Q>(q, %pe, %g1)
+        %m0 = call gguf_minimo<Q>(q, %pe, %g0)
+        %m1 = call gguf_minimo<Q>(q, %pe, %g1)
+        %c32 = u64.shl<wrap>(%c, 5:u64<wrap>)
+        %qg = u64.add<wrap>(%pq, %c32)
+        %c64 = u64.shl<wrap>(%c, 6:u64<wrap>)
+        %xa = u64.add<wrap>(%x0, %c64)
+        %xo = u64.add<wrap>(%xa, 32:u64<wrap>)
+        %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+          %qi = u64.add<wrap>(%qg, %l)
+          %xi = u64.add<wrap>(%xa, %l)
+          %xj = u64.add<wrap>(%xo, %l)
+          %v = cast<u32<wrap>>(q[%qi])
+          %v0 = u32.and(%v, 15:u32<wrap>)
+          %v1 = u32.shr<wrap>(%v, 4:u32<wrap>)
+          %f0 = cast<f32<reassoc(ulp=4)>>(%v0)
+          %f1 = cast<f32<reassoc(ulp=4)>>(%v1)
+          %a0 = f32.mul<reassoc(ulp=4)>(%f0, x[%xi])
+          %a1 = f32.mul<reassoc(ulp=4)>(%f1, x[%xj])
+          %w0 = f32.mul<reassoc(ulp=4)>(%e0, %a0)
+          %w1 = f32.mul<reassoc(ulp=4)>(%e1, %a1)
+          %s = f32.add<reassoc(ulp=4)>(%w0, %w1)
+          yield %s
+        }
+        %i0 = u64.add<wrap>(%xs0, %g0)
+        %i1 = u64.add<wrap>(%xs0, %g1)
+        %z0 = f32.mul<reassoc(ulp=4)>(%m0, xs[%i0])
+        %z1 = f32.mul<reassoc(ulp=4)>(%m1, xs[%i1])
+        %z = f32.add<reassoc(ulp=4)>(%z0, %z1)
+        %dd = f32.mul<reassoc(ulp=4)>(%d, %dot)
+        %mz = f32.mul<reassoc(ulp=4)>(%m, %z)
+        %r = f32.sub<reassoc(ulp=4)>(%dd, %mz)
+        yield %r
+      }
+      yield %tb4
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Q5_K. El quinto bit del grupo g de la columna l es el bit g del byte l de los 32 de `h`.
+fn gguf_lineal_q5_k<X, T, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, xs: slice<T, shr, f32<ieee754>>, q: slice<Q, shr, u8<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(T, Y), disjoint(Q, Y)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nb = u64.shr<wrap>(k, 8:u64<wrap>)
+  %fila = u64.mul<wrap>(%nb, 176:u64<wrap>)
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %fila)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nb, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+      %b176 = u64.mul<wrap>(%b, 176:u64<wrap>)
+      %p0 = u64.add<wrap>(%qb, %b176)
+      %pm = u64.add<wrap>(%p0, 2:u64<wrap>)
+      %pe = u64.add<wrap>(%p0, 4:u64<wrap>)
+      %ph = u64.add<wrap>(%p0, 16:u64<wrap>)
+      %pq = u64.add<wrap>(%p0, 48:u64<wrap>)
+      %d = call gguf_f16<Q>(q, %p0)
+      %m = call gguf_f16<Q>(q, %pm)
+      %b256 = u64.shl<wrap>(%b, 8:u64<wrap>)
+      %x0 = u64.add<wrap>(%xb, %b256)
+      %b8 = u64.shl<wrap>(%b, 3:u64<wrap>)
+      %xs0 = u64.add<wrap>(%xgb, %b8)
+      %tb4 = fold<+, f32<reassoc(ulp=4)>>(0..4:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+        %g0 = u64.shl<wrap>(%c, 1:u64<wrap>)
+        %g1 = u64.add<wrap>(%g0, 1:u64<wrap>)
+        %e0 = call gguf_escala<Q>(q, %pe, %g0)
+        %e1 = call gguf_escala<Q>(q, %pe, %g1)
+        %m0 = call gguf_minimo<Q>(q, %pe, %g0)
+        %m1 = call gguf_minimo<Q>(q, %pe, %g1)
+        %c32 = u64.shl<wrap>(%c, 5:u64<wrap>)
+        %qg = u64.add<wrap>(%pq, %c32)
+        %c64 = u64.shl<wrap>(%c, 6:u64<wrap>)
+        %xa = u64.add<wrap>(%x0, %c64)
+        %xo = u64.add<wrap>(%xa, 32:u64<wrap>)
+        %h0 = cast<u32<wrap>>(%g0)
+        %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+          %qi = u64.add<wrap>(%qg, %l)
+          %hi = u64.add<wrap>(%ph, %l)
+          %xi = u64.add<wrap>(%xa, %l)
+          %xj = u64.add<wrap>(%xo, %l)
+          %v = cast<u32<wrap>>(q[%qi])
+          %h = cast<u32<wrap>>(q[%hi])
+          %hs = u32.shr<wrap>(%h, %h0)
+          %hs4 = u32.shl<wrap>(%hs, 4:u32<wrap>)
+          %hs3 = u32.shl<wrap>(%hs, 3:u32<wrap>)
+          %k0 = u32.and(%hs4, 16:u32<wrap>)
+          %k1 = u32.and(%hs3, 16:u32<wrap>)
+          %n0 = u32.and(%v, 15:u32<wrap>)
+          %n1 = u32.shr<wrap>(%v, 4:u32<wrap>)
+          %v0 = u32.or(%n0, %k0)
+          %v1 = u32.or(%n1, %k1)
+          %f0 = cast<f32<reassoc(ulp=4)>>(%v0)
+          %f1 = cast<f32<reassoc(ulp=4)>>(%v1)
+          %a0 = f32.mul<reassoc(ulp=4)>(%f0, x[%xi])
+          %a1 = f32.mul<reassoc(ulp=4)>(%f1, x[%xj])
+          %w0 = f32.mul<reassoc(ulp=4)>(%e0, %a0)
+          %w1 = f32.mul<reassoc(ulp=4)>(%e1, %a1)
+          %s = f32.add<reassoc(ulp=4)>(%w0, %w1)
+          yield %s
+        }
+        %i0 = u64.add<wrap>(%xs0, %g0)
+        %i1 = u64.add<wrap>(%xs0, %g1)
+        %z0 = f32.mul<reassoc(ulp=4)>(%m0, xs[%i0])
+        %z1 = f32.mul<reassoc(ulp=4)>(%m1, xs[%i1])
+        %z = f32.add<reassoc(ulp=4)>(%z0, %z1)
+        %dd = f32.mul<reassoc(ulp=4)>(%d, %dot)
+        %mz = f32.mul<reassoc(ulp=4)>(%m, %z)
+        %r = f32.sub<reassoc(ulp=4)>(%dd, %mz)
+        yield %r
+      }
+      yield %tb4
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; La escala i8 del grupo de 16 columnas `g` de un bloque Q6_K, cuyas escalas empiezan en `i`.
+fn gguf_escala_i8<Q>(q: slice<Q, shr, u8<wrap>>, i: u64<wrap>, g: u64<wrap>) -> (v: f32<reassoc(ulp=4)>)
+{
+  %j = u64.add<wrap>(i, g)
+  %a = cast<u32<wrap>>(q[%j])
+  %b = u32.xor(%a, 128:u32<wrap>)
+  %c = cast<i32<wrap>>(%b)
+  %d = i32.sub<wrap>(%c, 128:i32<wrap>)
+  %r = cast<f32<reassoc(ulp=4)>>(%d)
+  return (%r)
+}
+
+; Q6_K: w = d·s[g]·(q − 32). Cada mitad de 128 columnas son 64 bytes de códigos y 32 con los
+; bits altos; de cada byte de estos salen los de cuatro columnas separadas 32.
+fn gguf_lineal_q6_k<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u8<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %nb = u64.shr<wrap>(k, 8:u64<wrap>)
+  %fila = u64.mul<wrap>(%nb, 210:u64<wrap>)
+  %gl = u64.min<wrap>(k, 16:u64<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %qb = u64.mul<wrap>(%o, %fila)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nb, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+      %b210 = u64.mul<wrap>(%b, 210:u64<wrap>)
+      %p0 = u64.add<wrap>(%qb, %b210)
+      %ph = u64.add<wrap>(%p0, 128:u64<wrap>)
+      %pe = u64.add<wrap>(%p0, 192:u64<wrap>)
+      %pd = u64.add<wrap>(%p0, 208:u64<wrap>)
+      %d = call gguf_f16<Q>(q, %pd)
+      %b256 = u64.shl<wrap>(%b, 8:u64<wrap>)
+      %x0 = u64.add<wrap>(%xb, %b256)
+      ; c: mitad (bit 1) y primeras o segundas 16 columnas de cada 32 (bit 0).
+      %tb4 = fold<+, f32<reassoc(ulp=4)>>(0..4:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+        %mitad = u64.shr<wrap>(%c, 1:u64<wrap>)
+        %par = u64.and(%c, 1:u64<wrap>)
+        %m8 = u64.shl<wrap>(%mitad, 3:u64<wrap>)
+        %g0 = u64.add<wrap>(%m8, %par)
+        %g1 = u64.add<wrap>(%g0, 2:u64<wrap>)
+        %g2 = u64.add<wrap>(%g0, 4:u64<wrap>)
+        %g3 = u64.add<wrap>(%g0, 6:u64<wrap>)
+        %e0 = call gguf_escala_i8<Q>(q, %pe, %g0)
+        %e1 = call gguf_escala_i8<Q>(q, %pe, %g1)
+        %e2 = call gguf_escala_i8<Q>(q, %pe, %g2)
+        %e3 = call gguf_escala_i8<Q>(q, %pe, %g3)
+        %p16 = u64.shl<wrap>(%par, 4:u64<wrap>)
+        %m64 = u64.shl<wrap>(%mitad, 6:u64<wrap>)
+        %m32 = u64.shl<wrap>(%mitad, 5:u64<wrap>)
+        %m128 = u64.shl<wrap>(%mitad, 7:u64<wrap>)
+        %qa0 = u64.add<wrap>(%p0, %m64)
+        %qa = u64.add<wrap>(%qa0, %p16)
+        %qo = u64.add<wrap>(%qa, 32:u64<wrap>)
+        %ha0 = u64.add<wrap>(%ph, %m32)
+        %ha = u64.add<wrap>(%ha0, %p16)
+        %xa0 = u64.add<wrap>(%x0, %m128)
+        %x00 = u64.add<wrap>(%xa0, %p16)
+        %x01 = u64.add<wrap>(%x00, 32:u64<wrap>)
+        %x02 = u64.add<wrap>(%x00, 64:u64<wrap>)
+        %x03 = u64.add<wrap>(%x00, 96:u64<wrap>)
+        %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+          %qi = u64.add<wrap>(%qa, %l)
+          %qj = u64.add<wrap>(%qo, %l)
+          %hi = u64.add<wrap>(%ha, %l)
+          %i0 = u64.add<wrap>(%x00, %l)
+          %i1 = u64.add<wrap>(%x01, %l)
+          %i2 = u64.add<wrap>(%x02, %l)
+          %i3 = u64.add<wrap>(%x03, %l)
+          %v = cast<u32<wrap>>(q[%qi])
+          %u = cast<u32<wrap>>(q[%qj])
+          %h = cast<u32<wrap>>(q[%hi])
+          %ha4 = u32.shl<wrap>(%h, 4:u32<wrap>)
+          %hb4 = u32.shl<wrap>(%h, 2:u32<wrap>)
+          %hd4 = u32.shr<wrap>(%h, 2:u32<wrap>)
+          %h0 = u32.and(%ha4, 48:u32<wrap>)
+          %h1 = u32.and(%hb4, 48:u32<wrap>)
+          %h2 = u32.and(%h, 48:u32<wrap>)
+          %h3 = u32.and(%hd4, 48:u32<wrap>)
+          %n0 = u32.and(%v, 15:u32<wrap>)
+          %n1 = u32.and(%u, 15:u32<wrap>)
+          %n2 = u32.shr<wrap>(%v, 4:u32<wrap>)
+          %n3 = u32.shr<wrap>(%u, 4:u32<wrap>)
+          %v0 = u32.or(%n0, %h0)
+          %v1 = u32.or(%n1, %h1)
+          %v2 = u32.or(%n2, %h2)
+          %v3 = u32.or(%n3, %h3)
+          %j0 = cast<i32<wrap>>(%v0)
+          %j1 = cast<i32<wrap>>(%v1)
+          %j2 = cast<i32<wrap>>(%v2)
+          %j3 = cast<i32<wrap>>(%v3)
+          %z0 = i32.sub<wrap>(%j0, 32:i32<wrap>)
+          %z1 = i32.sub<wrap>(%j1, 32:i32<wrap>)
+          %z2 = i32.sub<wrap>(%j2, 32:i32<wrap>)
+          %z3 = i32.sub<wrap>(%j3, 32:i32<wrap>)
+          %f0 = cast<f32<reassoc(ulp=4)>>(%z0)
+          %f1 = cast<f32<reassoc(ulp=4)>>(%z1)
+          %f2 = cast<f32<reassoc(ulp=4)>>(%z2)
+          %f3 = cast<f32<reassoc(ulp=4)>>(%z3)
+          %a0 = f32.mul<reassoc(ulp=4)>(%f0, x[%i0])
+          %a1 = f32.mul<reassoc(ulp=4)>(%f1, x[%i1])
+          %a2 = f32.mul<reassoc(ulp=4)>(%f2, x[%i2])
+          %a3 = f32.mul<reassoc(ulp=4)>(%f3, x[%i3])
+          %w0 = f32.mul<reassoc(ulp=4)>(%e0, %a0)
+          %w1 = f32.mul<reassoc(ulp=4)>(%e1, %a1)
+          %w2 = f32.mul<reassoc(ulp=4)>(%e2, %a2)
+          %w3 = f32.mul<reassoc(ulp=4)>(%e3, %a3)
+          %s01 = f32.add<reassoc(ulp=4)>(%w0, %w1)
+          %s23 = f32.add<reassoc(ulp=4)>(%w2, %w3)
+          %s = f32.add<reassoc(ulp=4)>(%s01, %s23)
+          yield %s
+        }
+        yield %dot
+      }
+      %r = f32.mul<reassoc(ulp=4)>(%d, %tb4)
+      yield %r
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Q8_0: w = d·q, con un d por cada 32 columnas.
+fn gguf_lineal_q8_0<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u8<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %nb = u64.shr<wrap>(k, 5:u64<wrap>)
+  %fila = u64.mul<wrap>(%nb, 34:u64<wrap>)
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %qb = u64.mul<wrap>(%o, %fila)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nb, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+      %b34 = u64.mul<wrap>(%b, 34:u64<wrap>)
+      %p0 = u64.add<wrap>(%qb, %b34)
+      %pq = u64.add<wrap>(%p0, 2:u64<wrap>)
+      %d = call gguf_f16<Q>(q, %p0)
+      %b32 = u64.shl<wrap>(%b, 5:u64<wrap>)
+      %x0 = u64.add<wrap>(%xb, %b32)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+        %qi = u64.add<wrap>(%pq, %l)
+        %xi = u64.add<wrap>(%x0, %l)
+        %v = cast<u32<wrap>>(q[%qi])
+        %v1 = u32.xor(%v, 128:u32<wrap>)
+        %v2 = cast<i32<wrap>>(%v1)
+        %v3 = i32.sub<wrap>(%v2, 128:i32<wrap>)
+        %f = cast<f32<reassoc(ulp=4)>>(%v3)
+        %a = f32.mul<reassoc(ulp=4)>(%f, x[%xi])
+        yield %a
+      }
+      %r = f32.mul<reassoc(ulp=4)>(%d, %dot)
+      yield %r
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Las formas para la GPU suman cada palabra con números enteros delante de `x`: la escala del
+; grupo por el código, que en f32 son exactos. La escala del bloque, que no es entera, entra una vez
+; por palabra. En Metal es lo que más cuenta: un producto por un entero no puede dar un subnormal si
+; `x` no es muy pequeño, y se ahorra la comprobación que llevan los demás.
+;
+; Una sola suma por todas las palabras de la fila, y otra por los grupos, en vez de una anidada por
+; bloque: así 32 hilos se reparten las palabras y el compilador puede hacer varias salidas a la vez
+; leyendo los pesos una sola vez. Con 32 filas de entrada, entre 2 y 3,3 veces menos tiempo en el M4 (docs/07 §5.223).
+
+; Q4_K para la GPU. `xs`, como en `gguf_lineal_q4_k`.
+fn gguf_lineal_q4_k_w<X, T, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>,
+  xs: slice<T, shr, f32<ieee754>>, q: slice<Q, shr, u32<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(T, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 36:u32<wrap>)
+  %kg = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %np = u32.shl<wrap>(%nb, 5:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %gb = u32.mul<wrap>(%t, %kg)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r1 = fold<+, f32<reassoc(ulp=4)>>(0..%np, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %b = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %v = u32.and(%p, 31:u32<wrap>)
+      %c = u32.shr<wrap>(%v, 3:u32<wrap>)
+      %w = u32.and(%v, 7:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 36:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a6 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a7 = cast<u64<wrap>>(%a6)
+      %a8 = cast<u32<wrap>>(q[%a7])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a15 = u32.and(%a5, 65535:u32<wrap>)
+      %a16 = cast<u16<wrap>>(%a15)
+      %a17 = f16.from_bits<ieee754>(%a16)
+      %a18 = cast<f32<reassoc(ulp=4)>>(%a17)
+      %a23 = u32.shl<wrap>(%b, 8:u32<wrap>)
+      %a24 = u32.add<wrap>(%xb, %a23)
+      %a25 = u32.add<wrap>(%a3, 4:u32<wrap>)
+      ; Los grupos 2c y 2c + 1: su escala es un entero de 6 bits, y por el código cabe exacta en f32.
+      %a28 = u32.and(%c, 1:u32<wrap>)
+      %a29 = u32.shl<wrap>(%a28, 4:u32<wrap>)
+      %a30 = u32.lt(%c, 2:u32<wrap>)
+      %a31 = u32.shr<wrap>(%a8, %a29)
+      %a32 = u32.shr<wrap>(%a14, %a29)
+      %a33 = u32.and(%a31, 16191:u32<wrap>)
+      %a34 = u32.and(%a32, 3855:u32<wrap>)
+      %a35 = u32.shr<wrap>(%a31, 2:u32<wrap>)
+      %a36 = u32.and(%a35, 12336:u32<wrap>)
+      %a37 = u32.or(%a34, %a36)
+      %a38 = select(%a30, %a33, %a37)
+      %a39 = u32.and(%a38, 255:u32<wrap>)
+      %a40 = u32.shr<wrap>(%a38, 8:u32<wrap>)
+      ; 4 columnas del grupo par y las 4 del impar 32 más allá.
+      %a45 = u32.add<wrap>(%a25, %v)
+      %a46 = cast<u64<wrap>>(%a45)
+      %a47 = cast<u32<wrap>>(q[%a46])
+      %a48 = u32.shl<wrap>(%c, 6:u32<wrap>)
+      %a49 = u32.add<wrap>(%a24, %a48)
+      %a50 = u32.shl<wrap>(%w, 2:u32<wrap>)
+      %a51 = u32.add<wrap>(%a49, %a50)
+      %r52 = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+        %a53 = u32.shl<wrap>(%i, 3:u32<wrap>)
+        %a54 = u32.shr<wrap>(%a47, %a53)
+        %a55 = u32.and(%a54, 15:u32<wrap>)
+        %a56 = u32.shr<wrap>(%a54, 4:u32<wrap>)
+        %a57 = u32.and(%a56, 15:u32<wrap>)
+        %a58 = u32.add<wrap>(%a51, %i)
+        %a59 = u32.mul<wrap>(%a39, %a55)
+        %a60 = cast<f32<reassoc(ulp=4)>>(%a59)
+        %a61 = cast<u64<wrap>>(%a58)
+        %a62 = cast<f32<reassoc(ulp=4)>>(x[%a61])
+        %a63 = f32.mul<reassoc(ulp=4)>(%a60, %a62)
+        %a64 = u32.mul<wrap>(%a40, %a57)
+        %a65 = cast<f32<reassoc(ulp=4)>>(%a64)
+        %a66 = u32.add<wrap>(%a58, 32:u32<wrap>)
+        %a67 = cast<u64<wrap>>(%a66)
+        %a68 = cast<f32<reassoc(ulp=4)>>(x[%a67])
+        %a69 = f32.mul<reassoc(ulp=4)>(%a65, %a68)
+        %a70 = f32.add<reassoc(ulp=4)>(%a63, %a69)
+        yield %a70
+      }
+      %a91 = f32.mul<reassoc(ulp=4)>(%a18, %r52)
+      yield %a91
+    }
+    ; El mínimo de cada grupo por la suma de sus 32 columnas.
+    %r71 = fold<+, f32<reassoc(ulp=4)>>(0..%kg, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %b = u32.shr<wrap>(%g, 3:u32<wrap>)
+      %j = u32.and(%g, 7:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 36:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a9 = u32.add<wrap>(%a3, 2:u32<wrap>)
+      %a10 = cast<u64<wrap>>(%a9)
+      %a11 = cast<u32<wrap>>(q[%a10])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a19 = u32.shr<wrap>(%a5, 16:u32<wrap>)
+      %a20 = cast<u16<wrap>>(%a19)
+      %a21 = f16.from_bits<ieee754>(%a20)
+      %a22 = cast<f32<reassoc(ulp=4)>>(%a21)
+      %a72 = u32.and(%j, 3:u32<wrap>)
+      %a73 = u32.shl<wrap>(%a72, 3:u32<wrap>)
+      %a74 = u32.lt(%j, 4:u32<wrap>)
+      %a75 = u32.shr<wrap>(%a11, %a73)
+      %a76 = u32.shr<wrap>(%a14, %a73)
+      %a77 = u32.and(%a75, 63:u32<wrap>)
+      %a78 = u32.shr<wrap>(%a76, 4:u32<wrap>)
+      %a79 = u32.and(%a78, 15:u32<wrap>)
+      %a80 = u32.shr<wrap>(%a75, 2:u32<wrap>)
+      %a81 = u32.and(%a80, 48:u32<wrap>)
+      %a82 = u32.or(%a79, %a81)
+      %a83 = select(%a74, %a77, %a82)
+      %a84 = cast<f32<reassoc(ulp=4)>>(%a83)
+      %a87 = u32.add<wrap>(%gb, %g)
+      %a88 = cast<u64<wrap>>(%a87)
+      %a89 = cast<f32<reassoc(ulp=4)>>(xs[%a88])
+      %a92 = f32.mul<reassoc(ulp=4)>(%a22, %a84)
+      %a90 = f32.mul<reassoc(ulp=4)>(%a92, %a89)
+      yield %a90
+    }
+    %a93 = f32.sub<reassoc(ulp=4)>(%r1, %r71)
+    %res = cast<f32<ieee754>>(%a93)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q5_K para la GPU. El quinto bit de la palabra w está en la palabra w % 8 de las 8 de bits altos.
+fn gguf_lineal_q5_k_w<X, T, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>,
+  xs: slice<T, shr, f32<ieee754>>, q: slice<Q, shr, u32<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(T, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 44:u32<wrap>)
+  %kg = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %np = u32.shl<wrap>(%nb, 5:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %gb = u32.mul<wrap>(%t, %kg)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r1 = fold<+, f32<reassoc(ulp=4)>>(0..%np, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %b = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %v = u32.and(%p, 31:u32<wrap>)
+      %c = u32.shr<wrap>(%v, 3:u32<wrap>)
+      %w = u32.and(%v, 7:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 44:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a6 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a7 = cast<u64<wrap>>(%a6)
+      %a8 = cast<u32<wrap>>(q[%a7])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a15 = u32.and(%a5, 65535:u32<wrap>)
+      %a16 = cast<u16<wrap>>(%a15)
+      %a17 = f16.from_bits<ieee754>(%a16)
+      %a18 = cast<f32<reassoc(ulp=4)>>(%a17)
+      %a23 = u32.shl<wrap>(%b, 8:u32<wrap>)
+      %a24 = u32.add<wrap>(%xb, %a23)
+      %a25 = u32.add<wrap>(%a3, 12:u32<wrap>)
+      %a26 = u32.add<wrap>(%a3, 4:u32<wrap>)
+      ; Los grupos 2c y 2c + 1: su escala es un entero de 6 bits, y por el código cabe exacta en f32.
+      %a28 = u32.and(%c, 1:u32<wrap>)
+      %a29 = u32.shl<wrap>(%a28, 4:u32<wrap>)
+      %a30 = u32.lt(%c, 2:u32<wrap>)
+      %a31 = u32.shr<wrap>(%a8, %a29)
+      %a32 = u32.shr<wrap>(%a14, %a29)
+      %a33 = u32.and(%a31, 16191:u32<wrap>)
+      %a34 = u32.and(%a32, 3855:u32<wrap>)
+      %a35 = u32.shr<wrap>(%a31, 2:u32<wrap>)
+      %a36 = u32.and(%a35, 12336:u32<wrap>)
+      %a37 = u32.or(%a34, %a36)
+      %a38 = select(%a30, %a33, %a37)
+      %a39 = u32.and(%a38, 255:u32<wrap>)
+      %a40 = u32.shr<wrap>(%a38, 8:u32<wrap>)
+      %a41 = u32.shl<wrap>(%c, 1:u32<wrap>)
+      ; 4 columnas del grupo par y las 4 del impar 32 más allá.
+      %a45 = u32.add<wrap>(%a25, %v)
+      %a46 = cast<u64<wrap>>(%a45)
+      %a47 = cast<u32<wrap>>(q[%a46])
+      %a48 = u32.shl<wrap>(%c, 6:u32<wrap>)
+      %a49 = u32.add<wrap>(%a24, %a48)
+      %a50 = u32.shl<wrap>(%w, 2:u32<wrap>)
+      %a51 = u32.add<wrap>(%a49, %a50)
+      %a52 = u32.add<wrap>(%a26, %w)
+      %a53 = cast<u64<wrap>>(%a52)
+      %a54 = cast<u32<wrap>>(q[%a53])
+      %a55 = u32.shr<wrap>(%a54, %a41)
+      %r56 = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+        %a57 = u32.shl<wrap>(%i, 3:u32<wrap>)
+        %a58 = u32.shr<wrap>(%a47, %a57)
+        %a59 = u32.and(%a58, 15:u32<wrap>)
+        %a60 = u32.shr<wrap>(%a58, 4:u32<wrap>)
+        %a61 = u32.and(%a60, 15:u32<wrap>)
+        %a62 = u32.shr<wrap>(%a55, %a57)
+        %a63 = u32.and(%a62, 1:u32<wrap>)
+        %a64 = u32.shl<wrap>(%a63, 4:u32<wrap>)
+        %a65 = u32.or(%a59, %a64)
+        %a66 = u32.and(%a62, 2:u32<wrap>)
+        %a67 = u32.shl<wrap>(%a66, 3:u32<wrap>)
+        %a68 = u32.or(%a61, %a67)
+        %a69 = u32.add<wrap>(%a51, %i)
+        %a70 = u32.mul<wrap>(%a39, %a65)
+        %a71 = cast<f32<reassoc(ulp=4)>>(%a70)
+        %a72 = cast<u64<wrap>>(%a69)
+        %a73 = cast<f32<reassoc(ulp=4)>>(x[%a72])
+        %a74 = f32.mul<reassoc(ulp=4)>(%a71, %a73)
+        %a75 = u32.mul<wrap>(%a40, %a68)
+        %a76 = cast<f32<reassoc(ulp=4)>>(%a75)
+        %a77 = u32.add<wrap>(%a69, 32:u32<wrap>)
+        %a78 = cast<u64<wrap>>(%a77)
+        %a79 = cast<f32<reassoc(ulp=4)>>(x[%a78])
+        %a80 = f32.mul<reassoc(ulp=4)>(%a76, %a79)
+        %a81 = f32.add<reassoc(ulp=4)>(%a74, %a80)
+        yield %a81
+      }
+      %a102 = f32.mul<reassoc(ulp=4)>(%a18, %r56)
+      yield %a102
+    }
+    ; El mínimo de cada grupo por la suma de sus 32 columnas.
+    %r82 = fold<+, f32<reassoc(ulp=4)>>(0..%kg, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %b = u32.shr<wrap>(%g, 3:u32<wrap>)
+      %j = u32.and(%g, 7:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 44:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a9 = u32.add<wrap>(%a3, 2:u32<wrap>)
+      %a10 = cast<u64<wrap>>(%a9)
+      %a11 = cast<u32<wrap>>(q[%a10])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a19 = u32.shr<wrap>(%a5, 16:u32<wrap>)
+      %a20 = cast<u16<wrap>>(%a19)
+      %a21 = f16.from_bits<ieee754>(%a20)
+      %a22 = cast<f32<reassoc(ulp=4)>>(%a21)
+      %a83 = u32.and(%j, 3:u32<wrap>)
+      %a84 = u32.shl<wrap>(%a83, 3:u32<wrap>)
+      %a85 = u32.lt(%j, 4:u32<wrap>)
+      %a86 = u32.shr<wrap>(%a11, %a84)
+      %a87 = u32.shr<wrap>(%a14, %a84)
+      %a88 = u32.and(%a86, 63:u32<wrap>)
+      %a89 = u32.shr<wrap>(%a87, 4:u32<wrap>)
+      %a90 = u32.and(%a89, 15:u32<wrap>)
+      %a91 = u32.shr<wrap>(%a86, 2:u32<wrap>)
+      %a92 = u32.and(%a91, 48:u32<wrap>)
+      %a93 = u32.or(%a90, %a92)
+      %a94 = select(%a85, %a88, %a93)
+      %a95 = cast<f32<reassoc(ulp=4)>>(%a94)
+      %a98 = u32.add<wrap>(%gb, %g)
+      %a99 = cast<u64<wrap>>(%a98)
+      %a100 = cast<f32<reassoc(ulp=4)>>(xs[%a99])
+      %a103 = f32.mul<reassoc(ulp=4)>(%a22, %a95)
+      %a101 = f32.mul<reassoc(ulp=4)>(%a103, %a100)
+      yield %a101
+    }
+    %a104 = f32.sub<reassoc(ulp=4)>(%r1, %r82)
+    %res = cast<f32<ieee754>>(%a104)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q6_K para la GPU, en u16: 105 por bloque.
+fn gguf_lineal_q6_k_w<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u16<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 105:u32<wrap>)
+  %np = u32.shl<wrap>(%nb, 5:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r1 = fold<+, f32<reassoc(ulp=4)>>(0..%np, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %b = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %v = u32.and(%p, 31:u32<wrap>)
+      %c = u32.shr<wrap>(%v, 3:u32<wrap>)
+      %w = u32.and(%v, 7:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 105:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = u32.add<wrap>(%a3, 104:u32<wrap>)
+      %a5 = cast<u64<wrap>>(%a4)
+      %a6 = cast<u32<wrap>>(q[%a5])
+      %a7 = cast<u16<wrap>>(%a6)
+      %a8 = f16.from_bits<ieee754>(%a7)
+      %a9 = cast<f32<reassoc(ulp=4)>>(%a8)
+      %a10 = u32.shl<wrap>(%b, 8:u32<wrap>)
+      %a11 = u32.add<wrap>(%xb, %a10)
+      ; 2 columnas de cada uno de los cuatro grupos de 32 de una mitad, con sus cuatro escalas i8.
+      %a13 = u32.shr<wrap>(%c, 1:u32<wrap>)
+      %a14 = u32.and(%c, 1:u32<wrap>)
+      %a15 = u32.add<wrap>(%a3, 96:u32<wrap>)
+      %a16 = u32.shl<wrap>(%a13, 2:u32<wrap>)
+      %a17 = u32.add<wrap>(%a15, %a16)
+      %a18 = u32.shl<wrap>(%a14, 3:u32<wrap>)
+      %a19 = u32.add<wrap>(%a17, 0:u32<wrap>)
+      %a20 = cast<u64<wrap>>(%a19)
+      %a21 = cast<u32<wrap>>(q[%a20])
+      %a22 = u32.shr<wrap>(%a21, %a18)
+      %a23 = u32.and(%a22, 255:u32<wrap>)
+      %a24 = u32.xor(%a23, 128:u32<wrap>)
+      %a25 = cast<i32<wrap>>(%a24)
+      %a26 = i32.sub<wrap>(%a25, 128:i32<wrap>)
+      %a27 = u32.add<wrap>(%a17, 1:u32<wrap>)
+      %a28 = cast<u64<wrap>>(%a27)
+      %a29 = cast<u32<wrap>>(q[%a28])
+      %a30 = u32.shr<wrap>(%a29, %a18)
+      %a31 = u32.and(%a30, 255:u32<wrap>)
+      %a32 = u32.xor(%a31, 128:u32<wrap>)
+      %a33 = cast<i32<wrap>>(%a32)
+      %a34 = i32.sub<wrap>(%a33, 128:i32<wrap>)
+      %a35 = u32.add<wrap>(%a17, 2:u32<wrap>)
+      %a36 = cast<u64<wrap>>(%a35)
+      %a37 = cast<u32<wrap>>(q[%a36])
+      %a38 = u32.shr<wrap>(%a37, %a18)
+      %a39 = u32.and(%a38, 255:u32<wrap>)
+      %a40 = u32.xor(%a39, 128:u32<wrap>)
+      %a41 = cast<i32<wrap>>(%a40)
+      %a42 = i32.sub<wrap>(%a41, 128:i32<wrap>)
+      %a43 = u32.add<wrap>(%a17, 3:u32<wrap>)
+      %a44 = cast<u64<wrap>>(%a43)
+      %a45 = cast<u32<wrap>>(q[%a44])
+      %a46 = u32.shr<wrap>(%a45, %a18)
+      %a47 = u32.and(%a46, 255:u32<wrap>)
+      %a48 = u32.xor(%a47, 128:u32<wrap>)
+      %a49 = cast<i32<wrap>>(%a48)
+      %a50 = i32.sub<wrap>(%a49, 128:i32<wrap>)
+      %a51 = u32.shl<wrap>(%a13, 7:u32<wrap>)
+      %a52 = u32.shl<wrap>(%a14, 4:u32<wrap>)
+      %a53 = u32.add<wrap>(%a51, %a52)
+      %a54 = u32.add<wrap>(%a11, %a53)
+      %a55 = u32.shl<wrap>(%a13, 5:u32<wrap>)
+      %a56 = u32.add<wrap>(%a3, %a55)
+      %a57 = u32.add<wrap>(%a56, %a18)
+      %a58 = u32.add<wrap>(%a3, 64:u32<wrap>)
+      %a59 = u32.shl<wrap>(%a13, 4:u32<wrap>)
+      %a60 = u32.add<wrap>(%a59, %a18)
+      %a61 = u32.add<wrap>(%a58, %a60)
+      %a63 = u32.add<wrap>(%a57, %w)
+      %a64 = cast<u64<wrap>>(%a63)
+      %a65 = cast<u32<wrap>>(q[%a64])
+      %a66 = u32.add<wrap>(%a57, 16:u32<wrap>)
+      %a67 = u32.add<wrap>(%a66, %w)
+      %a68 = cast<u64<wrap>>(%a67)
+      %a69 = cast<u32<wrap>>(q[%a68])
+      %a70 = u32.add<wrap>(%a61, %w)
+      %a71 = cast<u64<wrap>>(%a70)
+      %a72 = cast<u32<wrap>>(q[%a71])
+      %a73 = u32.shl<wrap>(%w, 1:u32<wrap>)
+      %a74 = u32.add<wrap>(%a54, %a73)
+      %r75 = fold<+, f32<reassoc(ulp=4)>>(0..2:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+        %a76 = u32.shl<wrap>(%i, 3:u32<wrap>)
+        %a77 = u32.shr<wrap>(%a65, %a76)
+        %a78 = u32.shr<wrap>(%a69, %a76)
+        %a79 = u32.shr<wrap>(%a72, %a76)
+        %a80 = u32.add<wrap>(%a74, %i)
+        %a81 = u32.and(%a77, 15:u32<wrap>)
+        %a82 = u32.shl<wrap>(%a79, 4:u32<wrap>)
+        %a83 = u32.and(%a82, 48:u32<wrap>)
+        %a84 = u32.or(%a81, %a83)
+        %a85 = cast<i32<wrap>>(%a84)
+        %a86 = i32.sub<wrap>(%a85, 32:i32<wrap>)
+        %a87 = i32.mul<wrap>(%a26, %a86)
+        %a88 = cast<f32<reassoc(ulp=4)>>(%a87)
+        %a89 = u32.add<wrap>(%a80, 0:u32<wrap>)
+        %a90 = cast<u64<wrap>>(%a89)
+        %a91 = cast<f32<reassoc(ulp=4)>>(x[%a90])
+        %a92 = f32.mul<reassoc(ulp=4)>(%a88, %a91)
+        %a93 = u32.and(%a78, 15:u32<wrap>)
+        %a94 = u32.shl<wrap>(%a79, 2:u32<wrap>)
+        %a95 = u32.and(%a94, 48:u32<wrap>)
+        %a96 = u32.or(%a93, %a95)
+        %a97 = cast<i32<wrap>>(%a96)
+        %a98 = i32.sub<wrap>(%a97, 32:i32<wrap>)
+        %a99 = i32.mul<wrap>(%a34, %a98)
+        %a100 = cast<f32<reassoc(ulp=4)>>(%a99)
+        %a101 = u32.add<wrap>(%a80, 32:u32<wrap>)
+        %a102 = cast<u64<wrap>>(%a101)
+        %a103 = cast<f32<reassoc(ulp=4)>>(x[%a102])
+        %a104 = f32.mul<reassoc(ulp=4)>(%a100, %a103)
+        %a105 = f32.add<reassoc(ulp=4)>(%a92, %a104)
+        %a106 = u32.shr<wrap>(%a77, 4:u32<wrap>)
+        %a107 = u32.and(%a106, 15:u32<wrap>)
+        %a108 = u32.and(%a79, 48:u32<wrap>)
+        %a109 = u32.or(%a107, %a108)
+        %a110 = cast<i32<wrap>>(%a109)
+        %a111 = i32.sub<wrap>(%a110, 32:i32<wrap>)
+        %a112 = i32.mul<wrap>(%a42, %a111)
+        %a113 = cast<f32<reassoc(ulp=4)>>(%a112)
+        %a114 = u32.add<wrap>(%a80, 64:u32<wrap>)
+        %a115 = cast<u64<wrap>>(%a114)
+        %a116 = cast<f32<reassoc(ulp=4)>>(x[%a115])
+        %a117 = f32.mul<reassoc(ulp=4)>(%a113, %a116)
+        %a118 = f32.add<reassoc(ulp=4)>(%a105, %a117)
+        %a119 = u32.shr<wrap>(%a78, 4:u32<wrap>)
+        %a120 = u32.and(%a119, 15:u32<wrap>)
+        %a121 = u32.shr<wrap>(%a79, 2:u32<wrap>)
+        %a122 = u32.and(%a121, 48:u32<wrap>)
+        %a123 = u32.or(%a120, %a122)
+        %a124 = cast<i32<wrap>>(%a123)
+        %a125 = i32.sub<wrap>(%a124, 32:i32<wrap>)
+        %a126 = i32.mul<wrap>(%a50, %a125)
+        %a127 = cast<f32<reassoc(ulp=4)>>(%a126)
+        %a128 = u32.add<wrap>(%a80, 96:u32<wrap>)
+        %a129 = cast<u64<wrap>>(%a128)
+        %a130 = cast<f32<reassoc(ulp=4)>>(x[%a129])
+        %a131 = f32.mul<reassoc(ulp=4)>(%a127, %a130)
+        %a132 = f32.add<reassoc(ulp=4)>(%a118, %a131)
+        yield %a132
+      }
+      %a133 = f32.mul<reassoc(ulp=4)>(%a9, %r75)
+      yield %a133
+    }
+    %res = cast<f32<ieee754>>(%r1)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q8_0 para la GPU, en u16: 17 por bloque.
+fn gguf_lineal_q8_0_w<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u16<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 17:u32<wrap>)
+  %np = u32.shl<wrap>(%nb, 2:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r1 = fold<+, f32<reassoc(ulp=4)>>(0..%np, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %b = u32.shr<wrap>(%p, 2:u32<wrap>)
+      %c = u32.and(%p, 3:u32<wrap>)
+      %c4 = u32.shl<wrap>(%c, 2:u32<wrap>)
+      %a2 = u32.mul<wrap>(%b, 17:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a6 = cast<u16<wrap>>(%a5)
+      %a7 = f16.from_bits<ieee754>(%a6)
+      %a8 = cast<f32<reassoc(ulp=4)>>(%a7)
+      %a9 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a10 = u32.shl<wrap>(%b, 5:u32<wrap>)
+      %a11 = u32.add<wrap>(%xb, %a10)
+      ; Dos columnas por palabra, cada una por su código i8.
+      %r12 = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+        %w = u32.add<wrap>(%c4, %i)
+        %a13 = u32.add<wrap>(%a9, %w)
+        %a14 = cast<u64<wrap>>(%a13)
+        %a15 = cast<u32<wrap>>(q[%a14])
+        %a16 = u32.shl<wrap>(%w, 1:u32<wrap>)
+        %a17 = u32.add<wrap>(%a11, %a16)
+        %a18 = u32.and(%a15, 255:u32<wrap>)
+        %a19 = u32.xor(%a18, 128:u32<wrap>)
+        %a20 = cast<i32<wrap>>(%a19)
+        %a21 = i32.sub<wrap>(%a20, 128:i32<wrap>)
+        %a22 = cast<f32<reassoc(ulp=4)>>(%a21)
+        %a23 = cast<u64<wrap>>(%a17)
+        %a24 = cast<f32<reassoc(ulp=4)>>(x[%a23])
+        %a25 = f32.mul<reassoc(ulp=4)>(%a22, %a24)
+        %a26 = u32.shr<wrap>(%a15, 8:u32<wrap>)
+        %a27 = u32.xor(%a26, 128:u32<wrap>)
+        %a28 = cast<i32<wrap>>(%a27)
+        %a29 = i32.sub<wrap>(%a28, 128:i32<wrap>)
+        %a30 = cast<f32<reassoc(ulp=4)>>(%a29)
+        %a31 = u32.add<wrap>(%a17, 1:u32<wrap>)
+        %a32 = cast<u64<wrap>>(%a31)
+        %a33 = cast<f32<reassoc(ulp=4)>>(x[%a32])
+        %a34 = f32.mul<reassoc(ulp=4)>(%a30, %a33)
+        %a35 = f32.add<reassoc(ulp=4)>(%a25, %a34)
+        yield %a35
+      }
+      %a36 = f32.mul<reassoc(ulp=4)>(%a8, %r12)
+      yield %a36
+    }
+    %res = cast<f32<ieee754>>(%r1)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Los mismos productos para la GPU de Apple (`_m`): una sola suma, de un peso ya abierto por su entrada. Con `mma(auto)`, desde
+; cinco o nueve filas de entrada va con sus matrices de 8 × 8, y con menos, ocho hilos por salida. La vuelta `p` recorre las columnas
+; en el orden de los bytes: cada 32 vueltas salen de 16 bytes seguidos. No hacen falta las sumas `xs` (docs/07 §5.259).
+
+; Q4_K.
+fn gguf_lineal_q4_k_m<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u32<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 36:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r = fold<+, f32<reassoc(ulp=4)>>(0..%k32, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %a1 = u32.shr<wrap>(%p, 8:u32<wrap>)
+      %a2 = u32.mul<wrap>(%a1, 36:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a6 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a7 = cast<u64<wrap>>(%a6)
+      %a8 = cast<u32<wrap>>(q[%a7])
+      %a9 = u32.add<wrap>(%a3, 2:u32<wrap>)
+      %a10 = cast<u64<wrap>>(%a9)
+      %a11 = cast<u32<wrap>>(q[%a10])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a15 = u32.and(%a5, 65535:u32<wrap>)
+      %a16 = cast<u16<wrap>>(%a15)
+      %a17 = f16.from_bits<ieee754>(%a16)
+      %a18 = cast<f32<reassoc(ulp=4)>>(%a17)
+      %a19 = u32.shr<wrap>(%a5, 16:u32<wrap>)
+      %a20 = cast<u16<wrap>>(%a19)
+      %a21 = f16.from_bits<ieee754>(%a20)
+      %a22 = cast<f32<reassoc(ulp=4)>>(%a21)
+      %a23 = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %a24 = u32.and(%a23, 7:u32<wrap>)
+      %a25 = u32.shr<wrap>(%p, 4:u32<wrap>)
+      %a26 = u32.and(%a25, 1:u32<wrap>)
+      %a27 = u32.and(%p, 15:u32<wrap>)
+      ; El grupo 2c + u, con su escala y su mínimo de 6 bits.
+      %a28 = u32.shr<wrap>(%a24, 1:u32<wrap>)
+      %a29 = u32.and(%a28, 1:u32<wrap>)
+      %a30 = u32.shl<wrap>(%a29, 1:u32<wrap>)
+      %a31 = u32.add<wrap>(%a30, %a26)
+      %a32 = u32.shl<wrap>(%a31, 3:u32<wrap>)
+      %a33 = u32.lt(%a28, 2:u32<wrap>)
+      %a34 = u32.shr<wrap>(%a8, %a32)
+      %a35 = u32.shr<wrap>(%a11, %a32)
+      %a36 = u32.shr<wrap>(%a14, %a32)
+      %a37 = u32.and(%a34, 63:u32<wrap>)
+      %a38 = u32.and(%a36, 15:u32<wrap>)
+      %a39 = u32.shr<wrap>(%a34, 2:u32<wrap>)
+      %a40 = u32.and(%a39, 48:u32<wrap>)
+      %a41 = u32.or(%a38, %a40)
+      %a42 = select(%a33, %a37, %a41)
+      %a43 = cast<f32<reassoc(ulp=4)>>(%a42)
+      %a44 = u32.shr<wrap>(%a36, 4:u32<wrap>)
+      %a45 = u32.and(%a35, 63:u32<wrap>)
+      %a46 = u32.and(%a44, 15:u32<wrap>)
+      %a47 = u32.shr<wrap>(%a35, 2:u32<wrap>)
+      %a48 = u32.and(%a47, 48:u32<wrap>)
+      %a49 = u32.or(%a46, %a48)
+      %a50 = select(%a33, %a45, %a49)
+      %a51 = cast<f32<reassoc(ulp=4)>>(%a50)
+      %a52 = u32.shr<wrap>(%a27, 2:u32<wrap>)
+      %a53 = u32.and(%a27, 3:u32<wrap>)
+      %a54 = u32.shl<wrap>(%a53, 3:u32<wrap>)
+      %a55 = u32.shl<wrap>(%a24, 2:u32<wrap>)
+      ; 16 bytes seguidos: primero sus 16 códigos bajos y después los altos.
+      %a56 = u32.add<wrap>(%a55, %a52)
+      %a57 = u32.add<wrap>(%a3, 4:u32<wrap>)
+      %a58 = u32.add<wrap>(%a57, %a56)
+      %a59 = cast<u64<wrap>>(%a58)
+      %a60 = cast<u32<wrap>>(q[%a59])
+      %a61 = u32.shl<wrap>(%a26, 2:u32<wrap>)
+      %a62 = u32.shr<wrap>(%a60, %a61)
+      %a63 = u32.and(%a62, 252645135:u32<wrap>)
+      %a64 = u32.shr<wrap>(%a63, %a54)
+      %a65 = u32.and(%a64, 255:u32<wrap>)
+      %a66 = cast<f32<reassoc(ulp=4)>>(%a65)
+      %a67 = f32.mul<reassoc(ulp=4)>(%a18, %a43)
+      %a68 = f32.mul<reassoc(ulp=4)>(%a22, %a51)
+      %a69 = f32.neg<reassoc(ulp=4)>(%a68)
+      %a70 = f32.fma<reassoc(ulp=4)>(%a67, %a66, %a69)
+      %a71 = u32.shl<wrap>(%a1, 8:u32<wrap>)
+      %a72 = u32.shl<wrap>(%a28, 6:u32<wrap>)
+      %a73 = u32.add<wrap>(%a71, %a72)
+      %a74 = u32.and(%a24, 1:u32<wrap>)
+      %a75 = u32.shl<wrap>(%a74, 4:u32<wrap>)
+      %a76 = u32.add<wrap>(%a73, %a75)
+      %a77 = u32.shl<wrap>(%a26, 5:u32<wrap>)
+      %a78 = u32.add<wrap>(%a76, %a77)
+      %a79 = u32.add<wrap>(%a78, %a27)
+      %a80 = u32.add<wrap>(%xb, %a79)
+      %a81 = cast<u64<wrap>>(%a80)
+      %a82 = cast<f32<reassoc(ulp=4)>>(x[%a81])
+      %wx = f32.mul<reassoc(ulp=4)>(%a70, %a82)
+      yield %wx
+    }
+    %res = cast<f32<ieee754>>(%r)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q5_K. Los 32 bytes de los bits altos llevan uno por grupo de 32 columnas.
+fn gguf_lineal_q5_k_m<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u32<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 44:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r = fold<+, f32<reassoc(ulp=4)>>(0..%k32, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %a1 = u32.shr<wrap>(%p, 8:u32<wrap>)
+      %a2 = u32.mul<wrap>(%a1, 44:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = cast<u64<wrap>>(%a3)
+      %a5 = cast<u32<wrap>>(q[%a4])
+      %a6 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a7 = cast<u64<wrap>>(%a6)
+      %a8 = cast<u32<wrap>>(q[%a7])
+      %a9 = u32.add<wrap>(%a3, 2:u32<wrap>)
+      %a10 = cast<u64<wrap>>(%a9)
+      %a11 = cast<u32<wrap>>(q[%a10])
+      %a12 = u32.add<wrap>(%a3, 3:u32<wrap>)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a15 = u32.and(%a5, 65535:u32<wrap>)
+      %a16 = cast<u16<wrap>>(%a15)
+      %a17 = f16.from_bits<ieee754>(%a16)
+      %a18 = cast<f32<reassoc(ulp=4)>>(%a17)
+      %a19 = u32.shr<wrap>(%a5, 16:u32<wrap>)
+      %a20 = cast<u16<wrap>>(%a19)
+      %a21 = f16.from_bits<ieee754>(%a20)
+      %a22 = cast<f32<reassoc(ulp=4)>>(%a21)
+      %a23 = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %a24 = u32.and(%a23, 7:u32<wrap>)
+      %a25 = u32.shr<wrap>(%p, 4:u32<wrap>)
+      %a26 = u32.and(%a25, 1:u32<wrap>)
+      %a27 = u32.and(%p, 15:u32<wrap>)
+      ; El grupo 2c + u, con su escala y su mínimo de 6 bits.
+      %a28 = u32.shr<wrap>(%a24, 1:u32<wrap>)
+      %a29 = u32.and(%a28, 1:u32<wrap>)
+      %a30 = u32.shl<wrap>(%a29, 1:u32<wrap>)
+      %a31 = u32.add<wrap>(%a30, %a26)
+      %a32 = u32.shl<wrap>(%a31, 3:u32<wrap>)
+      %a33 = u32.lt(%a28, 2:u32<wrap>)
+      %a34 = u32.shr<wrap>(%a8, %a32)
+      %a35 = u32.shr<wrap>(%a11, %a32)
+      %a36 = u32.shr<wrap>(%a14, %a32)
+      %a37 = u32.and(%a34, 63:u32<wrap>)
+      %a38 = u32.and(%a36, 15:u32<wrap>)
+      %a39 = u32.shr<wrap>(%a34, 2:u32<wrap>)
+      %a40 = u32.and(%a39, 48:u32<wrap>)
+      %a41 = u32.or(%a38, %a40)
+      %a42 = select(%a33, %a37, %a41)
+      %a43 = cast<f32<reassoc(ulp=4)>>(%a42)
+      %a44 = u32.shr<wrap>(%a36, 4:u32<wrap>)
+      %a45 = u32.and(%a35, 63:u32<wrap>)
+      %a46 = u32.and(%a44, 15:u32<wrap>)
+      %a47 = u32.shr<wrap>(%a35, 2:u32<wrap>)
+      %a48 = u32.and(%a47, 48:u32<wrap>)
+      %a49 = u32.or(%a46, %a48)
+      %a50 = select(%a33, %a45, %a49)
+      %a51 = cast<f32<reassoc(ulp=4)>>(%a50)
+      %a52 = u32.shr<wrap>(%a27, 2:u32<wrap>)
+      %a53 = u32.and(%a27, 3:u32<wrap>)
+      %a54 = u32.shl<wrap>(%a53, 3:u32<wrap>)
+      %a55 = u32.shl<wrap>(%a24, 2:u32<wrap>)
+      ; 16 bytes seguidos: primero sus 16 códigos bajos y después los altos.
+      %a56 = u32.add<wrap>(%a55, %a52)
+      %a57 = u32.add<wrap>(%a3, 12:u32<wrap>)
+      %a58 = u32.add<wrap>(%a57, %a56)
+      %a59 = cast<u64<wrap>>(%a58)
+      %a60 = cast<u32<wrap>>(q[%a59])
+      %a61 = u32.shl<wrap>(%a26, 2:u32<wrap>)
+      %a62 = u32.shr<wrap>(%a60, %a61)
+      %a63 = u32.and(%a62, 252645135:u32<wrap>)
+      %a64 = u32.add<wrap>(%a3, 4:u32<wrap>)
+      %a65 = u32.and(%a56, 7:u32<wrap>)
+      %a66 = u32.add<wrap>(%a64, %a65)
+      %a67 = cast<u64<wrap>>(%a66)
+      %a68 = cast<u32<wrap>>(q[%a67])
+      %a69 = u32.shl<wrap>(%a28, 1:u32<wrap>)
+      %a70 = u32.add<wrap>(%a69, %a26)
+      %a71 = u32.shr<wrap>(%a68, %a70)
+      %a72 = u32.and(%a71, 16843009:u32<wrap>)
+      %a73 = u32.shl<wrap>(%a72, 4:u32<wrap>)
+      %a74 = u32.or(%a63, %a73)
+      %a75 = u32.shr<wrap>(%a74, %a54)
+      %a76 = u32.and(%a75, 255:u32<wrap>)
+      %a77 = cast<f32<reassoc(ulp=4)>>(%a76)
+      %a78 = f32.mul<reassoc(ulp=4)>(%a18, %a43)
+      %a79 = f32.mul<reassoc(ulp=4)>(%a22, %a51)
+      %a80 = f32.neg<reassoc(ulp=4)>(%a79)
+      %a81 = f32.fma<reassoc(ulp=4)>(%a78, %a77, %a80)
+      %a82 = u32.shl<wrap>(%a1, 8:u32<wrap>)
+      %a83 = u32.shl<wrap>(%a28, 6:u32<wrap>)
+      %a84 = u32.add<wrap>(%a82, %a83)
+      %a85 = u32.and(%a24, 1:u32<wrap>)
+      %a86 = u32.shl<wrap>(%a85, 4:u32<wrap>)
+      %a87 = u32.add<wrap>(%a84, %a86)
+      %a88 = u32.shl<wrap>(%a26, 5:u32<wrap>)
+      %a89 = u32.add<wrap>(%a87, %a88)
+      %a90 = u32.add<wrap>(%a89, %a27)
+      %a91 = u32.add<wrap>(%xb, %a90)
+      %a92 = cast<u64<wrap>>(%a91)
+      %a93 = cast<f32<reassoc(ulp=4)>>(x[%a92])
+      %wx = f32.mul<reassoc(ulp=4)>(%a81, %a93)
+      yield %wx
+    }
+    %res = cast<f32<ieee754>>(%r)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q6_K, en u16: 105 por bloque.
+fn gguf_lineal_q6_k_m<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u16<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 8:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 105:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r = fold<+, f32<reassoc(ulp=4)>>(0..%k32, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %a1 = u32.shr<wrap>(%p, 8:u32<wrap>)
+      %a2 = u32.mul<wrap>(%a1, 105:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = u32.add<wrap>(%a3, 104:u32<wrap>)
+      %a5 = cast<u64<wrap>>(%a4)
+      %a6 = cast<u32<wrap>>(q[%a5])
+      %a7 = cast<u16<wrap>>(%a6)
+      %a8 = f16.from_bits<ieee754>(%a7)
+      %a9 = cast<f32<reassoc(ulp=4)>>(%a8)
+      %a10 = u32.shr<wrap>(%p, 7:u32<wrap>)
+      %a11 = u32.and(%a10, 1:u32<wrap>)
+      %a12 = u32.shr<wrap>(%p, 6:u32<wrap>)
+      %a13 = u32.and(%a12, 1:u32<wrap>)
+      %a14 = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %a15 = u32.and(%a14, 1:u32<wrap>)
+      %a16 = u32.shr<wrap>(%p, 4:u32<wrap>)
+      %a17 = u32.and(%a16, 1:u32<wrap>)
+      %a18 = u32.and(%p, 15:u32<wrap>)
+      %a19 = u32.shl<wrap>(%a11, 3:u32<wrap>)
+      %a20 = u32.shl<wrap>(%a17, 2:u32<wrap>)
+      %a21 = u32.add<wrap>(%a19, %a20)
+      %a22 = u32.shl<wrap>(%a13, 1:u32<wrap>)
+      %a23 = u32.add<wrap>(%a22, %a15)
+      ; El grupo de 16 columnas, con su escala i8.
+      %a24 = u32.add<wrap>(%a21, %a23)
+      %a25 = u32.add<wrap>(%a3, 96:u32<wrap>)
+      %a26 = u32.shr<wrap>(%a24, 1:u32<wrap>)
+      %a27 = u32.add<wrap>(%a25, %a26)
+      %a28 = cast<u64<wrap>>(%a27)
+      %a29 = cast<u32<wrap>>(q[%a28])
+      %a30 = u32.and(%a24, 1:u32<wrap>)
+      %a31 = u32.shl<wrap>(%a30, 3:u32<wrap>)
+      %a32 = u32.shr<wrap>(%a29, %a31)
+      %a33 = u32.and(%a32, 255:u32<wrap>)
+      %a34 = u32.xor(%a33, 128:u32<wrap>)
+      %a35 = cast<i32<wrap>>(%a34)
+      %a36 = i32.sub<wrap>(%a35, 128:i32<wrap>)
+      %a37 = cast<f32<reassoc(ulp=4)>>(%a36)
+      %a38 = f32.mul<reassoc(ulp=4)>(%a9, %a37)
+      %a39 = f32.mul<reassoc(ulp=4)>(%a38, -32.0:f32<reassoc(ulp=4)>)
+      %a40 = u32.shl<wrap>(%a15, 4:u32<wrap>)
+      %a41 = u32.add<wrap>(%a40, %a18)
+      %a42 = u32.shr<wrap>(%a41, 1:u32<wrap>)
+      %a43 = u32.and(%a18, 1:u32<wrap>)
+      %a44 = u32.shl<wrap>(%a43, 3:u32<wrap>)
+      %a45 = u32.shl<wrap>(%a11, 5:u32<wrap>)
+      %a46 = u32.add<wrap>(%a3, %a45)
+      %a47 = u32.shl<wrap>(%a13, 4:u32<wrap>)
+      %a48 = u32.add<wrap>(%a46, %a47)
+      ; 16 bytes seguidos: primero sus 16 códigos bajos y después los altos.
+      %a49 = u32.add<wrap>(%a48, %a42)
+      %a50 = cast<u64<wrap>>(%a49)
+      %a51 = cast<u32<wrap>>(q[%a50])
+      %a52 = u32.add<wrap>(%a3, 64:u32<wrap>)
+      %a53 = u32.shl<wrap>(%a11, 4:u32<wrap>)
+      %a54 = u32.add<wrap>(%a52, %a53)
+      %a55 = u32.add<wrap>(%a54, %a42)
+      %a56 = cast<u64<wrap>>(%a55)
+      %a57 = cast<u32<wrap>>(q[%a56])
+      %a58 = u32.shl<wrap>(%a17, 2:u32<wrap>)
+      %a59 = u32.shr<wrap>(%a51, %a58)
+      ; Los dos códigos de la palabra a la vez.
+      %a60 = u32.and(%a59, 3855:u32<wrap>)
+      %a61 = u32.shl<wrap>(%a17, 1:u32<wrap>)
+      %a62 = u32.add<wrap>(%a13, %a61)
+      %a63 = u32.shl<wrap>(%a62, 1:u32<wrap>)
+      %a64 = u32.shr<wrap>(%a57, %a63)
+      %a65 = u32.and(%a64, 771:u32<wrap>)
+      %a66 = u32.shl<wrap>(%a65, 4:u32<wrap>)
+      %a67 = u32.or(%a60, %a66)
+      %a68 = u32.shr<wrap>(%a67, %a44)
+      %a69 = u32.and(%a68, 255:u32<wrap>)
+      %a70 = cast<f32<reassoc(ulp=4)>>(%a69)
+      %a71 = f32.fma<reassoc(ulp=4)>(%a38, %a70, %a39)
+      %a72 = u32.shl<wrap>(%a1, 8:u32<wrap>)
+      %a73 = u32.shl<wrap>(%a24, 4:u32<wrap>)
+      %a74 = u32.add<wrap>(%a72, %a73)
+      %a75 = u32.add<wrap>(%a74, %a18)
+      %a76 = u32.add<wrap>(%xb, %a75)
+      %a77 = cast<u64<wrap>>(%a76)
+      %a78 = cast<f32<reassoc(ulp=4)>>(x[%a77])
+      %wx = f32.mul<reassoc(ulp=4)>(%a71, %a78)
+      yield %wx
+    }
+    %res = cast<f32<ieee754>>(%r)
+    yield %res
+  }
+  return (%s1)
+}
+
+; Q8_0, en u16: 17 por bloque.
+fn gguf_lineal_q8_0_m<X, Q, Y>(
+  x: slice<X, shr, f32<ieee754>>, q: slice<Q, shr, u16<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(Q, Y)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %nb = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %fila = u32.mul<wrap>(%nb, 17:u32<wrap>)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %qb = u32.mul<wrap>(%o, %fila)
+    %r = fold<+, f32<reassoc(ulp=4)>>(0..%k32, init = 0.0:f32<reassoc(ulp=4)>) |%p| {
+      %a1 = u32.shr<wrap>(%p, 5:u32<wrap>)
+      %a2 = u32.mul<wrap>(%a1, 17:u32<wrap>)
+      %a3 = u32.add<wrap>(%qb, %a2)
+      %a4 = u32.and(%p, 31:u32<wrap>)
+      %a5 = cast<u64<wrap>>(%a3)
+      %a6 = cast<u32<wrap>>(q[%a5])
+      %a7 = cast<u16<wrap>>(%a6)
+      %a8 = f16.from_bits<ieee754>(%a7)
+      %a9 = cast<f32<reassoc(ulp=4)>>(%a8)
+      %a10 = u32.add<wrap>(%a3, 1:u32<wrap>)
+      %a11 = u32.shr<wrap>(%a4, 1:u32<wrap>)
+      %a12 = u32.add<wrap>(%a10, %a11)
+      %a13 = cast<u64<wrap>>(%a12)
+      %a14 = cast<u32<wrap>>(q[%a13])
+      %a15 = u32.xor(%a14, 32896:u32<wrap>)
+      %a16 = u32.and(%a4, 1:u32<wrap>)
+      %a17 = u32.shl<wrap>(%a16, 3:u32<wrap>)
+      %a18 = u32.shr<wrap>(%a15, %a17)
+      %a19 = u32.and(%a18, 255:u32<wrap>)
+      %a20 = cast<f32<reassoc(ulp=4)>>(%a19)
+      %a21 = f32.mul<reassoc(ulp=4)>(%a9, -128.0:f32<reassoc(ulp=4)>)
+      %a22 = f32.fma<reassoc(ulp=4)>(%a9, %a20, %a21)
+      %a23 = u32.add<wrap>(%xb, %p)
+      %a24 = cast<u64<wrap>>(%a23)
+      %a25 = cast<f32<reassoc(ulp=4)>>(x[%a24])
+      %wx = f32.mul<reassoc(ulp=4)>(%a22, %a25)
+      yield %wx
+    }
+    %res = cast<f32<ieee754>>(%r)
+    yield %res
+  }
+  return (%s1)
+}
+
+schedule gguf_matrices { mma(auto) }
+optimize gguf_lineal_q4_k_m using gguf_matrices
+optimize gguf_lineal_q5_k_m using gguf_matrices
+optimize gguf_lineal_q6_k_m using gguf_matrices
+optimize gguf_lineal_q8_0_m using gguf_matrices
+
+; F16, sin cuantizar.
+fn gguf_lineal_f16<X, W, Y>(
+  x: slice<X, shr, f32<ieee754>>, w: slice<W, shr, f16<ieee754>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(W, Y)
+{
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %wb = u64.mul<wrap>(%o, k)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %wi = u64.add<wrap>(%wb, %j)
+      %xi = u64.add<wrap>(%xb, %j)
+      %h = cast<f32<reassoc(ulp=4)>>(w[%wi])
+      %p = f32.mul<reassoc(ulp=4)>(%h, x[%xi])
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; F32, sin cuantizar. `w` son sus bits, para poder mirar el fichero entero como u32.
+fn gguf_lineal_f32<X, W, Y>(
+  x: slice<X, shr, f32<ieee754>>, w: slice<W, shr, u32<wrap>>,
+  y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(W, Y)
+{
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %wb = u64.mul<wrap>(%o, k)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %wi = u64.add<wrap>(%wb, %j)
+      %xi = u64.add<wrap>(%xb, %j)
+      %b = f32.from_bits<ieee754>(w[%wi])
+      %h = cast<f32<reassoc(ulp=4)>>(%b)
+      %p = f32.mul<reassoc(ulp=4)>(%h, x[%xi])
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Las salidas de varias matrices con las mismas columnas, como las de una sola con todas sus filas:
+; y (filas, n). `de` dice en qué columna de `y` empieza cada una, y acaba con n. En `t` van
+; seguidas, cada una entera: la p empieza en filas·de[p] y es de (filas, de[p + 1] − de[p]).
+fn gguf_junta<D, T, Y>(
+  de: slice<D, shr, u32<wrap>>, t: slice<T, shr, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>,
+  n: u64<wrap>, sy: st<Y>
+) -> (sy': st<Y>)
+where disjoint(D, Y), disjoint(T, Y)
+{
+  %ny = slice.len(y)
+  %filas = u64.div<wrap>(%ny, n)
+  %nd = slice.len(de)
+  %s1 = par_for<Y>(out = (y, sy)) |%e| {
+    %f = u64.div<wrap>(%e, n)
+    %fb = u64.mul<wrap>(%f, n)
+    %o = u64.sub<wrap>(%e, %fb)
+    ; Su matriz: empieza en el mayor de los `de` que no pasan de `o` y acaba en el menor de los otros.
+    %ini = fold<max, u64<wrap>>(0..%nd, init = 0:u64<wrap>) |%p| {
+      %a = cast<u64<wrap>>(de[%p])
+      %vale = u64.le(%a, %o)
+      %r = select(%vale, %a, 0:u64<wrap>)
+      yield %r
+    }
+    %fin = fold<min, u64<wrap>>(0..%nd, init = n) |%p| {
+      %a = cast<u64<wrap>>(de[%p])
+      %vale = u64.gt(%a, %o)
+      %r = select(%vale, %a, n)
+      yield %r
+    }
+    %ancho = u64.sub<wrap>(%fin, %ini)
+    %i0 = u64.mul<wrap>(%filas, %ini)
+    %i1 = u64.mul<wrap>(%f, %ancho)
+    %i2 = u64.sub<wrap>(%o, %ini)
+    %i3 = u64.add<wrap>(%i0, %i1)
+    %i = u64.add<wrap>(%i3, %i2)
+    %v = cast<f32<ieee754>>(t[%i])
+    yield %v
+  }
+  return (%s1)
+}

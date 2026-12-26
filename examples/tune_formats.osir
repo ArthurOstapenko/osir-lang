@@ -1,0 +1,14 @@
+module example.formats v1
+schedule one { parallel(1) }
+schedule pair { parallel(2) }
+schedule tune { autotune(algorithms(one,pair),rows(1,7,33)) }
+tensor int8 using tune = contract_tensor(specialize(32,16),quantized<i8>)
+tensor integer using tune = contract_tensor(specialize(32,16),quantized<i8_i8>)
+tensor packed using tune = contract_tensor(specialize(256,16),quantized<q4g>)
+tensor activation using tune = contract_tensor(specialize(256,16),quantized<q4g_a8>)
+tensor reduced using tune = contract_tensor(specialize(16,16),bf16)
+tensor half_layer using tune = contract_tensor(specialize(16,16),f16)
+tensor dense using tune = contract_tensor(specialize(8,16),f32)
+tensor a = contract_tensor(specialize(8,16),f32)
+tensor b = contract_tensor(specialize(16,8),f32)
+pipeline whole using tune = chain(a,b,demand(rows))

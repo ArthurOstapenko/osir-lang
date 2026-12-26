@@ -1,0 +1,15 @@
+module example.mixed_pipeline v1
+schedule mixed { device_share(50) reuse(device,1048576) }
+schedule gpu { device_share(100) }
+schedule cpu { parallel(2) }
+workload requests { rows(1,17,4097,129) selection(0.5) }
+schedule choose { autotune(algorithms(cpu,mixed,gpu),workload(requests)) }
+tensor project = contract_tensor(specialize(8,16),f32)
+tensor reduce = contract_tensor(specialize(16,8),f32)
+pipeline whole using choose = chain(project,reduce,demand(rows))
+pipeline residual using choose = graph(8) {
+    y = mul(x,x)
+    v = add(x,y)
+    z = mul(v,v)
+    gather(z,rows)
+}

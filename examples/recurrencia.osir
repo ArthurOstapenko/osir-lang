@@ -1,0 +1,42 @@
+module example.recurrencia v1
+
+; Un filtro por canal que recuerda: el estado de cada canal se lee, se actualiza y se vuelve a leer con cada muestra. Cada canal es
+; independiente de los demás, así que cada vuelta de `par_blocks` se queda con el estado y la salida del suyo.
+
+; estado[c, i] = estado[c, i] · decae + x[t, c] · peso[i], para cada muestra t en orden; salida[c, t] = Σ_i estado[c, i] · peso[i].
+fn filtra<RX, RP, RE, RS>(
+  x: slice<RX, shr, f32<reassoc(ulp=4)>>,
+  peso: slice<RP, shr, f32<reassoc(ulp=4)>>,
+  estado: slice<RE, mut, f32<reassoc(ulp=4)>>,
+  salida: slice<RS, mut, f32<reassoc(ulp=4)>>,
+  canales: u64<wrap>,
+  muestras: u64<wrap>,
+  decae: f32<reassoc(ulp=4)>,
+  se: st<RE>,
+  ss: st<RS>
+) -> (se': st<RE>, ss': st<RS>)
+where disjoint(RX, RE), disjoint(RX, RS), disjoint(RP, RE), disjoint(RP, RS), disjoint(RE, RS)
+{
+  %k = slice.len(peso)
+  (%e1, %s1) = par_blocks<RE -> BE, RS -> BS>(count = canales, out = ((estado, se, %k), (salida, ss, muestras))) |%c, (%eb, %a), (%sb, %b)| {
+    (%af, %bf) = theta_while(max = muestras, init = (%a, %b)) |%t, (%a0, %b0)| {
+      %fila = u64.mul<wrap>(%t, canales)
+      %ix = u64.add<wrap>(%fila, %c)
+      %xt = cast<f32<reassoc(ulp=4)>>(x[%ix])
+      %a1 = par_for<BE>(out = (%eb, %a0)) |%i| {
+        %viejo = f32.mul<reassoc(ulp=4)>(%eb[%i], decae)
+        %entra = f32.mul<reassoc(ulp=4)>(%xt, peso[%i])
+        %nuevo = f32.add<reassoc(ulp=4)>(%viejo, %entra)
+        yield %nuevo
+      }
+      (%suma, %a2) = fold<+, f32<reassoc(ulp=4)>>(0..%k, init = 0.0:f32<reassoc(ulp=4)>) lend(%a1) |%i| {
+        %p = f32.mul<reassoc(ulp=4)>(%eb[%i], peso[%i])
+        yield %p
+      }
+      %b1 = store<BS>(%sb, %t, %suma, %b0)
+      yield (continue = true, next_a0 = %a2, next_b0 = %b1)
+    }
+    yield (next_a = %af, next_b = %bf)
+  }
+  return (%e1, %s1)
+}

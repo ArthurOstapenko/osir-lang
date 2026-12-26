@@ -1,0 +1,852 @@
+module osir.entrena.mlp v1
+
+; Un modelo de lenguaje pequeño que se entrena entero en OSIR: adivina el byte siguiente de un texto a
+; partir de los `ctx` anteriores. Cada byte se cambia por un vector de `ancho` números (la tabla
+; `emb`), los `ctx` vectores se ponen seguidos, pasan por una capa oculta de `oc` unidades con ReLU y
+; acaban en 256 salidas, una por byte. Pérdida: entropía cruzada, media del lote.
+;
+; Los pesos van en un solo vector, en este orden:
+;   emb  256 × ancho      la fila de cada byte
+;   w1   oc × ce          ce = ctx · ancho
+;   b1   oc
+;   w2   256 × oc
+;   b2   256
+; y el gradiente de un trozo del lote, igual y con su pérdida detrás (`en_hueco`).
+;
+; El lote se parte en trozos de `filas` ejemplos, que se calculan cada uno por su cuenta, siempre con
+; las mismas cuentas y en el mismo orden: un trozo da los mismos bits lo calcule quien lo calcule y
+; con cuantos hilos sea. Cómo se suman los trozos está en lib/entrena/arbol.osir. Todo es
+; `f32<ieee754>`: sin reasociar ni contraer, así que tampoco cambia de un equipo a otro.
+;
+; Los seis productos de matrices están escritos como los reconoce el compilador (un `par_for` cuyo
+; elemento es un `fold` de un solo producto, con índices afines): los baja a un micronúcleo por bloques
+; que, con `ieee754`, suma en el orden de K y con dos redondeos, los mismos bits que el bucle. Para eso
+; la ReLU y los sesgos van fuera del `fold`, y los gradientes de los pesos se calculan para todos los
+; trozos de una vez, cada trozo un lote del producto, con h y x traspuestas por trozos (en_traspone).
+; Con `rapido` suman con FMA y en el orden que elija el compilador (docs/51).
+
+; Dónde empieza cada parte de los pesos y cuánto miden en total. `ce` = ctx · ancho.
+fn en_sitios(ancho: u64<wrap>, ce: u64<wrap>, oc: u64<wrap>) -> (w1: u64<wrap>, b1: u64<wrap>, w2: u64<wrap>, b2: u64<wrap>, total: u64<wrap>)
+{
+  %w1 = u64.mul<wrap>(256:u64<wrap>, ancho)
+  %n1 = u64.mul<wrap>(oc, ce)
+  %b1 = u64.add<wrap>(%w1, %n1)
+  %w2 = u64.add<wrap>(%b1, oc)
+  %n2 = u64.mul<wrap>(256:u64<wrap>, oc)
+  %b2 = u64.add<wrap>(%w2, %n2)
+  %total = u64.add<wrap>(%b2, 256:u64<wrap>)
+  return (%w1, %b1, %w2, %b2, %total)
+}
+
+; Lo que ocupa el gradiente de un trozo: los pesos y la pérdida.
+fn en_hueco(ancho: u64<wrap>, ce: u64<wrap>, oc: u64<wrap>) -> (s: u64<wrap>)
+{
+  (%a, %b, %c, %d, %p) = call en_sitios(ancho, ce, oc)
+  %s = u64.add<wrap>(%p, 1:u64<wrap>)
+  return (%s)
+}
+
+; Mezcla los bits de q (splitmix64).
+fn en_mezcla(q: u64<wrap>) -> (h: u64<wrap>)
+{
+  %z0 = u64.add<wrap>(q, 11400714819323198485:u64<wrap>)
+  %a0 = u64.shr<wrap>(%z0, 30:u64<wrap>)
+  %a1 = u64.xor(%z0, %a0)
+  %z1 = u64.mul<wrap>(%a1, 13787848793156543929:u64<wrap>)
+  %b0 = u64.shr<wrap>(%z1, 27:u64<wrap>)
+  %b1 = u64.xor(%z1, %b0)
+  %z2 = u64.mul<wrap>(%b1, 10723151780598845931:u64<wrap>)
+  %c0 = u64.shr<wrap>(%z2, 31:u64<wrap>)
+  %h = u64.xor(%z2, %c0)
+  return (%h)
+}
+
+; Un número entre -1 y 1 que solo depende de q.
+fn en_azar(q: u64<wrap>) -> (x: f32<ieee754>)
+{
+  %h = call en_mezcla(q)
+  %a = u64.shr<wrap>(%h, 40:u64<wrap>)
+  %f = cast<f32<ieee754>>(%a)
+  %u = f32.mul<ieee754>(%f, 0.00000011920928955078125:f32<ieee754>)
+  %x = f32.sub<ieee754>(%u, 1.0:f32<ieee754>)
+  return (%x)
+}
+
+; Los pesos del principio: al azar, de una escala que deja la salida casi igual para todos los bytes.
+fn en_empieza<W>(ancho: u64<wrap>, ce: u64<wrap>, oc: u64<wrap>, semilla: u64<wrap>, w: slice<W, mut, f32<ieee754>>, sw: st<W>) -> (sw': st<W>)
+{
+  (%o1, %o2, %o3, %o4, %p) = call en_sitios(ancho, ce, oc)
+  %fce = cast<f32<ieee754>>(ce)
+  %foc = cast<f32<ieee754>>(oc)
+  %t1 = f32.div<ieee754>(3.0:f32<ieee754>, %fce)
+  %e1 = f32.sqrt<ieee754>(%t1)
+  %t2 = f32.div<ieee754>(3.0:f32<ieee754>, %foc)
+  %r2 = f32.sqrt<ieee754>(%t2)
+  %e2 = f32.mul<ieee754>(%r2, 0.25:f32<ieee754>)
+  %base = u64.mul<wrap>(semilla, 1000003:u64<wrap>)
+  %s = par_for<W>(out = (w, sw)) |%i| {
+    %q = u64.add<wrap>(%base, %i)
+    %x = call en_azar(%q)
+    %en1 = u64.ge(%i, %o1)
+    %enb1 = u64.ge(%i, %o2)
+    %en2 = u64.ge(%i, %o3)
+    %enb2 = u64.ge(%i, %o4)
+    %c0 = select(%en1, %e1, 0.5:f32<ieee754>)
+    %c1 = select(%enb1, 0.0:f32<ieee754>, %c0)
+    %c2 = select(%en2, %e2, %c1)
+    %c3 = select(%enb2, 0.0:f32<ieee754>, %c2)
+    %v = f32.mul<ieee754>(%x, %c3)
+    yield %v
+  }
+  return (%s)
+}
+
+; Las posiciones de los ejemplos [de, de + n) del paso `paso`, con `lote` ejemplos por paso: la del
+; byte que hay que adivinar. Solo dependen del paso y del número de ejemplo, no de quién lo calcula.
+fn en_posiciones<P>(paso: u64<wrap>, lote: u64<wrap>, de: u64<wrap>, largo: u64<wrap>, ctx: u64<wrap>, pos: slice<P, mut, u64<wrap>>, sp: st<P>) -> (sp': st<P>)
+{
+  %base0 = u64.mul<wrap>(paso, lote)
+  %base = u64.add<wrap>(%base0, de)
+  %hay = u64.sub<wrap>(largo, ctx)
+  %s = par_for<P>(out = (pos, sp)) |%i| {
+    %q = u64.add<wrap>(%base, %i)
+    %h = call en_mezcla(%q)
+    %r = u64.rem<wrap>(%h, %hay)
+    %p = u64.add<wrap>(%r, ctx)
+    yield %p
+  }
+  return (%s)
+}
+
+; x[e, c·ancho + d] = emb[byte c del contexto de e, d].
+fn en_entrada<T, P, E, X>(texto: slice<T, shr, u8<wrap>>, pos: slice<P, shr, u64<wrap>>, emb: slice<E, shr, f32<ieee754>>, ctx: u64<wrap>, ancho: u64<wrap>, x: slice<X, mut, f32<ieee754>>, sx: st<X>) -> (sx': st<X>)
+where disjoint(T, X), disjoint(P, X), disjoint(E, X)
+{
+  %ce = u64.mul<wrap>(ctx, ancho)
+  %s = par_for<X>(out = (x, sx)) |%i| {
+    %e = u64.div<wrap>(%i, %ce)
+    %r = u64.rem<wrap>(%i, %ce)
+    %c = u64.div<wrap>(%r, ancho)
+    %d = u64.rem<wrap>(%r, ancho)
+    %p0 = u64.sub<wrap>(pos[%e], ctx)
+    %p = u64.add<wrap>(%p0, %c)
+    %b = cast<u64<wrap>>(texto[%p])
+    %k0 = u64.mul<wrap>(%b, ancho)
+    %k = u64.add<wrap>(%k0, %d)
+    yield emb[%k]
+  }
+  return (%s)
+}
+
+
+; h[e, k] = relu(Σ_j x[e, j] · w1[k, j] + b1[k]), sumado en orden de j desde 0. Con esa forma, un
+; `fold` de productos y el resto detrás, el compilador lo hace por bloques con los mismos bits
+; (auto_gemm).
+fn en_oculta<X, W, B, Y>(x: slice<X, shr, f32<ieee754>>, w1: slice<W, shr, f32<ieee754>>, b1: slice<B, shr, f32<ieee754>>, ce: u64<wrap>, rapido: bool, h: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y), disjoint(W, Y), disjoint(B, Y)
+{
+  %oc = slice.len(b1)
+  ; Con `rapido`, las sumas pueden ir en otro orden y con FMA (f32<reassoc>): más deprisa, con otros bits.
+  %s = gamma(rapido, then = {
+    %s2 = par_for<Y>(out = (h, sy)) |%i| {
+      %e = u64.div<wrap>(%i, %oc)
+      %k = u64.rem<wrap>(%i, %oc)
+      %fx = u64.mul<wrap>(%e, ce)
+      %fw = u64.mul<wrap>(%k, ce)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..ce, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+        %a = u64.add<wrap>(%fx, %j)
+        %b = u64.add<wrap>(%fw, %j)
+        %p = f32.mul<reassoc(ulp=4)>(x[%a], w1[%b])
+        yield %p
+      }
+      %v = cast<f32<ieee754>>(%suma)
+      %u = f32.add<ieee754>(%v, b1[%k])
+      %vivo = f32.gt(%u, 0.0:f32<ieee754>)
+      %y = select(%vivo, %u, 0.0:f32<ieee754>)
+      yield %y
+    }
+    yield (%s2)
+  }, else = {
+    %s1 = par_for<Y>(out = (h, sy)) |%i| {
+      %e = u64.div<wrap>(%i, %oc)
+      %k = u64.rem<wrap>(%i, %oc)
+      %fx = u64.mul<wrap>(%e, ce)
+      %fw = u64.mul<wrap>(%k, ce)
+      %v = fold<+, f32<ieee754>>(0..ce, init = 0.0:f32<ieee754>) |%j| {
+        %a = u64.add<wrap>(%fx, %j)
+        %b = u64.add<wrap>(%fw, %j)
+        %p = f32.mul<ieee754>(x[%a], w1[%b])
+        yield %p
+      }
+      %u = f32.add<ieee754>(%v, b1[%k])
+      %vivo = f32.gt(%u, 0.0:f32<ieee754>)
+      %y = select(%vivo, %u, 0.0:f32<ieee754>)
+      yield %y
+    }
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; z[e, v] = Σ_k h[e, k] · w2[v, k] + b2[v].
+fn en_logits<Y, W, B, Z>(h: slice<Y, shr, f32<ieee754>>, w2: slice<W, shr, f32<ieee754>>, b2: slice<B, shr, f32<ieee754>>, oc: u64<wrap>, rapido: bool, z: slice<Z, mut, f32<ieee754>>, sz: st<Z>) -> (sz': st<Z>)
+where disjoint(Y, Z), disjoint(W, Z), disjoint(B, Z)
+{
+  ; Con `rapido`, las sumas pueden ir en otro orden y con FMA (f32<reassoc>): más deprisa, con otros bits.
+  %s = gamma(rapido, then = {
+    %s2 = par_for<Z>(out = (z, sz)) |%i| {
+      %e = u64.div<wrap>(%i, 256:u64<wrap>)
+      %v = u64.rem<wrap>(%i, 256:u64<wrap>)
+      %fy = u64.mul<wrap>(%e, oc)
+      %fw = u64.mul<wrap>(%v, oc)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..oc, init = 0.0:f32<reassoc(ulp=4)>) |%k| {
+        %a = u64.add<wrap>(%fy, %k)
+        %b = u64.add<wrap>(%fw, %k)
+        %p = f32.mul<reassoc(ulp=4)>(h[%a], w2[%b])
+        yield %p
+      }
+      %r = cast<f32<ieee754>>(%suma)
+      %y = f32.add<ieee754>(%r, b2[%v])
+      yield %y
+    }
+    yield (%s2)
+  }, else = {
+    %s1 = par_for<Z>(out = (z, sz)) |%i| {
+      %e = u64.div<wrap>(%i, 256:u64<wrap>)
+      %v = u64.rem<wrap>(%i, 256:u64<wrap>)
+      %fy = u64.mul<wrap>(%e, oc)
+      %fw = u64.mul<wrap>(%v, oc)
+      %r = fold<+, f32<ieee754>>(0..oc, init = 0.0:f32<ieee754>) |%k| {
+        %a = u64.add<wrap>(%fy, %k)
+        %b = u64.add<wrap>(%fw, %k)
+        %p = f32.mul<ieee754>(h[%a], w2[%b])
+        yield %p
+      }
+      %y = f32.add<ieee754>(%r, b2[%v])
+      yield %y
+    }
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; El mayor logit de cada ejemplo.
+fn en_maximo<Z, M>(z: slice<Z, shr, f32<ieee754>>, mx: slice<M, mut, f32<ieee754>>, sm: st<M>) -> (sm': st<M>)
+where disjoint(Z, M)
+{
+  %s = par_for<M>(out = (mx, sm)) |%e| {
+    %f = u64.mul<wrap>(%e, 256:u64<wrap>)
+    %v = fold<max, f32<ieee754>>(0..256:u64<wrap>, init = z[%f]) |%k| {
+      %a = u64.add<wrap>(%f, %k)
+      yield z[%a]
+    }
+    yield %v
+  }
+  return (%s)
+}
+
+; log Σ_v exp(z[e, v] - mx[e]).
+fn en_lse<Z, M, L>(z: slice<Z, shr, f32<ieee754>>, mx: slice<M, shr, f32<ieee754>>, lse: slice<L, mut, f32<ieee754>>, sl: st<L>) -> (sl': st<L>)
+where disjoint(Z, L), disjoint(M, L)
+{
+  %s = par_for<L>(out = (lse, sl)) |%e| {
+    %f = u64.mul<wrap>(%e, 256:u64<wrap>)
+    %m = f32.add<ieee754>(mx[%e], 0.0:f32<ieee754>)
+    %t = fold<+, f32<ieee754>>(0..256:u64<wrap>, init = 0.0:f32<ieee754>) |%k| {
+      %a = u64.add<wrap>(%f, %k)
+      %d = f32.sub<ieee754>(z[%a], %m)
+      %x = f32.exp<ieee754>(%d)
+      yield %x
+    }
+    %l = f32.log<ieee754>(%t)
+    yield %l
+  }
+  return (%s)
+}
+
+; dz[e, v] = (softmax(z[e])[v] - [v es el byte que toca]) · escala.
+fn en_dz<Z, M, L, T, P, D>(z: slice<Z, shr, f32<ieee754>>, mx: slice<M, shr, f32<ieee754>>, lse: slice<L, shr, f32<ieee754>>, texto: slice<T, shr, u8<wrap>>, pos: slice<P, shr, u64<wrap>>, escala: f32<ieee754>, dz: slice<D, mut, f32<ieee754>>, sd: st<D>) -> (sd': st<D>)
+where disjoint(Z, D), disjoint(M, D), disjoint(L, D), disjoint(T, D), disjoint(P, D)
+{
+  %s = par_for<D>(out = (dz, sd)) |%i| {
+    %e = u64.div<wrap>(%i, 256:u64<wrap>)
+    %v = u64.rem<wrap>(%i, 256:u64<wrap>)
+    %d0 = f32.sub<ieee754>(z[%i], mx[%e])
+    %d1 = f32.sub<ieee754>(%d0, lse[%e])
+    %p = f32.exp<ieee754>(%d1)
+    %b = cast<u64<wrap>>(texto[pos[%e]])
+    %es = u64.eq(%b, %v)
+    %y = select(%es, 1.0:f32<ieee754>, 0.0:f32<ieee754>)
+    %g = f32.sub<ieee754>(%p, %y)
+    %r = f32.mul<ieee754>(%g, escala)
+    yield %r
+  }
+  return (%s)
+}
+
+; La pérdida de los ejemplos [de, de + n), sumada en orden y por `escala`.
+fn en_perdida<Z, M, L, T, P>(z: slice<Z, shr, f32<ieee754>>, mx: slice<M, shr, f32<ieee754>>, lse: slice<L, shr, f32<ieee754>>, texto: slice<T, shr, u8<wrap>>, pos: slice<P, shr, u64<wrap>>, de: u64<wrap>, n: u64<wrap>, escala: f32<ieee754>) -> (l: f32<ieee754>)
+{
+  %t = fold<+, f32<ieee754>>(0..n, init = 0.0:f32<ieee754>) |%k| {
+    %e = u64.add<wrap>(de, %k)
+    %b = cast<u64<wrap>>(texto[pos[%e]])
+    %f = u64.mul<wrap>(%e, 256:u64<wrap>)
+    %a = u64.add<wrap>(%f, %b)
+    %u = f32.add<ieee754>(lse[%e], mx[%e])
+    %x = f32.sub<ieee754>(%u, z[%a])
+    yield %x
+  }
+  %l = f32.mul<ieee754>(%t, escala)
+  return (%l)
+}
+
+; El gradiente de w2 de todos los trozos de una vez, uno detrás de otro: q[c, v, k] =
+; Σ_r dz[c·filas + r, v] · h[c·filas + r, k], con r de 0 a filas y en orden. `ht` es h traspuesta
+; por trozos (en_traspone): así es el producto X·Wᵀ de siempre, con K seguida en B, y cada trozo es
+; un lote del producto, que sale por bloques aunque cada trozo sea pequeño.
+fn en_dw2<D, Y, Q>(dz: slice<D, shr, f32<ieee754>>, ht: slice<Y, shr, f32<ieee754>>, filas: u64<wrap>, oc: u64<wrap>, rapido: bool, q: slice<Q, mut, f32<ieee754>>, sq: st<Q>) -> (sq': st<Q>)
+where disjoint(D, Q), disjoint(Y, Q)
+{
+  ; Con `rapido`, las sumas pueden ir en otro orden y con FMA (f32<reassoc>): más deprisa, con otros bits.
+  %s = gamma(rapido, then = {
+    %s2 = par_for<Q>(out = (q, sq)) |%i| {
+      %t = u64.div<wrap>(%i, oc)
+      %k = u64.rem<wrap>(%i, oc)
+      %c = u64.div<wrap>(%t, 256:u64<wrap>)
+      %v = u64.rem<wrap>(%t, 256:u64<wrap>)
+      %f = u64.mul<wrap>(%c, filas)
+      %g0 = u64.mul<wrap>(%c, oc)
+      %g1 = u64.add<wrap>(%g0, %k)
+      %g = u64.mul<wrap>(%g1, filas)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..filas, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+        %e = u64.add<wrap>(%f, %j)
+        %a0 = u64.mul<wrap>(%e, 256:u64<wrap>)
+        %a = u64.add<wrap>(%a0, %v)
+        %b = u64.add<wrap>(%g, %j)
+        %p = f32.mul<reassoc(ulp=4)>(dz[%a], ht[%b])
+        yield %p
+      }
+      %r = cast<f32<ieee754>>(%suma)
+      yield %r
+    }
+    yield (%s2)
+  }, else = {
+    ; Con pocos productos, repartir el empaquetado y el cálculo entre hilos
+    ; deja la suma por filas. Se comparte la versión por bloques de un hilo
+    ; con la primera capa. Las reducciones cortas mantienen su ruta habitual.
+    %elementos = slice.len(q)
+    %trabajo = u64.mul<wrap>(%elementos, filas)
+    %poco = u64.le(%trabajo, 4194304:u64<wrap>)
+    %larga = u64.ge(filas, 8:u64<wrap>)
+    %uno = bool.and(%poco, %larga)
+    %s1 = gamma(%uno, then = {
+      %local = call en_dpesos_en_orden<D, Y, Q>(dz, ht, filas, 256:u64<wrap>, oc, q, sq)
+      yield %local
+    }, else = {
+      %multi = call en_dpesos_paralelo<D, Y, Q>(dz, ht, filas, 256:u64<wrap>, oc, q, sq)
+      yield %multi
+    })
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; xt[c, k, r] = x[c·filas + r, k], con `cols` columnas: cada trozo de `filas` filas, traspuesto.
+fn en_traspone<X, Y>(x: slice<X, shr, f32<ieee754>>, filas: u64<wrap>, cols: u64<wrap>, xt: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s = par_for<Y>(out = (xt, sy)) |%i| {
+    %t = u64.div<wrap>(%i, filas)
+    %r = u64.rem<wrap>(%i, filas)
+    %c = u64.div<wrap>(%t, cols)
+    %k = u64.rem<wrap>(%t, cols)
+    %f = u64.mul<wrap>(%c, filas)
+    %e = u64.add<wrap>(%f, %r)
+    %a0 = u64.mul<wrap>(%e, cols)
+    %a = u64.add<wrap>(%a0, %k)
+    yield x[%a]
+  }
+  return (%s)
+}
+
+; y = x[de .. de + len(y)).
+fn en_copia<X, Y>(x: slice<X, shr, f32<ieee754>>, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s = par_for<Y>(out = (y, sy)) |%i| {
+    %a = u64.add<wrap>(de, %i)
+    yield x[%a]
+  }
+  return (%s)
+}
+
+; g[c] = Σ_k d[de + k, c]: el gradiente de un sesgo, con `len(g)` columnas.
+fn en_dsesgo<D, G>(d: slice<D, shr, f32<ieee754>>, de: u64<wrap>, n: u64<wrap>, g: slice<G, mut, f32<ieee754>>, sg: st<G>) -> (sg': st<G>)
+where disjoint(D, G)
+{
+  %ancho = slice.len(g)
+  %s = par_for<G>(out = (g, sg)) |%i| {
+    %r = fold<+, f32<ieee754>>(0..n, init = 0.0:f32<ieee754>) |%k| {
+      %e = u64.add<wrap>(de, %k)
+      %f = u64.mul<wrap>(%e, %ancho)
+      %a = u64.add<wrap>(%f, %i)
+      yield d[%a]
+    }
+    yield %r
+  }
+  return (%s)
+}
+
+; dp[e, k] = [h[e, k] > 0] · Σ_v dz[e, v] · w2[v, k]: la ReLU deja pasar el gradiente donde no cortó.
+fn en_dpre<D, W, Y, O>(dz: slice<D, shr, f32<ieee754>>, w2: slice<W, shr, f32<ieee754>>, h: slice<Y, shr, f32<ieee754>>, oc: u64<wrap>, rapido: bool, dp: slice<O, mut, f32<ieee754>>, so: st<O>) -> (so': st<O>)
+where disjoint(D, O), disjoint(W, O), disjoint(Y, O)
+{
+  ; Con `rapido`, las sumas pueden ir en otro orden y con FMA (f32<reassoc>): más deprisa, con otros bits.
+  %s = gamma(rapido, then = {
+    %s2 = par_for<O>(out = (dp, so)) |%i| {
+      %e = u64.div<wrap>(%i, oc)
+      %h = u64.rem<wrap>(%i, oc)
+      %f = u64.mul<wrap>(%e, 256:u64<wrap>)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..256:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%v| {
+        %a = u64.add<wrap>(%f, %v)
+        %b0 = u64.mul<wrap>(%v, oc)
+        %b = u64.add<wrap>(%b0, %h)
+        %p = f32.mul<reassoc(ulp=4)>(dz[%a], w2[%b])
+        yield %p
+      }
+      %r = cast<f32<ieee754>>(%suma)
+      %vivo = f32.gt(h[%i], 0.0:f32<ieee754>)
+      %x = select(%vivo, %r, 0.0:f32<ieee754>)
+      yield %x
+    }
+    yield (%s2)
+  }, else = {
+    %s1 = par_for<O>(out = (dp, so)) |%i| {
+      %e = u64.div<wrap>(%i, oc)
+      %h = u64.rem<wrap>(%i, oc)
+      %f = u64.mul<wrap>(%e, 256:u64<wrap>)
+      %r = fold<+, f32<ieee754>>(0..256:u64<wrap>, init = 0.0:f32<ieee754>) |%v| {
+        %a = u64.add<wrap>(%f, %v)
+        %b0 = u64.mul<wrap>(%v, oc)
+        %b = u64.add<wrap>(%b0, %h)
+        %p = f32.mul<ieee754>(dz[%a], w2[%b])
+        yield %p
+      }
+      %vivo = f32.gt(h[%i], 0.0:f32<ieee754>)
+      %x = select(%vivo, %r, 0.0:f32<ieee754>)
+      yield %x
+    }
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; El gradiente de w1 de todos los trozos de una vez: q[c, k, j] = Σ_r dp[c·filas + r, k] · x[c·filas + r, j],
+; con `xt`, x traspuesta por trozos.
+fn en_dw1<O, X, Q>(dp: slice<O, shr, f32<ieee754>>, xt: slice<X, shr, f32<ieee754>>, filas: u64<wrap>, oc: u64<wrap>, ce: u64<wrap>, rapido: bool, q: slice<Q, mut, f32<ieee754>>, sq: st<Q>) -> (sq': st<Q>)
+where disjoint(O, Q), disjoint(X, Q)
+{
+  %s = gamma(rapido, then = {
+    %s2 = call en_dw1_suelto<O, X, Q>(dp, xt, filas, oc, ce, q, sq)
+    yield (%s2)
+  }, else = {
+    ; A partir de ocho millones de productos ya se amortiza el reparto del
+    ; lote de matrices. Conservar el orden de las sumas dentro de cada trozo.
+    %elementos = slice.len(q)
+    %trabajo = u64.mul<wrap>(%elementos, filas)
+    %grande = u64.ge(%trabajo, 8388608:u64<wrap>)
+    %larga = u64.ge(filas, 8:u64<wrap>)
+    %repartir = bool.and(%grande, %larga)
+    %s1 = gamma(%repartir, then = {
+      %par = call en_dpesos_paralelo<O, X, Q>(dp, xt, filas, oc, ce, q, sq)
+      yield %par
+    }, else = {
+      %local = call en_dpesos_en_orden<O, X, Q>(dp, xt, filas, oc, ce, q, sq)
+      yield %local
+    })
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; Gradiente de cualquiera de las dos matrices, con un hilo (`en_un_hilo`, al final).
+fn en_dpesos_en_orden<O, X, Q>(dp: slice<O, shr, f32<ieee754>>, xt: slice<X, shr, f32<ieee754>>, filas: u64<wrap>, oc: u64<wrap>, ce: u64<wrap>, q: slice<Q, mut, f32<ieee754>>, sq: st<Q>) -> (sq': st<Q>)
+where disjoint(O, Q), disjoint(X, Q)
+{
+  %s = par_for<Q>(out = (q, sq)) |%i| {
+    %t = u64.div<wrap>(%i, ce)
+    %j = u64.rem<wrap>(%i, ce)
+    %c = u64.div<wrap>(%t, oc)
+    %k = u64.rem<wrap>(%t, oc)
+    %f = u64.mul<wrap>(%c, filas)
+    %g0 = u64.mul<wrap>(%c, ce)
+    %g1 = u64.add<wrap>(%g0, %j)
+    %g = u64.mul<wrap>(%g1, filas)
+    %r = fold<+, f32<ieee754>>(0..filas, init = 0.0:f32<ieee754>) |%m| {
+      %e = u64.add<wrap>(%f, %m)
+      %a0 = u64.mul<wrap>(%e, oc)
+      %a = u64.add<wrap>(%a0, %k)
+      %b = u64.add<wrap>(%g, %m)
+      %p = f32.mul<ieee754>(dp[%a], xt[%b])
+      yield %p
+    }
+    yield %r
+  }
+  return (%s)
+}
+
+; Misma reducción estricta, repartida por matrices y bloques.
+fn en_dpesos_paralelo<O, X, Q>(dp: slice<O, shr, f32<ieee754>>, xt: slice<X, shr, f32<ieee754>>, filas: u64<wrap>, oc: u64<wrap>, ce: u64<wrap>, q: slice<Q, mut, f32<ieee754>>, sq: st<Q>) -> (sq': st<Q>)
+where disjoint(O, Q), disjoint(X, Q)
+{
+  %s = par_for<Q>(out = (q, sq)) |%i| {
+    %t = u64.div<wrap>(%i, ce)
+    %j = u64.rem<wrap>(%i, ce)
+    %c = u64.div<wrap>(%t, oc)
+    %k = u64.rem<wrap>(%t, oc)
+    %f = u64.mul<wrap>(%c, filas)
+    %g0 = u64.mul<wrap>(%c, ce)
+    %g1 = u64.add<wrap>(%g0, %j)
+    %g = u64.mul<wrap>(%g1, filas)
+    %r = fold<+, f32<ieee754>>(0..filas, init = 0.0:f32<ieee754>) |%m| {
+      %e = u64.add<wrap>(%f, %m)
+      %a0 = u64.mul<wrap>(%e, oc)
+      %a = u64.add<wrap>(%a0, %k)
+      %b = u64.add<wrap>(%g, %m)
+      %p = f32.mul<ieee754>(dp[%a], xt[%b])
+      yield %p
+    }
+    yield %r
+  }
+  return (%s)
+}
+
+fn en_dw1_suelto<O, X, Q>(dp: slice<O, shr, f32<ieee754>>, xt: slice<X, shr, f32<ieee754>>, filas: u64<wrap>, oc: u64<wrap>, ce: u64<wrap>, q: slice<Q, mut, f32<ieee754>>, sq: st<Q>) -> (sq': st<Q>)
+where disjoint(O, Q), disjoint(X, Q)
+{
+  %s = par_for<Q>(out = (q, sq)) |%i| {
+    %t = u64.div<wrap>(%i, ce)
+    %j = u64.rem<wrap>(%i, ce)
+    %c = u64.div<wrap>(%t, oc)
+    %k = u64.rem<wrap>(%t, oc)
+    %f = u64.mul<wrap>(%c, filas)
+    %g0 = u64.mul<wrap>(%c, ce)
+    %g1 = u64.add<wrap>(%g0, %j)
+    %g = u64.mul<wrap>(%g1, filas)
+    %suma = fold<+, f32<reassoc(ulp=4)>>(0..filas, init = 0.0:f32<reassoc(ulp=4)>) |%m| {
+      %e = u64.add<wrap>(%f, %m)
+      %a0 = u64.mul<wrap>(%e, oc)
+      %a = u64.add<wrap>(%a0, %k)
+      %b = u64.add<wrap>(%g, %m)
+      %p = f32.mul<reassoc(ulp=4)>(dp[%a], xt[%b])
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%suma)
+    yield %r
+  }
+  return (%s)
+}
+
+; dx[e, j] = Σ_h dp[e, h] · w1[h, j].
+fn en_dx<O, W, X>(dp: slice<O, shr, f32<ieee754>>, w1: slice<W, shr, f32<ieee754>>, oc: u64<wrap>, ce: u64<wrap>, rapido: bool, dx: slice<X, mut, f32<ieee754>>, sx: st<X>) -> (sx': st<X>)
+where disjoint(O, X), disjoint(W, X)
+{
+  ; Con `rapido`, las sumas pueden ir en otro orden y con FMA (f32<reassoc>): más deprisa, con otros bits.
+  %s = gamma(rapido, then = {
+    %s2 = par_for<X>(out = (dx, sx)) |%i| {
+      %e = u64.div<wrap>(%i, ce)
+      %j = u64.rem<wrap>(%i, ce)
+      %f = u64.mul<wrap>(%e, oc)
+      %suma = fold<+, f32<reassoc(ulp=4)>>(0..oc, init = 0.0:f32<reassoc(ulp=4)>) |%h| {
+        %a = u64.add<wrap>(%f, %h)
+        %b0 = u64.mul<wrap>(%h, ce)
+        %b = u64.add<wrap>(%b0, %j)
+        %p = f32.mul<reassoc(ulp=4)>(dp[%a], w1[%b])
+        yield %p
+      }
+      %r = cast<f32<ieee754>>(%suma)
+      yield %r
+    }
+    yield (%s2)
+  }, else = {
+    %s1 = par_for<X>(out = (dx, sx)) |%i| {
+      %e = u64.div<wrap>(%i, ce)
+      %j = u64.rem<wrap>(%i, ce)
+      %f = u64.mul<wrap>(%e, oc)
+      %r = fold<+, f32<ieee754>>(0..oc, init = 0.0:f32<ieee754>) |%h| {
+        %a = u64.add<wrap>(%f, %h)
+        %b0 = u64.mul<wrap>(%h, ce)
+        %b = u64.add<wrap>(%b0, %j)
+        %p = f32.mul<ieee754>(dp[%a], w1[%b])
+        yield %p
+      }
+      yield %r
+    }
+    yield (%s1)
+  })
+  return (%s)
+}
+
+; g[b, d] = Σ de los ejemplos del trozo y de sus posiciones c en que está el byte b, de dx[e, c·ancho + d].
+; Se recorren las posiciones en orden y cada una suma su fila en la del byte: los mismos bits que
+; sumar en ese orden solo las que son de b, sin mirar todas para cada peso.
+fn en_demb<T, P, X, G>(texto: slice<T, shr, u8<wrap>>, pos: slice<P, shr, u64<wrap>>, dx: slice<X, shr, f32<ieee754>>, de: u64<wrap>, n: u64<wrap>, ctx: u64<wrap>, ancho: u64<wrap>, g: slice<G, mut, f32<ieee754>>, sg: st<G>) -> (sg': st<G>)
+where disjoint(T, G), disjoint(P, G), disjoint(X, G)
+{
+  %s0 = par_for<G>(out = (g, sg)) |%i| { yield 0.0:f32<ieee754> }
+  %todas = u64.mul<wrap>(n, ctx)
+  %d0 = u64.mul<wrap>(de, ctx)
+  %s9 = theta_while(max = %todas, init = %s0) |%q, %s| {
+    %k = u64.div<wrap>(%q, ctx)
+    %c = u64.rem<wrap>(%q, ctx)
+    %e = u64.add<wrap>(de, %k)
+    %p0 = u64.sub<wrap>(pos[%e], ctx)
+    %p = u64.add<wrap>(%p0, %c)
+    %y = cast<u64<wrap>>(texto[%p])
+    %gb = u64.mul<wrap>(%y, ancho)
+    %q1 = u64.add<wrap>(%d0, %q)
+    %xb = u64.mul<wrap>(%q1, ancho)
+    %s1 = theta_while(max = ancho, init = %s) |%d, %t| {
+      %gi = u64.add<wrap>(%gb, %d)
+      %xi = u64.add<wrap>(%xb, %d)
+      (%v, %t1) = load<G>(g, %gi, %t)
+      %w = f32.add<ieee754>(%v, dx[%xi])
+      %t2 = store<G>(g, %gi, %w, %t1)
+      yield (continue = true, next_acc = %t2)
+    }
+    yield (continue = true, next_acc = %s1)
+  }
+  return (%s9)
+}
+
+; Las cuentas de un paso que no dependen del reparto: hacia delante y hacia atrás para los `n`
+; ejemplos de los trozos [de, de + n / filas), con `lote` ejemplos en el paso entero. Deja el
+; gradiente de cada trozo y su pérdida en su hueco de `g`: el trozo c en g[(c−de)·hueco ..). Son las dos
+; mitades seguidas, en_trozos_a y en_trozos_b: entre una y otra se puede mandar lo que ya está. `q`
+; es para trabajar: n / filas · max(256, ce) · oc números. Con `rapido`, los productos suman con FMA y
+; en el orden que quiera el compilador: otros bits, que en una misma máquina y binario no dependen
+; del reparto, pero entre máquinas distintas no está asegurado (docs/51). `dp` y `z` sirven también para trabajar, con
+; h y x traspuestas por trozos.
+fn en_trozos<T, W, G, P, X, Y, Z, M, L, D, O, DX, Q>(texto: slice<T, shr, u8<wrap>>, w: slice<W, shr, f32<ieee754>>, g: slice<G, mut, f32<ieee754>>, paso: u64<wrap>, lote: u64<wrap>, filas: u64<wrap>, de: u64<wrap>, a: u64<wrap>, ctx: u64<wrap>, ancho: u64<wrap>, oc: u64<wrap>, rapido: bool, pos: slice<P, mut, u64<wrap>>, x: slice<X, mut, f32<ieee754>>, pre: slice<Y, mut, f32<ieee754>>, z: slice<Z, mut, f32<ieee754>>, mx: slice<M, mut, f32<ieee754>>, lse: slice<L, mut, f32<ieee754>>, dz: slice<D, mut, f32<ieee754>>, dp: slice<O, mut, f32<ieee754>>, dx: slice<DX, mut, f32<ieee754>>, q: slice<Q, mut, f32<ieee754>>, sg: st<G>, sp: st<P>, sx: st<X>, sy: st<Y>, sz: st<Z>, sm: st<M>, sl: st<L>, sd: st<D>, so: st<O>, sdx: st<DX>, sq: st<Q>) -> (sg': st<G>, sp': st<P>, sx': st<X>, sy': st<Y>, sz': st<Z>, sm': st<M>, sl': st<L>, sd': st<D>, so': st<O>, sdx': st<DX>, sq': st<Q>)
+where disjoint(T, W, G, P, X, Y, Z, M, L, D, O, DX, Q)
+{
+  (%g1, %p1, %x1, %y1, %z1, %m1, %l1, %d1, %o1, %q1) = call en_trozos_a<T, W, G, P, X, Y, Z, M, L, D, O, Q>(texto, w, g, paso, lote, filas, de, a, ctx, ancho, oc, rapido, pos, x, pre, z, mx, lse, dz, dp, q, sg, sp, sx, sy, sz, sm, sl, sd, so, sq)
+  (%g2, %o2, %dx2, %z2, %q2, %p2, %x2, %y2, %d2) = call en_trozos_b<T, W, G, P, X, Y, Z, D, O, DX, Q>(texto, w, g, filas, de, a, ctx, ancho, oc, rapido, pos, x, pre, z, dz, dp, dx, q, %g1, %o1, sdx, %z1, %q1) lend(%p1, %x1, %y1, %d1)
+  return (%g2, %p2, %x2, %y2, %z2, %m1, %l1, %d2, %o2, %dx2, %q2)
+}
+
+; La primera mitad: hacia delante y, de cada trozo, el gradiente de la segunda capa (w2, b2) y la
+; pérdida, que van al final del hueco. Deja en `dz`, `pre` (la capa oculta, ya con la ReLU) y `x` lo
+; que necesita en_trozos_b.
+fn en_trozos_a<T, W, G, P, X, Y, Z, M, L, D, O, Q>(texto: slice<T, shr, u8<wrap>>, w: slice<W, shr, f32<ieee754>>, g: slice<G, mut, f32<ieee754>>, paso: u64<wrap>, lote: u64<wrap>, filas: u64<wrap>, de: u64<wrap>, a: u64<wrap>, ctx: u64<wrap>, ancho: u64<wrap>, oc: u64<wrap>, rapido: bool, pos: slice<P, mut, u64<wrap>>, x: slice<X, mut, f32<ieee754>>, pre: slice<Y, mut, f32<ieee754>>, z: slice<Z, mut, f32<ieee754>>, mx: slice<M, mut, f32<ieee754>>, lse: slice<L, mut, f32<ieee754>>, dz: slice<D, mut, f32<ieee754>>, dp: slice<O, mut, f32<ieee754>>, q: slice<Q, mut, f32<ieee754>>, sg: st<G>, sp: st<P>, sx: st<X>, sy: st<Y>, sz: st<Z>, sm: st<M>, sl: st<L>, sd: st<D>, so: st<O>, sq: st<Q>) -> (sg': st<G>, sp': st<P>, sx': st<X>, sy': st<Y>, sz': st<Z>, sm': st<M>, sl': st<L>, sd': st<D>, so': st<O>, sq': st<Q>)
+where disjoint(T, W, G, P, X, Y, Z, M, L, D, O, Q)
+{
+  %ce = u64.mul<wrap>(ctx, ancho)
+  (%o1, %o2, %o3, %o4, %pt) = call en_sitios(ancho, %ce, oc)
+  %hueco = u64.add<wrap>(%pt, 1:u64<wrap>)
+  %trozos = u64.sub<wrap>(a, de)
+  %n = u64.mul<wrap>(%trozos, filas)
+  %flote = cast<f32<ieee754>>(lote)
+  %escala = f32.div<ieee754>(1.0:f32<ieee754>, %flote)
+  %emb = slice.sub(w, 0:u64<wrap>, %o1)
+  %n1 = u64.sub<wrap>(%o2, %o1)
+  %w1 = slice.sub(w, %o1, %n1)
+  %b1 = slice.sub(w, %o2, oc)
+  %n2 = u64.sub<wrap>(%o4, %o3)
+  %w2 = slice.sub(w, %o3, %n2)
+  %b2 = slice.sub(w, %o4, 256:u64<wrap>)
+  ; Hacia delante, todos los ejemplos de una vez.
+  %desde = u64.mul<wrap>(de, filas)
+  %pos1 = slice.sub(pos, 0:u64<wrap>, %n)
+  %largo = slice.len(texto)
+  %sp1 = call en_posiciones<P>(paso, lote, %desde, %largo, ctx, %pos1, sp)
+  %nx = u64.mul<wrap>(%n, %ce)
+  %x1 = slice.sub(x, 0:u64<wrap>, %nx)
+  (%sx1, %sp2) = call en_entrada<T, P, W, X>(texto, pos, %emb, ctx, ancho, %x1, sx) lend(%sp1)
+  %ny = u64.mul<wrap>(%n, oc)
+  %y1 = slice.sub(pre, 0:u64<wrap>, %ny)
+  (%sy1, %sx2) = call en_oculta<X, W, W, Y>(x, %w1, %b1, %ce, rapido, %y1, sy) lend(%sx1)
+  %nz = u64.mul<wrap>(%n, 256:u64<wrap>)
+  %z1 = slice.sub(z, 0:u64<wrap>, %nz)
+  (%sz1, %sy2) = call en_logits<Y, W, W, Z>(pre, %w2, %b2, oc, rapido, %z1, sz) lend(%sy1)
+  %mx1 = slice.sub(mx, 0:u64<wrap>, %n)
+  (%sm1, %sz2) = call en_maximo<Z, M>(z, %mx1, sm) lend(%sz1)
+  %lse1 = slice.sub(lse, 0:u64<wrap>, %n)
+  (%sl1, %sz3, %sm2) = call en_lse<Z, M, L>(z, mx, %lse1, sl) lend(%sz2, %sm1)
+  %dz1 = slice.sub(dz, 0:u64<wrap>, %nz)
+  (%sd1, %sz4, %sm3, %sl2, %sp3) = call en_dz<Z, M, L, T, P, D>(z, mx, lse, texto, pos, %escala, %dz1, sd) lend(%sz3, %sm2, %sl1, %sp2)
+  ; Hacia atrás, lo que solo pide dz: w2 de todos los trozos, en `q`, con h traspuesta en `dp`, y b2 y
+  ; la pérdida de cada uno.
+  %ht = slice.sub(dp, 0:u64<wrap>, %ny)
+  (%so1, %sy3) = call en_traspone<Y, O>(pre, filas, oc, %ht, so) lend(%sy2)
+  %nq = u64.mul<wrap>(%trozos, %n2)
+  %q1 = slice.sub(q, 0:u64<wrap>, %nq)
+  (%sq1, %sd2, %so2) = call en_dw2<D, O, Q>(dz, dp, filas, oc, rapido, %q1, sq) lend(%sd1, %so1)
+  (%g1, %q2, %d2, %z5, %m4, %l3, %p4) = theta_while(max = %trozos, init = (sg, %sq1, %sd2, %sz4, %sm3, %sl2, %sp3)) |%t, (%gs, %qs, %ds, %zs, %ms, %ls, %ps)| {
+    %h0 = u64.mul<wrap>(%t, %hueco)
+    %r0 = u64.mul<wrap>(%t, filas)
+    %ha = u64.add<wrap>(%h0, %o3)
+    %gw2 = slice.sub(g, %ha, %n2)
+    %dq = u64.mul<wrap>(%t, %n2)
+    (%gs1, %qs1) = call en_copia<Q, G>(q, %dq, %gw2, %gs) lend(%qs)
+    %hb = u64.add<wrap>(%h0, %o4)
+    %gb2 = slice.sub(g, %hb, 256:u64<wrap>)
+    (%gs2, %ds1) = call en_dsesgo<D, G>(dz, %r0, filas, %gb2, %gs1) lend(%ds)
+    (%l, %zs1, %ms1, %ls1, %ps1) = call en_perdida<Z, M, L, T, P>(z, mx, lse, texto, pos, %r0, filas, %escala) lend(%zs, %ms, %ls, %ps)
+    %hl = u64.add<wrap>(%h0, %pt)
+    %gs3 = store<G>(g, %hl, %l, %gs2)
+    yield (continue = true, next_gs = %gs3, next_qs = %qs1, next_ds = %ds1, next_zs = %zs1, next_ms = %ms1, next_ls = %ls1, next_ps = %ps1)
+  }
+  return (%g1, %p4, %sx2, %sy3, %z5, %m4, %l3, %d2, %so2, %q2)
+}
+
+; La segunda mitad: el gradiente de la primera capa (w1, b1) y de la tabla de bytes, al principio de
+; cada hueco. No toca lo que dejó en_trozos_a en `g`.
+fn en_trozos_b<T, W, G, P, X, Y, Z, D, O, DX, Q>(texto: slice<T, shr, u8<wrap>>, w: slice<W, shr, f32<ieee754>>, g: slice<G, mut, f32<ieee754>>, filas: u64<wrap>, de: u64<wrap>, a: u64<wrap>, ctx: u64<wrap>, ancho: u64<wrap>, oc: u64<wrap>, rapido: bool, pos: slice<P, shr, u64<wrap>>, x: slice<X, shr, f32<ieee754>>, pre: slice<Y, shr, f32<ieee754>>, z: slice<Z, mut, f32<ieee754>>, dz: slice<D, shr, f32<ieee754>>, dp: slice<O, mut, f32<ieee754>>, dx: slice<DX, mut, f32<ieee754>>, q: slice<Q, mut, f32<ieee754>>, sg: st<G>, so: st<O>, sdx: st<DX>, sz: st<Z>, sq: st<Q>) -> (sg': st<G>, so': st<O>, sdx': st<DX>, sz': st<Z>, sq': st<Q>)
+where disjoint(T, W, G, P, X, Y, Z, D, O, DX, Q)
+{
+  %ce = u64.mul<wrap>(ctx, ancho)
+  (%o1, %o2, %o3, %o4, %pt) = call en_sitios(ancho, %ce, oc)
+  %hueco = u64.add<wrap>(%pt, 1:u64<wrap>)
+  %trozos = u64.sub<wrap>(a, de)
+  %n = u64.mul<wrap>(%trozos, filas)
+  %n1 = u64.sub<wrap>(%o2, %o1)
+  %w1 = slice.sub(w, %o1, %n1)
+  %n2 = u64.sub<wrap>(%o4, %o3)
+  %w2 = slice.sub(w, %o3, %n2)
+  %nx = u64.mul<wrap>(%n, %ce)
+  %ny = u64.mul<wrap>(%n, oc)
+  %dp1 = slice.sub(dp, 0:u64<wrap>, %ny)
+  %so1 = call en_dpre<D, W, Y, O>(dz, %w2, pre, oc, rapido, %dp1, so)
+  %dx1 = slice.sub(dx, 0:u64<wrap>, %nx)
+  (%sdx1, %so2) = call en_dx<O, W, DX>(dp, %w1, oc, %ce, rapido, %dx1, sdx) lend(%so1)
+  ; x traspuesta en `z`, que ya no hace falta.
+  %xt = slice.sub(z, 0:u64<wrap>, %nx)
+  %sz1 = call en_traspone<X, Z>(x, filas, %ce, %xt, sz)
+  %nq = u64.mul<wrap>(%trozos, %n1)
+  %q1 = slice.sub(q, 0:u64<wrap>, %nq)
+  (%sq1, %so3, %sz2) = call en_dw1<O, Z, Q>(dp, z, filas, oc, %ce, rapido, %q1, sq) lend(%so2, %sz1)
+  (%g2, %q2, %o5, %dx2) = theta_while(max = %trozos, init = (sg, %sq1, %so3, %sdx1)) |%t, (%gs, %qs, %os, %dxs)| {
+    %h0 = u64.mul<wrap>(%t, %hueco)
+    %r0 = u64.mul<wrap>(%t, filas)
+    %ha = u64.add<wrap>(%h0, %o1)
+    %gw1 = slice.sub(g, %ha, %n1)
+    %dq = u64.mul<wrap>(%t, %n1)
+    (%gs1, %qs1) = call en_copia<Q, G>(q, %dq, %gw1, %gs) lend(%qs)
+    %hb = u64.add<wrap>(%h0, %o2)
+    %gb1 = slice.sub(g, %hb, oc)
+    (%gs2, %os2) = call en_dsesgo<O, G>(dp, %r0, filas, %gb1, %gs1) lend(%os)
+    %ge = slice.sub(g, %h0, %o1)
+    (%gs3, %dxs1) = call en_demb<T, P, DX, G>(texto, pos, dx, %r0, filas, ctx, ancho, %ge, %gs2) lend(%dxs)
+    yield (continue = true, next_gs = %gs3, next_qs = %qs1, next_os = %os2, next_dxs = %dxs1)
+  }
+  return (%g2, %o5, %dx2, %sz2, %q2)
+}
+
+; Adam con corrección del sesgo, en su sitio y por bloques de 64 pesos. `c1` = 1 - β1^t y
+; `c2` = 1 - β2^t. El gradiente es g[0 .. len(w)).
+fn en_adam<G, W, M, V>(g: slice<G, shr, f32<ieee754>>, w: slice<W, mut, f32<ieee754>>, m: slice<M, mut, f32<ieee754>>, v: slice<V, mut, f32<ieee754>>, ritmo: f32<ieee754>, b1: f32<ieee754>, b2: f32<ieee754>, c1: f32<ieee754>, c2: f32<ieee754>, sw: st<W>, sm: st<M>, sv: st<V>) -> (sw': st<W>, sm': st<M>, sv': st<V>)
+where disjoint(G, W, M, V)
+{
+  %n = slice.len(w)
+  %bloques = u64.div<wrap>(%n, 64:u64<wrap>)
+  %u1 = f32.sub<ieee754>(1.0:f32<ieee754>, b1)
+  %u2 = f32.sub<ieee754>(1.0:f32<ieee754>, b2)
+  (%w9, %m9, %v9) = par_blocks<W -> WB, M -> MB, V -> VB>(count = %bloques, out = ((w, sw, 64:u64<wrap>), (m, sm, 64:u64<wrap>), (v, sv, 64:u64<wrap>))) |%j, (%wb, %tw), (%mb, %tm), (%vb, %tv)| {
+    %base = u64.mul<wrap>(%j, 64:u64<wrap>)
+    (%tw9, %tm9, %tv9) = theta_while(max = 64:u64<wrap>, init = (%tw, %tm, %tv)) |%i, (%aw, %am, %av)| {
+      %k = u64.add<wrap>(%base, %i)
+      %gi = f32.add<ieee754>(g[%k], 0.0:f32<ieee754>)
+      (%mi, %am1) = load<MB>(%mb, %i, %am)
+      (%vi, %av1) = load<VB>(%vb, %i, %av)
+      (%wi, %aw1) = load<WB>(%wb, %i, %aw)
+      %ma = f32.mul<ieee754>(b1, %mi)
+      %mb1 = f32.mul<ieee754>(%u1, %gi)
+      %m1 = f32.add<ieee754>(%ma, %mb1)
+      %g2 = f32.mul<ieee754>(%gi, %gi)
+      %va = f32.mul<ieee754>(b2, %vi)
+      %vb1 = f32.mul<ieee754>(%u2, %g2)
+      %v1 = f32.add<ieee754>(%va, %vb1)
+      %mh = f32.div<ieee754>(%m1, c1)
+      %vh = f32.div<ieee754>(%v1, c2)
+      %r = f32.sqrt<ieee754>(%vh)
+      %den = f32.add<ieee754>(%r, 0.00000001:f32<ieee754>)
+      %q = f32.div<ieee754>(%mh, %den)
+      %dw = f32.mul<ieee754>(ritmo, %q)
+      %w1 = f32.sub<ieee754>(%wi, %dw)
+      %am2 = store<MB>(%mb, %i, %m1, %am1)
+      %av2 = store<VB>(%vb, %i, %v1, %av1)
+      %aw2 = store<WB>(%wb, %i, %w1, %aw1)
+      yield (continue = true, next_aw = %aw2, next_am = %am2, next_av = %av2)
+    }
+    yield (next_tw = %tw9, next_tm = %tm9, next_tv = %tv9)
+  }
+  return (%w9, %m9, %v9)
+}
+
+fn en_tasa<>() -> (valor: f32<ieee754>)
+{
+  return (0.003:f32<ieee754>)
+}
+
+fn en_beta1<>() -> (valor: f32<ieee754>)
+{
+  return (0.9:f32<ieee754>)
+}
+
+fn en_beta2<>() -> (valor: f32<ieee754>)
+{
+  return (0.999:f32<ieee754>)
+}
+
+fn en_exterior<>() -> (valor: f32<ieee754>)
+{
+  return (0.7:f32<ieee754>)
+}
+
+fn en_semilla<>() -> (valor: u64<wrap>)
+{
+  return (1:u64<wrap>)
+}
+
+fn en_finitos<X>(x: slice<X, shr, f32<ieee754>>) -> (bien: bool)
+{
+  %n = slice.len(x)
+  %mal = fold<bitor, u32<wrap>>(0..%n, init = 0:u32<wrap>) |%i| {
+    %ok = f32.is_finite(x[%i])
+    %b = select(%ok, 0:u32<wrap>, 1:u32<wrap>)
+    yield %b
+  }
+  %bien = u32.eq(%mal, 0:u32<wrap>)
+  return (%bien)
+}
+
+; Los bits de un vector, mezclados: cambian con un solo bit distinto.
+fn en_huella<X>(h0: u64<wrap>, x: slice<X, shr, f32<ieee754>>) -> (h: u64<wrap>)
+{
+  %n = slice.len(x)
+  %h9 = theta_while(max = %n, init = h0) |%i, %h| {
+    %b = f32.to_bits<wrap>(x[%i])
+    %b64 = cast<u64<wrap>>(%b)
+    %x1 = u64.xor(%h, %b64)
+    %h1 = u64.mul<wrap>(%x1, 1099511628211:u64<wrap>)
+    yield (continue = true, next_acc = %h1)
+  }
+  return (%h9)
+}
+
+; Un número positivo por 10000, en entero: para escribir pérdidas.
+fn en_diezmil(x: f32<ieee754>) -> (v: u64<wrap>)
+{
+  %y = f32.mul<ieee754>(x, 10000.0:f32<ieee754>)
+  %z = f32.add<ieee754>(%y, 0.5:f32<ieee754>)
+  %s = cast<u64<sat>>(%z)
+  %v = cast<u64<wrap>>(%s)
+  return (%v)
+}
+
+; Cuando el lote de gradientes es pequeño (oc × ce con K = filas por trozo), con varios hilos el
+; compilador cree que no compensa ir por bloques y lo hace por filas, sin vectores; con uno solo, va
+; por bloques y gana a las filas con cuatro hilos (docs/07 §5.252).
+schedule en_un_hilo { parallel(1) }
+optimize en_dpesos_en_orden using en_un_hilo

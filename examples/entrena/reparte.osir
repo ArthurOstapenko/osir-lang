@@ -1,0 +1,1224 @@
+module entrena.reparte v1
+
+; Entrena el modelo de lib/entrena/mlp.osir repartiendo cada lote entre varios equipos: cada uno hace
+; hacia delante y hacia atrás de sus trozos, suma lo que puede (lib/entrena/arbol.osir), y con
+; `io.allgather` todos reciben las sumas de los demás. Cada uno acaba la suma en el mismo orden y da el
+; mismo paso de Adam. Los pesos salen con los mismos bits que en examples/entrena/solo.osir, con
+; cualquier número de equipos y repartidos como sea.
+;
+;   reparte [--solapa | --retraso | --cada=H [--grupos=G]] [--bf16] [--rapido] PUESTO PASOS OCULTA FILAS REPARTO TEXTO DIR:PUERTO...
+;
+; Con --solapa, el gradiente de la segunda capa sale con `io.allgather_start` en cuanto está y viaja
+; mientras se calcula el de la primera. Da los mismos bits. Con --rapido, los productos suman con FMA
+; y en el orden que elija el compilador: otros bits que solo se repiten con el mismo binario en la
+; misma clase de máquina (docs/51). Con --retraso, lo de cada paso viaja mientras se calcula el
+; siguiente, que empieza sin esperarlo; con --bf16, los gradientes se suman y viajan en bf16. Estas dos
+; cambian los bits, pero siguen siendo los mismos con cualquier reparto (er_retrasa). Con --cada=H, G
+; trabajadores dan H pasos cada uno por su cuenta y luego se juntan (DiLoCo, er_local): la red se usa
+; una vez cada H pasos, con los mismos bits en cualquier reparto que no parta un trabajador. Las opciones las
+; tienen que llevar todos o ninguno: antes de empezar, los equipos comprueban que piden lo mismo
+; (er_acuerdo) y, si no, salen con 1.
+;
+; con lo mismo en todos salvo el puesto. REPARTO dice cuántos trozos hace cada equipo, en el orden de
+; la lista de direcciones: «8,8», o «8,4,4» si el primero es el doble de rápido. Su suma es el número
+; de trozos del lote, potencia de dos. Con una sola dirección no usa la red. Escribe una línea por paso,
+;
+;   paso T perdida L calculo NS reunir NS resto NS primera NS
+;
+; calculo, sus trozos y las sumas que salen de ellos; reunir, lo que tarda `io.allgather`, que es la red
+; más lo que espera a los demás; resto, acabar la suma y Adam; primera, desde el principio del paso
+; hasta que está lo de la segunda capa, que con --solapa es cuando sale. Al final, `huella H`.
+;
+; Se compila con benchmarks/entrena/compila.sh. Sale con 0 si va bien, 1 si falla la red, no puede
+; leer el texto o escribir y 2 si no entiende la orden.
+
+; Lee REPARTO de x[de..a): «8,8». Deja en lim[j] el primer trozo del equipo j y en lim[n] el total.
+; `bien` si son n números de una a seis cifras.
+fn er_reparto<X, LM>(x: slice<X, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>, n: u64<wrap>, lim: slice<LM, mut, u64<wrap>>, sl: st<LM>) -> (bien: bool, sl': st<LM>)
+where disjoint(X, LM)
+{
+  %sl0 = store<LM>(lim, 0:u64<wrap>, 0:u64<wrap>, sl)
+  %largo = u64.sub<wrap>(a, de)
+  %vueltas = u64.add<wrap>(%largo, 1:u64<wrap>)
+  %ultimo = u64.sub<wrap>(a, 1:u64<wrap>)
+  (%k9, %v9, %c9, %t9, %b9, %s9) = theta_while(max = %vueltas, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, true, %sl0)) |%i, (%k, %v, %c, %t, %b, %s)| {
+    ; Detrás del último número hay una coma que no está.
+    %fin = u64.eq(%i, %largo)
+    %j0 = u64.add<wrap>(de, %i)
+    %j = u64.min(%j0, %ultimo)
+    %y = cast<u64<wrap>>(x[%j])
+    %letra = select(%fin, 44:u64<wrap>, %y)
+    %d = u64.sub<wrap>(%letra, 48:u64<wrap>)
+    %cifra = u64.lt(%d, 10:u64<wrap>)
+    %coma = u64.eq(%letra, 44:u64<wrap>)
+    %v1 = u64.mul<wrap>(%v, 10:u64<wrap>)
+    %v2 = u64.add<wrap>(%v1, %d)
+    %c1 = u64.add<wrap>(%c, 1:u64<wrap>)
+    %t1 = u64.add<wrap>(%t, %v)
+    %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %donde = u64.min(%k1, n)
+    %s1 = gamma(%coma, then = {
+      %s2 = store<LM>(lim, %donde, %t1, %s)
+      yield %s2
+    }, else = {
+      yield %s
+    })
+    %q1 = u64.gt(%c, 0:u64<wrap>)
+    %q2 = u64.le(%c, 6:u64<wrap>)
+    %q3 = u64.lt(%k, n)
+    %q4 = bool.and(%q1, %q2)
+    %q5 = bool.and(%q4, %q3)
+    %vale = select(%coma, %q5, %cifra)
+    %b1 = bool.and(%b, %vale)
+    %k2 = select(%coma, %k1, %k)
+    %v3 = select(%coma, 0:u64<wrap>, %v2)
+    %c2 = select(%coma, 0:u64<wrap>, %c1)
+    %t2 = select(%coma, %t1, %t)
+    yield (continue = %b1, next_k = %k2, next_v = %v3, next_c = %c2, next_t = %t2, next_b = %b1, next_s = %s1)
+  }
+  %todos = u64.eq(%k9, n)
+  %bien = bool.and(%b9, %todos)
+  return (%bien, %s9)
+}
+
+fn er_entrena<T, LM, F>(texto: slice<T, shr, u8<wrap>>, yo: u64<wrap>, lim: slice<LM, shr, u64<wrap>>, fds: slice<F, shr, i32<wrap>>, pasos: u64<wrap>, oc: u64<wrap>, filas: u64<wrap>, solapa: bool, rapido: bool, w: st<world>) -> (code: u32<wrap>, w': st<world>)
+where disjoint(T, world), disjoint(LM, world), disjoint(F, world)
+{
+  %cfgbeta2 = call en_beta2<>()
+  %cfgbeta1 = call en_beta1<>()
+  %cfgtasa = call en_tasa<>()
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %trozos = u64.add<wrap>(lim[%n], 0:u64<wrap>)
+  %yo1 = u64.add<wrap>(yo, 1:u64<wrap>)
+  %de = u64.add<wrap>(lim[yo], 0:u64<wrap>)
+  %a = u64.add<wrap>(lim[%yo1], 0:u64<wrap>)
+  %mios = u64.sub<wrap>(%a, %de)
+  %lote = u64.mul<wrap>(%trozos, filas)
+  %nlocal = u64.mul<wrap>(%mios, filas)
+  (%o1, %o2, %o3, %o4, %pt) = call en_sitios(16:u64<wrap>, 64:u64<wrap>, oc)
+  %s = u64.add<wrap>(%pt, 1:u64<wrap>)
+  %dos = u64.shl<wrap>(%trozos, 1:u64<wrap>)
+  %nudos = u64.sub<wrap>(%dos, 1:u64<wrap>)
+  ; Dónde va en el mensaje lo de cada equipo: tantas ramas como le salen de sus trozos.
+  (%ini0, %si0) = region.alloc<IN0>(%n1, u64<wrap>)
+  %si1 = store<IN0>(%ini0, 0:u64<wrap>, 0:u64<wrap>, %si0)
+  (%sum, %si2) = theta_while(max = %n, init = (0:u64<wrap>, %si1)) |%j, (%h, %ss)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %r = call ar_cuenta(lim[%j], lim[%j1])
+    %h1 = u64.add<wrap>(%h, %r)
+    %ss1 = store<IN0>(%ini0, %j1, %h1, %ss)
+    yield (continue = true, next_h = %h1, next_ss = %ss1)
+  }
+  (%ini, %ti) = region.freeze<IN0 -> IN>(%ini0, %si2)
+  ; Con --solapa cada hueco va en dos partes: la segunda capa y la pérdida, [corte, s), salen en
+  ; cuanto están, y la primera capa, [0, corte), al acabar. Sin la opción, todo en la primera.
+  %red = u64.gt(%n, 1:u64<wrap>)
+  %junta = bool.and(solapa, %red)
+  %corte = select(%junta, %o3, %s)
+  %largo2 = u64.sub<wrap>(%s, %corte)
+  (%cor0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+  %sc1 = par_for<C0>(out = (%cor0, %sc0)) |%j| {
+    %v = u64.mul<wrap>(%ini[%j], %corte)
+    yield %v
+  }
+  (%cortes, %tc) = region.freeze<C0 -> C>(%cor0, %sc1)
+  (%cor20, %sc20) = region.alloc<C20>(%n1, u64<wrap>)
+  %sc21 = par_for<C20>(out = (%cor20, %sc20)) |%j| {
+    %v = u64.mul<wrap>(%ini[%j], %largo2)
+    yield %v
+  }
+  (%cortes2, %tc2) = region.freeze<C20 -> C2>(%cor20, %sc21)
+  %nr = u64.mul<wrap>(%sum, %corte)
+  (%r, %sr0) = region.alloc<R>(%nr, f32<ieee754>)
+  %sr1 = par_for<R>(out = (%r, %sr0)) |%i| { yield 0.0:f32<ieee754> }
+  %nr20 = u64.mul<wrap>(%sum, %largo2)
+  %nr2 = u64.max(%nr20, 1:u64<wrap>)
+  (%r2, %sr20) = region.alloc<R2>(%nr2, f32<ieee754>)
+  %sr21 = par_for<R2>(out = (%r2, %sr20)) |%i| { yield 0.0:f32<ieee754> }
+  %mihueco = u64.add<wrap>(%ini[yo], 0:u64<wrap>)
+  (%wp, %sw0) = region.alloc<W>(%pt, f32<ieee754>)
+  (%m, %sm0) = region.alloc<MM>(%pt, f32<ieee754>)
+  (%v, %sv0) = region.alloc<VV>(%pt, f32<ieee754>)
+  %semilla = call en_semilla<>()
+  %sw1 = call en_empieza<W>(16:u64<wrap>, 64:u64<wrap>, oc, %semilla, %wp, %sw0)
+  %sm1 = par_for<MM>(out = (%m, %sm0)) |%i| { yield 0.0:f32<ieee754> }
+  %sv1 = par_for<VV>(out = (%v, %sv0)) |%i| { yield 0.0:f32<ieee754> }
+  %nt = u64.mul<wrap>(%nudos, %s)
+  (%t, %st0) = region.alloc<TT>(%nt, f32<ieee754>)
+  (%mk, %sk0) = region.alloc<K>(%nudos, u8<wrap>)
+  (%mk2, %sk20) = region.alloc<K2>(%nudos, u8<wrap>)
+  %reserva = u64.max(%nlocal, 1:u64<wrap>)
+  (%pos, %sp0) = region.alloc<P>(%reserva, u64<wrap>)
+  %nx = u64.mul<wrap>(%reserva, 64:u64<wrap>)
+  (%x, %sx0) = region.alloc<X>(%nx, f32<ieee754>)
+  %ny = u64.mul<wrap>(%reserva, oc)
+  (%pre, %sy0) = region.alloc<Y>(%ny, f32<ieee754>)
+  %nz = u64.mul<wrap>(%reserva, 256:u64<wrap>)
+  (%z, %sz0) = region.alloc<Z>(%nz, f32<ieee754>)
+  (%mx, %smx0) = region.alloc<M>(%reserva, f32<ieee754>)
+  (%lse, %sl0) = region.alloc<L>(%reserva, f32<ieee754>)
+  (%dz, %sd0) = region.alloc<D>(%nz, f32<ieee754>)
+  (%dp, %so0) = region.alloc<O>(%ny, f32<ieee754>)
+  (%dx, %sdx0) = region.alloc<DX>(%nx, f32<ieee754>)
+  ; Para trabajar: los gradientes de las dos matrices de mis trozos, uno detrás de otro.
+  %nq0 = u64.mul<wrap>(%mios, 256:u64<wrap>)
+  %nq1 = u64.mul<wrap>(%nq0, oc)
+  %nq = u64.max(%nq1, 1:u64<wrap>)
+  (%q, %sq0) = region.alloc<Q>(%nq, f32<ieee754>)
+  (%lin, %sli0) = region.alloc<LIN>(240:u64<wrap>, u8<wrap>)
+  (%tp, %bp) = region.bytes<TP>("paso ")
+  (%tl, %bl) = region.bytes<TL>(" perdida ")
+  (%tc1, %bc) = region.bytes<TC>(" calculo ")
+  (%tr, %br) = region.bytes<TR>(" reunir ")
+  (%ta, %ba) = region.bytes<TA>(" resto ")
+  (%th, %bh) = region.bytes<TH>("huella ")
+  (%tn, %bn) = region.bytes<TN>(" pesos ")
+  (%tq, %bq) = region.bytes<TQ>(" primera ")
+  %raiz0 = u64.sub<wrap>(%dos, 2:u64<wrap>)
+  %raiz = u64.mul<wrap>(%raiz0, %s)
+  ; La MLP escribe desde cero en su vista de las hojas locales.
+  %inicio = u64.mul<wrap>(%de, %s)
+  %longitud = u64.mul<wrap>(%mios, %s)
+  %hojas = slice.sub(%t, %inicio, %longitud)
+  %g = slice.sub(%t, %raiz, %pt)
+  %rl = u64.add<wrap>(%raiz, %pt)
+  (%b1p, %b2p, %e9, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9, %a10, %a11, %a12, %a13, %a14, %a15, %a16, %a17, %a18, %a19, %wy) = theta_while(max = pasos, init = (1.0:f32<ieee754>, 1.0:f32<ieee754>, 0:u32<wrap>, %sw1, %sm1, %sv1, %st0, %sk0, %sp0, %sx0, %sy0, %sz0, %smx0, %sl0, %sd0, %so0, %sdx0, %sli0, %sr1, %sk20, %sr21, %sq0, w)) |%paso, (%p1, %p2, %e0, %b1, %b2, %b3, %b4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b15, %b16, %b17, %b18, %b19, %ww)| {
+      (%t0, %w1) = io.clock(%ww)
+      ; La primera mitad de mis trozos, que acaba con la segunda capa, y sus ramas enteras.
+      (%c4, %c6, %c7, %c8, %c9, %c10, %c11, %c12, %c13, %c19, %c1) = call en_trozos_a<T, W, TT, P, X, Y, Z, M, L, D, O, Q>(texto, %wp, %hojas, %paso, %lote, filas, %de, %a, 4:u64<wrap>, 16:u64<wrap>, oc, rapido, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %q, %b4, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b19) lend(%b1)
+      %c17 = call ar_hojas<K2>(%mk2, %de, %a, %b17)
+      (%c4a, %c17a) = call ar_suma_parte<TT, K2>(%t, %mk2, %trozos, %s, %corte, %largo2, %c4, %c17)
+      (%c18, %c4b) = call ar_empaqueta_parte<TT, R2>(%t, %trozos, %s, %corte, %largo2, %de, %a, %r2, %mihueco, %b18) lend(%c4a)
+      (%tm, %w1a) = io.clock(%w1)
+      (%er, %t1, %d4, %d5, %d6, %d7, %d8, %d9, %d12, %d13, %d14, %d19, %d1, %r1, %r2b, %w5) = gamma(%junta, then = {
+        ; La segunda capa viaja mientras se calcula la primera.
+        (%hh0, %pp, %wa) = io.allgather_start<PR>(fds, yo, %r2, %cortes2, 30000000000:u64<wrap>, %c18, %w1a)
+        (%f4, %f13, %f14, %f9, %f19, %f6, %f7, %f8, %f12, %f1) = call en_trozos_b<T, W, TT, P, X, Y, Z, D, O, DX, Q>(texto, %wp, %hojas, filas, %de, %a, 4:u64<wrap>, 16:u64<wrap>, oc, rapido, %pos, %x, %pre, %z, %dz, %dp, %dx, %q, %c4b, %c13, %b14, %c9, %c19) lend(%c6, %c7, %c8, %c12, %c1)
+        %f5 = call ar_hojas<K>(%mk, %de, %a, %b5)
+        (%f4a, %f5a) = call ar_suma_parte<TT, K>(%t, %mk, %trozos, %s, 0:u64<wrap>, %corte, %f4, %f5)
+        (%fr, %f4b) = call ar_empaqueta_parte<TT, R>(%t, %trozos, %s, 0:u64<wrap>, %corte, %de, %a, %r, %mihueco, %b16) lend(%f4a)
+        (%ft, %wb) = io.clock(%wa)
+        (%e1, %fr1, %wc) = io.allgather(fds, yo, %r, %cortes, 30000000000:u64<wrap>, %fr, %wb)
+        (%e2, %fr2, %wd) = io.allgather_wait<PR -> R2>(%hh0, %r2, %pp, %wc)
+        %e3 = u32.max(%e1, %e2)
+        yield (%e3, %ft, %f4b, %f5a, %f6, %f7, %f8, %f9, %f12, %f13, %f14, %f19, %f1, %fr1, %fr2, %wd)
+      }, else = {
+        (%f4, %f13, %f14, %f9, %f19, %f6, %f7, %f8, %f12, %f1) = call en_trozos_b<T, W, TT, P, X, Y, Z, D, O, DX, Q>(texto, %wp, %hojas, filas, %de, %a, 4:u64<wrap>, 16:u64<wrap>, oc, rapido, %pos, %x, %pre, %z, %dz, %dp, %dx, %q, %c4b, %c13, %b14, %c9, %c19) lend(%c6, %c7, %c8, %c12, %c1)
+        %f5 = call ar_hojas<K>(%mk, %de, %a, %b5)
+        (%f4a, %f5a) = call ar_suma_parte<TT, K>(%t, %mk, %trozos, %s, 0:u64<wrap>, %corte, %f4, %f5)
+        (%fr, %f4b) = call ar_empaqueta_parte<TT, R>(%t, %trozos, %s, 0:u64<wrap>, %corte, %de, %a, %r, %mihueco, %b16) lend(%f4a)
+        (%ft, %wb) = io.clock(%w1a)
+        (%e1, %fr1, %wc) = gamma(%red, then = {
+          (%e4, %fr3, %we) = io.allgather(fds, yo, %r, %cortes, 30000000000:u64<wrap>, %fr, %wb)
+          yield (%e4, %fr3, %we)
+        }, else = {
+          yield (0:u32<wrap>, %fr, %wb)
+        })
+        yield (%e1, %ft, %f4b, %f5a, %f6, %f7, %f8, %f9, %f12, %f13, %f14, %f19, %f1, %fr1, %c18, %wc)
+      })
+      (%t2, %w6) = io.clock(%w5)
+      %recibido = u32.eq(%er, 0:u32<wrap>)
+      (%q1, %q2, %h1, %h2, %h3, %h4c, %h5, %gr, %h17, %gr2, %ee, %b15a, %w8) = gamma(%recibido, then = {
+        ; Las ramas de los demás, cada una en su nudo, y el resto del árbol.
+        (%g4, %g5, %g17, %gr, %gr2) = theta_while(max = %n, init = (%d4, %d5, %c17a, %r1, %r2b)) |%j, (%q4, %q5, %q17, %qr, %qr2)| {
+          %otro = u64.ne(%j, yo)
+          (%q4a, %q5a, %q17a, %qra, %qr2a) = gamma(%otro, then = {
+            %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+            (%q4b, %q5b, %qrb) = call ar_desempaqueta_parte<R, TT, K>(%r, %trozos, %s, 0:u64<wrap>, %corte, lim[%j], lim[%j1], %ini[%j], %t, %mk, %q4, %q5) lend(%qr)
+            (%q4c, %q17b, %qr2b) = call ar_desempaqueta_parte<R2, TT, K2>(%r2, %trozos, %s, %corte, %largo2, lim[%j], lim[%j1], %ini[%j], %t, %mk2, %q4b, %q17) lend(%qr2)
+            yield (%q4c, %q5b, %q17b, %qrb, %qr2b)
+          }, else = {
+            yield (%q4, %q5, %q17, %qr, %qr2)
+          })
+          yield (continue = true, next_q4 = %q4a, next_q5 = %q5a, next_q17 = %q17a, next_qr = %qra, next_qr2 = %qr2a)
+        }
+        (%h4, %h5) = call ar_suma_parte<TT, K>(%t, %mk, %trozos, %s, 0:u64<wrap>, %corte, %g4, %g5)
+        (%h4a, %h17) = call ar_suma_parte<TT, K2>(%t, %mk2, %trozos, %s, %corte, %largo2, %h4, %g17)
+        (%l, %h4b) = load<TT>(%t, %rl, %h4a)
+        %q1 = f32.mul<ieee754>(%p1, %cfgbeta1)
+        %q2 = f32.mul<ieee754>(%p2, %cfgbeta2)
+        %k1 = f32.sub<ieee754>(1.0:f32<ieee754>, %q1)
+        %k2 = f32.sub<ieee754>(1.0:f32<ieee754>, %q2)
+        (%h1, %h2, %h3, %h4c) = call en_adam<TT, W, MM, VV>(%g, %wp, %m, %v, %cfgtasa, %cfgbeta1, %cfgbeta2, %k1, %k2, %d1, %b2, %b3) lend(%h4b)
+        (%t3, %w7) = io.clock(%w6)
+        %ns1 = u64.sub<wrap>(%t1, %t0)
+        %ns2 = u64.sub<wrap>(%t2, %t1)
+        %ns3 = u64.sub<wrap>(%t3, %t2)
+        %ns4 = u64.sub<wrap>(%tm, %t0)
+        %finita = f32.is_finite(%l)
+        (%ee, %b15a, %w8) = gamma(%finita, then = {
+          %lv = call en_diezmil(%l)
+          (%ee, %b15a, %w8) = call en_dice6<LIN, TP, TL, TC, TR, TA, TQ>(%lin, %tp, %paso, %tl, %lv, %tc1, %ns1, %tr, %ns2, %ta, %ns3, %tq, %ns4, %b15, %w7)
+          yield (%ee, %b15a, %w8)
+        }, else = {
+          yield (1:u32<wrap>, %b15, %w7)
+        })
+        yield (%q1, %q2, %h1, %h2, %h3, %h4c, %h5, %gr, %h17, %gr2, %ee, %b15a, %w8)
+      }, else = {
+        yield (%p1, %p2, %d1, %b2, %b3, %d4, %d5, %r1, %c17a, %r2b, %er, %b15, %w6)
+      })
+      %e2 = u32.max(%e0, %ee)
+      %e3 = u32.max(%e2, %er)
+      %bien = u32.eq(%e3, 0:u32<wrap>)
+      yield (continue = %bien, next_p1 = %q1, next_p2 = %q2, next_e0 = %e3, next_b1 = %h1, next_b2 = %h2, next_b3 = %h3, next_b4 = %h4c, next_b5 = %h5, next_b6 = %d6, next_b7 = %d7, next_b8 = %d8, next_b9 = %d9, next_b10 = %c10, next_b11 = %c11, next_b12 = %d12, next_b13 = %d13, next_b14 = %d14, next_b15 = %b15a, next_b16 = %gr, next_b17 = %h17, next_b18 = %gr2, next_b19 = %d19, next_ww = %w8)
+  }
+  (%e7, %a15b, %wx, %a1b) = call er_publica<F, W, LIN, TH, TN>(fds, yo, %wp, %e9, %lin, %th, %tn, %a15, %wy) lend(%a1)
+  %e6 = u32.max(%e9, %e7)
+  %ok = u32.eq(%e6, 0:u32<wrap>)
+  %code = select(%ok, 0:u32<wrap>, 1:u32<wrap>)
+  %q1 = region.escape(W -> world, %a1b, %wx)
+  %q2 = region.escape(MM -> world, %a2, %q1)
+  %q3 = region.escape(VV -> world, %a3, %q2)
+  %q4 = region.escape(TT -> world, %a4, %q3)
+  %q5 = region.escape(K -> world, %a5, %q4)
+  %q6 = region.escape(P -> world, %a6, %q5)
+  %q7 = region.escape(X -> world, %a7, %q6)
+  %q8 = region.escape(Y -> world, %a8, %q7)
+  %q9 = region.escape(Z -> world, %a9, %q8)
+  %q10 = region.escape(M -> world, %a10, %q9)
+  %q11 = region.escape(L -> world, %a11, %q10)
+  %q12 = region.escape(D -> world, %a12, %q11)
+  %q13 = region.escape(O -> world, %a13, %q12)
+  %q14 = region.escape(DX -> world, %a14, %q13)
+  %q15 = region.escape(LIN -> world, %a15b, %q14)
+  %q16 = region.escape(R -> world, %a16, %q15)
+  %q17 = region.escape(IN -> world, %ti, %q16)
+  %q18 = region.escape(C -> world, %tc, %q17)
+  %q19 = region.escape(TP -> world, %bp, %q18)
+  %q20 = region.escape(TL -> world, %bl, %q19)
+  %q21 = region.escape(TC -> world, %bc, %q20)
+  %q22 = region.escape(TR -> world, %br, %q21)
+  %q23 = region.escape(TA -> world, %ba, %q22)
+  %q24 = region.escape(TH -> world, %bh, %q23)
+  %q25 = region.escape(TN -> world, %bn, %q24)
+  %q26 = region.escape(TQ -> world, %bq, %q25)
+  %q27 = region.escape(R2 -> world, %a18, %q26)
+  %q28 = region.escape(K2 -> world, %a17, %q27)
+  %q29 = region.escape(C2 -> world, %tc2, %q28)
+  %q29b = region.escape(Q -> world, %a19, %q29)
+  return (%code, %q29b)
+}
+
+; Mi parte de un paso: el gradiente de mis trozos con los pesos de ahora y las ramas que salen de ellos.
+fn er_calcula<T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q>(texto: slice<T, shr, u8<wrap>>, wp: slice<W, shr, f32<ieee754>>, t: slice<TT, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, paso: u64<wrap>, pasos: u64<wrap>, lote: u64<wrap>, filas: u64<wrap>, de: u64<wrap>, a: u64<wrap>, oc: u64<wrap>, rapido: bool, trozos: u64<wrap>, s: u64<wrap>, nred: u64<wrap>, pos: slice<P, mut, u64<wrap>>, x: slice<X, mut, f32<ieee754>>, pre: slice<Y, mut, f32<ieee754>>, z: slice<Z, mut, f32<ieee754>>, mx: slice<M, mut, f32<ieee754>>, lse: slice<L, mut, f32<ieee754>>, dz: slice<D, mut, f32<ieee754>>, dp: slice<O, mut, f32<ieee754>>, dx: slice<DX, mut, f32<ieee754>>, q: slice<Q, mut, f32<ieee754>>, st: st<TT>, sk: st<K>, sp: st<P>, sx: st<X>, sy: st<Y>, sz: st<Z>, sm: st<M>, sl: st<L>, sd: st<D>, so: st<O>, sdx: st<DX>, sq: st<Q>) -> (st': st<TT>, sk': st<K>, sp': st<P>, sx': st<X>, sy': st<Y>, sz': st<Z>, sm': st<M>, sl': st<L>, sd': st<D>, so': st<O>, sdx': st<DX>, sq': st<Q>)
+where disjoint(T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q)
+{
+  ; El último envío ya no tiene otro lote que preparar.
+  %queda = u64.lt(paso, pasos)
+  (%g9, %k9, %p9, %x9, %y9, %z9, %m9, %l9, %d9, %o9, %dx9, %q9) = gamma(%queda, then = {
+    %inicio = u64.mul<wrap>(de, s)
+    %mios = u64.sub<wrap>(a, de)
+    %longitud = u64.mul<wrap>(%mios, s)
+    %hojas = slice.sub(t, %inicio, %longitud)
+    (%g1, %p1, %x1, %y1, %z1, %m1, %l1, %d1, %o1, %dx1, %q1) = call en_trozos<T, W, TT, P, X, Y, Z, M, L, D, O, DX, Q>(texto, wp, %hojas, paso, lote, filas, de, a, 4:u64<wrap>, 16:u64<wrap>, oc, rapido, pos, x, pre, z, mx, lse, dz, dp, dx, q, st, sp, sx, sy, sz, sm, sl, sd, so, sdx, sq)
+    %k1 = call ar_hojas<K>(mk, de, a, sk)
+    (%g2, %k2) = call ar_suma_bf16<TT, K>(t, mk, trozos, s, nred, %g1, %k1)
+    yield (%g2, %k2, %p1, %x1, %y1, %z1, %m1, %l1, %d1, %o1, %dx1, %q1)
+  }, else = {
+    yield (st, sk, sp, sx, sy, sz, sm, sl, sd, so, sdx, sq)
+  })
+  return (%g9, %k9, %p9, %x9, %y9, %z9, %m9, %l9, %d9, %o9, %dx9, %q9)
+}
+
+; Las ramas de todos, de r a su nudo en t2, el resto del árbol y Adam con la raíz. Da la pérdida del
+; paso que se ha sumado.
+fn er_cierra<R, IN, LM, TU, K2, W, MM, VV>(r: slice<R, shr, u32<wrap>>, ini: slice<IN, shr, u64<wrap>>, lim: slice<LM, shr, u64<wrap>>, grano: u64<wrap>, trozos: u64<wrap>, s: u64<wrap>, bf16: bool, nred: u64<wrap>, t2: slice<TU, mut, f32<ieee754>>, mk2: slice<K2, mut, u8<wrap>>, wp: slice<W, mut, f32<ieee754>>, m: slice<MM, mut, f32<ieee754>>, v: slice<VV, mut, f32<ieee754>>, p1: f32<ieee754>, p2: f32<ieee754>, su: st<TU>, sk: st<K2>, sw: st<W>, sm: st<MM>, sv: st<VV>) -> (p1': f32<ieee754>, p2': f32<ieee754>, l: f32<ieee754>, su': st<TU>, sk': st<K2>, sw': st<W>, sm': st<MM>, sv': st<VV>)
+where disjoint(R, IN, LM, TU, K2, W, MM, VV)
+{
+  %cfgbeta2 = call en_beta2<>()
+  %cfgbeta1 = call en_beta1<>()
+  %cfgtasa = call en_tasa<>()
+  (%u10, %k10) = call ar_recoge32<R, IN, LM, TU, K2>(r, ini, lim, grano, trozos, s, bf16, nred, t2, mk2, su, sk)
+  %pt = u64.sub<wrap>(s, 1:u64<wrap>)
+  %dos = u64.shl<wrap>(trozos, 1:u64<wrap>)
+  %raiz0 = u64.sub<wrap>(%dos, 2:u64<wrap>)
+  %raiz = u64.mul<wrap>(%raiz0, s)
+  %rl = u64.add<wrap>(%raiz, %pt)
+  (%l, %u11) = load<TU>(t2, %rl, %u10)
+  %g = slice.sub(t2, %raiz, %pt)
+  %q1 = f32.mul<ieee754>(p1, %cfgbeta1)
+  %q2 = f32.mul<ieee754>(p2, %cfgbeta2)
+  %c1 = f32.sub<ieee754>(1.0:f32<ieee754>, %q1)
+  %c2 = f32.sub<ieee754>(1.0:f32<ieee754>, %q2)
+  (%h1, %h2, %h3, %u12) = call en_adam<TU, W, MM, VV>(%g, wp, m, v, %cfgtasa, %cfgbeta1, %cfgbeta2, %c1, %c2, sw, sm, sv) lend(%u11)
+  return (%q1, %q2, %l, %u12, %k10, %h1, %h2, %h3)
+}
+
+; Como er_entrena, con lo que va por la red en palabras de 32 bits (ar_empaqueta32) y dos opciones que cambian los
+; bits, los mismos con cualquier reparto:
+;
+; - `retraso`: lo de un paso viaja mientras se calcula el siguiente, que empieza con los pesos de antes.
+;   El gradiente que se aplica en el paso t es el de los pesos del paso t − 1 (en la primera vuelta no
+;   se aplica ninguno, y al acabar, el último). La red solo se ve si tarda más que calcular.
+; - `bf16`: cada nudo del árbol se suma en bf16 y se manda la mitad de bytes; la pérdida va entera.
+;
+; Con `retraso`, la línea de cada paso lleva la pérdida del gradiente que se aplica en ella, la del paso
+; anterior, y al final sale `final PASOS perdida L` con la del último.
+fn er_retrasa<T, LM, F>(texto: slice<T, shr, u8<wrap>>, yo: u64<wrap>, lim: slice<LM, shr, u64<wrap>>, fds: slice<F, shr, i32<wrap>>, pasos: u64<wrap>, oc: u64<wrap>, filas: u64<wrap>, rapido: bool, retraso: bool, bf16: bool, w: st<world>) -> (code: u32<wrap>, w': st<world>)
+where disjoint(T, world), disjoint(LM, world), disjoint(F, world)
+{
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %trozos = u64.add<wrap>(lim[%n], 0:u64<wrap>)
+  %yo1 = u64.add<wrap>(yo, 1:u64<wrap>)
+  %de = u64.add<wrap>(lim[yo], 0:u64<wrap>)
+  %a = u64.add<wrap>(lim[%yo1], 0:u64<wrap>)
+  %mios = u64.sub<wrap>(%a, %de)
+  %lote = u64.mul<wrap>(%trozos, filas)
+  %nlocal = u64.mul<wrap>(%mios, filas)
+  (%o1, %o2, %o3, %o4, %pt) = call en_sitios(16:u64<wrap>, 64:u64<wrap>, oc)
+  %s = u64.add<wrap>(%pt, 1:u64<wrap>)
+  %s32 = call ar_palabras(%s, bf16)
+  %nred = select(bf16, %pt, 0:u64<wrap>)
+  %dos = u64.shl<wrap>(%trozos, 1:u64<wrap>)
+  %nudos = u64.sub<wrap>(%dos, 1:u64<wrap>)
+  (%ini0, %si0) = region.alloc<IN0>(%n1, u64<wrap>)
+  %si1 = store<IN0>(%ini0, 0:u64<wrap>, 0:u64<wrap>, %si0)
+  (%sum, %si2) = theta_while(max = %n, init = (0:u64<wrap>, %si1)) |%j, (%h, %ss)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %r = call ar_cuenta(lim[%j], lim[%j1])
+    %h1 = u64.add<wrap>(%h, %r)
+    %ss1 = store<IN0>(%ini0, %j1, %h1, %ss)
+    yield (continue = true, next_h = %h1, next_ss = %ss1)
+  }
+  (%ini, %ti) = region.freeze<IN0 -> IN>(%ini0, %si2)
+  (%cor0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+  %sc1 = par_for<C0>(out = (%cor0, %sc0)) |%j| {
+    %v = u64.mul<wrap>(%ini[%j], %s32)
+    yield %v
+  }
+  (%cortes, %tc) = region.freeze<C0 -> C>(%cor0, %sc1)
+  %red = u64.gt(%n, 1:u64<wrap>)
+  %nr = u64.mul<wrap>(%sum, %s32)
+  (%r, %sr0) = region.alloc<R>(%nr, u32<wrap>)
+  %sr1 = par_for<R>(out = (%r, %sr0)) |%i| { yield 0:u32<wrap> }
+  %mihueco = u64.add<wrap>(%ini[yo], 0:u64<wrap>)
+  (%wp, %sw0) = region.alloc<W>(%pt, f32<ieee754>)
+  (%m, %sm0) = region.alloc<MM>(%pt, f32<ieee754>)
+  (%v, %sv0) = region.alloc<VV>(%pt, f32<ieee754>)
+  %semilla = call en_semilla<>()
+  %sw1 = call en_empieza<W>(16:u64<wrap>, 64:u64<wrap>, oc, %semilla, %wp, %sw0)
+  %sm1 = par_for<MM>(out = (%m, %sm0)) |%i| { yield 0.0:f32<ieee754> }
+  %sv1 = par_for<VV>(out = (%v, %sv0)) |%i| { yield 0.0:f32<ieee754> }
+  %nt = u64.mul<wrap>(%nudos, %s)
+  (%t, %st0) = region.alloc<TT>(%nt, f32<ieee754>)
+  ; La reunión solo necesita el árbol por encima del corte común:
+  ; con 8,8 llegan dos ramas, con 3,5 se conserva el árbol completo.
+  %grano = call ar_grano<LM>(lim)
+  %recibidos = u64.div<wrap>(%trozos, %grano)
+  %doble = u64.shl<wrap>(%recibidos, 1:u64<wrap>)
+  %nudos2 = u64.sub<wrap>(%doble, 1:u64<wrap>)
+  %nt2 = u64.mul<wrap>(%nudos2, %s)
+  (%t2, %su0) = region.alloc<TU>(%nt2, f32<ieee754>)
+  (%mk, %sk0) = region.alloc<K>(%nudos, u8<wrap>)
+  (%mk2, %sk20) = region.alloc<K2>(%nudos2, u8<wrap>)
+  %reserva = u64.max(%nlocal, 1:u64<wrap>)
+  (%pos, %sp0) = region.alloc<P>(%reserva, u64<wrap>)
+  %nx = u64.mul<wrap>(%reserva, 64:u64<wrap>)
+  (%x, %sx0) = region.alloc<X>(%nx, f32<ieee754>)
+  %ny = u64.mul<wrap>(%reserva, oc)
+  (%pre, %sy0) = region.alloc<Y>(%ny, f32<ieee754>)
+  %nz = u64.mul<wrap>(%reserva, 256:u64<wrap>)
+  (%z, %sz0) = region.alloc<Z>(%nz, f32<ieee754>)
+  (%mx, %smx0) = region.alloc<M>(%reserva, f32<ieee754>)
+  (%lse, %sl0) = region.alloc<L>(%reserva, f32<ieee754>)
+  (%dz, %sd0) = region.alloc<D>(%nz, f32<ieee754>)
+  (%dp, %so0) = region.alloc<O>(%ny, f32<ieee754>)
+  (%dx, %sdx0) = region.alloc<DX>(%nx, f32<ieee754>)
+  %nq0 = u64.mul<wrap>(%mios, 256:u64<wrap>)
+  %nq1 = u64.mul<wrap>(%nq0, oc)
+  %nq = u64.max(%nq1, 1:u64<wrap>)
+  (%q, %sq0) = region.alloc<Q>(%nq, f32<ieee754>)
+  (%lin, %sli0) = region.alloc<LIN>(240:u64<wrap>, u8<wrap>)
+  (%tp, %bp) = region.bytes<TP>("paso ")
+  (%tl, %bl) = region.bytes<TL>(" perdida ")
+  (%tc1, %bc) = region.bytes<TC>(" calculo ")
+  (%tr, %br) = region.bytes<TR>(" reunir ")
+  (%ta, %ba) = region.bytes<TA>(" resto ")
+  (%th, %bh) = region.bytes<TH>("huella ")
+  (%tn, %bn) = region.bytes<TN>(" pesos ")
+  (%tq, %bq) = region.bytes<TQ>(" primera ")
+  (%tf, %bf) = region.bytes<TF>("final ")
+  ; Mi parte del paso 0; cada vuelta acaba con la del siguiente.
+  (%c4, %c5, %c6, %c7, %c8, %c9, %c10, %c11, %c12, %c13, %c14, %c19, %c1) = call er_calcula<T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wp, %t, %mk, 0:u64<wrap>, pasos, %lote, filas, %de, %a, oc, rapido, %trozos, %s, %nred, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %dx, %q, %st0, %sk0, %sp0, %sx0, %sy0, %sz0, %smx0, %sl0, %sd0, %so0, %sdx0, %sq0) lend(%sw1)
+  (%b1p, %b2p, %e9, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9, %a10, %a11, %a12, %a13, %a14, %a15, %a16, %a17, %a18, %a19, %wy) = theta_while(max = pasos, init = (1.0:f32<ieee754>, 1.0:f32<ieee754>, 0:u32<wrap>, %c1, %sm1, %sv1, %c4, %c5, %c6, %c7, %c8, %c9, %c10, %c11, %c12, %c13, %c14, %sli0, %sr1, %su0, %sk20, %c19, w)) |%paso, (%p1, %p2, %e0, %b1, %b2, %b3, %b4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b15, %b16, %b17, %b18, %b19, %ww)| {
+    (%t0, %w1) = io.clock(%ww)
+    %sig = u64.add<wrap>(%paso, 1:u64<wrap>)
+    (%er, %ns1, %ns2, %ns3, %l, %q1, %q2, %d1, %d2, %d3, %d4, %d5, %d6, %d7, %d8, %d9, %d10, %d11, %d12, %d13, %d14, %d16, %d17, %d18, %d19, %w5) = gamma(retraso, then = {
+      ; En r está lo de todos del paso anterior: se acaba y se aplica.
+      %hay = u64.gt(%paso, 0:u64<wrap>)
+      (%x1, %x2, %xl, %x17, %x18, %xw, %xm, %xv, %x16) = gamma(%hay, then = {
+        (%y1, %y2, %yl, %y17, %y18, %yw, %ym, %yv, %y16) = call er_cierra<R, IN, LM, TU, K2, W, MM, VV>(%r, %ini, lim, %grano, %recibidos, %s, bf16, %nred, %t2, %mk2, %wp, %m, %v, %p1, %p2, %b17, %b18, %b1, %b2, %b3) lend(%b16)
+        yield (%y1, %y2, %yl, %y17, %y18, %yw, %ym, %yv, %y16)
+      }, else = {
+        yield (%p1, %p2, 0.0:f32<ieee754>, %b17, %b18, %b1, %b2, %b3, %b16)
+      })
+      ; Lo mío de este paso sale, y mientras viaja se calcula mi parte del siguiente.
+      (%xr, %x4) = call ar_empaqueta32<TT, R>(%t, %trozos, %s, %de, %a, %r, %mihueco, bf16, %x16) lend(%b4)
+      (%ta1, %w2) = io.clock(%w1)
+      (%e1, %tb1, %z4, %z5, %z6, %z7, %z8, %z9, %z10, %z11, %z12, %z13, %z14, %z19, %zw, %zr, %w3) = gamma(%red, then = {
+        (%hh, %pp, %wa) = io.allgather_start<PR>(fds, yo, %r, %cortes, 30000000000:u64<wrap>, %xr, %w2)
+        (%f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %f19, %fw) = call er_calcula<T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wp, %t, %mk, %sig, pasos, %lote, filas, %de, %a, oc, rapido, %trozos, %s, %nred, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %dx, %q, %x4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b19) lend(%xw)
+        (%tb2, %wb) = io.clock(%wa)
+        (%e2, %fr, %wc) = io.allgather_wait<PR -> R>(%hh, %r, %pp, %wb)
+        yield (%e2, %tb2, %f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %f19, %fw, %fr, %wc)
+      }, else = {
+        (%f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %f19, %fw) = call er_calcula<T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wp, %t, %mk, %sig, pasos, %lote, filas, %de, %a, oc, rapido, %trozos, %s, %nred, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %dx, %q, %x4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b19) lend(%xw)
+        (%tb2, %wb) = io.clock(%w2)
+        yield (0:u32<wrap>, %tb2, %f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %f19, %fw, %xr, %wb)
+      })
+      (%tc2, %w4) = io.clock(%w3)
+      %m1 = u64.sub<wrap>(%tb1, %ta1)
+      %m2 = u64.sub<wrap>(%tc2, %tb1)
+      %m3 = u64.sub<wrap>(%ta1, %t0)
+      yield (%e1, %m1, %m2, %m3, %xl, %x1, %x2, %zw, %xm, %xv, %z4, %z5, %z6, %z7, %z8, %z9, %z10, %z11, %z12, %z13, %z14, %zr, %x17, %x18, %z19, %w4)
+    }, else = {
+      ; Sin retraso: se manda, se espera, se aplica y se calcula el siguiente.
+      (%xr, %x4) = call ar_empaqueta32<TT, R>(%t, %trozos, %s, %de, %a, %r, %mihueco, bf16, %b16) lend(%b4)
+      (%ta1, %w2) = io.clock(%w1)
+      (%e1, %xr2, %w3) = gamma(%red, then = {
+        (%e3, %fr, %wc) = io.allgather(fds, yo, %r, %cortes, 30000000000:u64<wrap>, %xr, %w2)
+        yield (%e3, %fr, %wc)
+      }, else = {
+        yield (0:u32<wrap>, %xr, %w2)
+      })
+      (%tb1, %w3a) = io.clock(%w3)
+      %recibido = u32.eq(%e1, 0:u32<wrap>)
+      (%nr1, %nr2, %nr3, %nl, %np1, %np2, %nw, %nm, %nv, %n4, %n5, %n6, %n7, %n8, %n9, %n10, %n11, %n12, %n13, %n14, %n16, %n17, %n18, %n19, %nw4) = gamma(%recibido, then = {
+        (%y1, %y2, %yl, %y17, %y18, %yw, %ym, %yv, %y16) = call er_cierra<R, IN, LM, TU, K2, W, MM, VV>(%r, %ini, lim, %grano, %recibidos, %s, bf16, %nred, %t2, %mk2, %wp, %m, %v, %p1, %p2, %b17, %b18, %b1, %b2, %b3) lend(%xr2)
+        (%tc2, %w3b) = io.clock(%w3a)
+        (%f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %f19, %fw) = call er_calcula<T, W, TT, K, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wp, %t, %mk, %sig, pasos, %lote, filas, %de, %a, oc, rapido, %trozos, %s, %nred, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %dx, %q, %x4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b19) lend(%yw)
+        (%td2, %w4) = io.clock(%w3b)
+        %m1 = u64.sub<wrap>(%td2, %tc2)
+        %m2 = u64.sub<wrap>(%tb1, %ta1)
+        %m30 = u64.sub<wrap>(%ta1, %t0)
+        %m31 = u64.sub<wrap>(%tc2, %tb1)
+        %m3 = u64.add<wrap>(%m30, %m31)
+        yield (%m1, %m2, %m3, %yl, %y1, %y2, %fw, %ym, %yv, %f4, %f5, %f6, %f7, %f8, %f9, %f10, %f11, %f12, %f13, %f14, %y16, %y17, %y18, %f19, %w4)
+      }, else = {
+        yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0.0:f32<ieee754>, %p1, %p2, %b1, %b2, %b3, %x4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %xr2, %b17, %b18, %b19, %w3a)
+      })
+      yield (%e1, %nr1, %nr2, %nr3, %nl, %np1, %np2, %nw, %nm, %nv, %n4, %n5, %n6, %n7, %n8, %n9, %n10, %n11, %n12, %n13, %n14, %n16, %n17, %n18, %n19, %nw4)
+    })
+    %finita = f32.is_finite(%l)
+    %sinerror = u32.eq(%er, 0:u32<wrap>)
+    %publica = bool.and(%finita, %sinerror)
+    (%ee, %b15a, %w8) = gamma(%publica, then = {
+      %lv = call en_diezmil(%l)
+      (%ee, %b15a, %w8) = call en_dice6<LIN, TP, TL, TC, TR, TA, TQ>(%lin, %tp, %paso, %tl, %lv, %tc1, %ns1, %tr, %ns2, %ta, %ns3, %tq, 0:u64<wrap>, %b15, %w5)
+      yield (%ee, %b15a, %w8)
+    }, else = {
+      yield (1:u32<wrap>, %b15, %w5)
+    })
+    %e2 = u32.max(%e0, %ee)
+    %e3 = u32.max(%e2, %er)
+    %bien = u32.eq(%e3, 0:u32<wrap>)
+    yield (continue = %bien, next_p1 = %q1, next_p2 = %q2, next_e0 = %e3, next_b1 = %d1, next_b2 = %d2, next_b3 = %d3, next_b4 = %d4, next_b5 = %d5, next_b6 = %d6, next_b7 = %d7, next_b8 = %d8, next_b9 = %d9, next_b10 = %d10, next_b11 = %d11, next_b12 = %d12, next_b13 = %d13, next_b14 = %d14, next_b15 = %b15a, next_b16 = %d16, next_b17 = %d17, next_b18 = %d18, next_b19 = %d19, next_ww = %w8)
+  }
+  ; Solo queda un gradiente pendiente si hubo al menos un envío y llegó bien.
+  %hubo = u64.gt(pasos, 0:u64<wrap>)
+  %llego = u32.eq(%e9, 0:u32<wrap>)
+  %pendiente = bool.and(retraso, %hubo)
+  %aplica = bool.and(%pendiente, %llego)
+  (%ef, %a1c, %a2c, %a3c, %a17c, %a18c, %a16c, %a15c, %wz) = gamma(%aplica, then = {
+    (%y1, %y2, %yl, %y17, %y18, %yw, %ym, %yv, %y16) = call er_cierra<R, IN, LM, TU, K2, W, MM, VV>(%r, %ini, lim, %grano, %recibidos, %s, bf16, %nred, %t2, %mk2, %wp, %m, %v, %b1p, %b2p, %a17, %a18, %a1, %a2, %a3) lend(%a16)
+    %finita = f32.is_finite(%yl)
+    (%e5, %a15d, %wq) = gamma(%finita, then = {
+      %lv = call en_diezmil(%yl)
+      (%e5, %a15d, %wq) = call en_dice2<LIN, TF, TL>(%lin, %tf, pasos, %tl, %lv, %a15, %wy)
+      yield (%e5, %a15d, %wq)
+    }, else = {
+      yield (1:u32<wrap>, %a15, %wy)
+    })
+    yield (%e5, %yw, %ym, %yv, %y17, %y18, %y16, %a15d, %wq)
+  }, else = {
+    yield (0:u32<wrap>, %a1, %a2, %a3, %a17, %a18, %a16, %a15, %wy)
+  })
+  %todos = u32.max(%e9, %ef)
+  (%e7, %a15b, %wx, %a1b) = call er_publica<F, W, LIN, TH, TN>(fds, yo, %wp, %todos, %lin, %th, %tn, %a15c, %wz) lend(%a1c)
+  %e6a = u32.max(%e9, %e7)
+  %e6 = u32.max(%e6a, %ef)
+  %ok = u32.eq(%e6, 0:u32<wrap>)
+  %code = select(%ok, 0:u32<wrap>, 1:u32<wrap>)
+  %q1 = region.escape(W -> world, %a1b, %wx)
+  %q2 = region.escape(MM -> world, %a2c, %q1)
+  %q3 = region.escape(VV -> world, %a3c, %q2)
+  %q4 = region.escape(TT -> world, %a4, %q3)
+  %q5 = region.escape(K -> world, %a5, %q4)
+  %q6 = region.escape(P -> world, %a6, %q5)
+  %q7 = region.escape(X -> world, %a7, %q6)
+  %q8 = region.escape(Y -> world, %a8, %q7)
+  %q9 = region.escape(Z -> world, %a9, %q8)
+  %q10 = region.escape(M -> world, %a10, %q9)
+  %q11 = region.escape(L -> world, %a11, %q10)
+  %q12 = region.escape(D -> world, %a12, %q11)
+  %q13 = region.escape(O -> world, %a13, %q12)
+  %q14 = region.escape(DX -> world, %a14, %q13)
+  %q15 = region.escape(LIN -> world, %a15b, %q14)
+  %q16 = region.escape(R -> world, %a16c, %q15)
+  %q17 = region.escape(IN -> world, %ti, %q16)
+  %q18 = region.escape(C -> world, %tc, %q17)
+  %q19 = region.escape(TP -> world, %bp, %q18)
+  %q20 = region.escape(TL -> world, %bl, %q19)
+  %q21 = region.escape(TC -> world, %bc, %q20)
+  %q22 = region.escape(TR -> world, %br, %q21)
+  %q23 = region.escape(TA -> world, %ba, %q22)
+  %q24 = region.escape(TH -> world, %bh, %q23)
+  %q25 = region.escape(TN -> world, %bn, %q24)
+  %q26 = region.escape(TQ -> world, %bq, %q25)
+  %q27 = region.escape(TU -> world, %a17c, %q26)
+  %q28 = region.escape(K2 -> world, %a18c, %q27)
+  %q29 = region.escape(TF -> world, %bf, %q28)
+  %q30 = region.escape(Q -> world, %a19, %q29)
+  return (%code, %q30)
+}
+
+; Pasos locales («--cada=H», lib/entrena/local.osir): `grupos` trabajadores de K/grupos trozos, cada
+; uno con sus pesos y su Adam, dan H pasos sin red y luego se juntan con un solo io.allgather. Con
+; `bf16`, lo que manda cada uno va en bf16. Los mismos bits con cualquier reparto en el que cada equipo
+; haga trabajadores enteros. Cada paso indica «aporte» de este equipo (con uno solo, «perdida» del
+; lote), y al juntarse sale `ronda R perdida L` con la media del lote en esa ronda.
+fn er_local<T, LM, F>(texto: slice<T, shr, u8<wrap>>, yo: u64<wrap>, lim: slice<LM, shr, u64<wrap>>, fds: slice<F, shr, i32<wrap>>, pasos: u64<wrap>, oc: u64<wrap>, filas: u64<wrap>, rapido: bool, bf16: bool, cada: u64<wrap>, grupos: u64<wrap>, w: st<world>) -> (code: u32<wrap>, w': st<world>)
+where disjoint(T, world), disjoint(LM, world), disjoint(F, world)
+{
+  %cfgexterior = call en_exterior<>()
+  %cfgbeta2 = call en_beta2<>()
+  %cfgbeta1 = call en_beta1<>()
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %trozos = u64.add<wrap>(lim[%n], 0:u64<wrap>)
+  %c = u64.div<wrap>(%trozos, grupos)
+  %yo1 = u64.add<wrap>(yo, 1:u64<wrap>)
+  %de = u64.add<wrap>(lim[yo], 0:u64<wrap>)
+  %a = u64.add<wrap>(lim[%yo1], 0:u64<wrap>)
+  %gde = u64.div<wrap>(%de, %c)
+  %ga = u64.div<wrap>(%a, %c)
+  %gl = u64.sub<wrap>(%ga, %gde)
+  ; Los trabajadores se turnan. Comparten activaciones, temporal de productos
+  ; y árbol de c hojas. Un equipo vacío no calcula ningún gradiente.
+  %activo = u64.gt(%gl, 0:u64<wrap>)
+  %mios = select(%activo, %c, 0:u64<wrap>)
+  %lote = u64.mul<wrap>(%trozos, filas)
+  %nlocal = u64.mul<wrap>(%mios, filas)
+  (%o1, %o2, %o3, %o4, %pt) = call en_sitios(16:u64<wrap>, 64:u64<wrap>, oc)
+  %s = u64.add<wrap>(%pt, 1:u64<wrap>)
+  %s32 = call ar_palabras(%s, bf16)
+  %nred = select(bf16, %pt, 0:u64<wrap>)
+  %ritmo = f32.add<ieee754>(%cfgexterior, 0.0:f32<ieee754>)
+  %mu = f32.add<ieee754>(%cfgbeta1, 0.0:f32<ieee754>)
+  ; Cuántas ramas del árbol de fuera manda cada equipo, y desde dónde.
+  (%ini0, %si0) = region.alloc<IN0>(%n1, u64<wrap>)
+  %si1 = store<IN0>(%ini0, 0:u64<wrap>, 0:u64<wrap>, %si0)
+  (%sum, %si2) = theta_while(max = %n, init = (0:u64<wrap>, %si1)) |%j, (%h, %ss)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %gj = u64.div<wrap>(lim[%j], %c)
+    %gj1 = u64.div<wrap>(lim[%j1], %c)
+    %r = call ar_cuenta(%gj, %gj1)
+    %h1 = u64.add<wrap>(%h, %r)
+    %ss1 = store<IN0>(%ini0, %j1, %h1, %ss)
+    yield (continue = true, next_h = %h1, next_ss = %ss1)
+  }
+  (%ini, %ti) = region.freeze<IN0 -> IN>(%ini0, %si2)
+  (%cor0, %sc0) = region.alloc<C0>(%n1, u64<wrap>)
+  %sc1 = par_for<C0>(out = (%cor0, %sc0)) |%j| {
+    %v = u64.mul<wrap>(%ini[%j], %s32)
+    yield %v
+  }
+  (%cortes, %tc) = region.freeze<C0 -> C>(%cor0, %sc1)
+  %red = u64.gt(%n, 1:u64<wrap>)
+  %nr0 = u64.mul<wrap>(%sum, %s32)
+  %nr = u64.max(%nr0, 1:u64<wrap>)
+  (%r, %sr0) = region.alloc<R>(%nr, u32<wrap>)
+  %sr1 = par_for<R>(out = (%r, %sr0)) |%i| { yield 0:u32<wrap> }
+  %mihueco = u64.add<wrap>(%ini[yo], 0:u64<wrap>)
+  ; Los pesos de fuera, su impulso, y los de cada trabajador mío con su Adam.
+  %glr = u64.max(%gl, 1:u64<wrap>)
+  %nw = u64.mul<wrap>(%glr, %pt)
+  (%wo, %swo0) = region.alloc<WO>(%pt, f32<ieee754>)
+  (%mo, %smo0) = region.alloc<MO>(%pt, f32<ieee754>)
+  (%wl, %swl0) = region.alloc<WL>(%nw, f32<ieee754>)
+  (%ml, %sml0) = region.alloc<ML>(%nw, f32<ieee754>)
+  (%vl, %svl0) = region.alloc<VL>(%nw, f32<ieee754>)
+  %semilla = call en_semilla<>()
+  %swo1 = call en_empieza<WO>(16:u64<wrap>, 64:u64<wrap>, oc, %semilla, %wo, %swo0)
+  %smo1 = par_for<MO>(out = (%mo, %smo0)) |%i| { yield 0.0:f32<ieee754> }
+  %sml1 = par_for<ML>(out = (%ml, %sml0)) |%i| { yield 0.0:f32<ieee754> }
+  %svl1 = par_for<VL>(out = (%vl, %svl0)) |%i| { yield 0.0:f32<ieee754> }
+  (%swl1, %swo2) = call lo_reparte<WO, WL>(%wo, %wl, %gl, %swl0) lend(%swo1)
+  (%ls, %sls0) = region.alloc<LS>(%glr, f32<ieee754>)
+  %sls1 = par_for<LS>(out = (%ls, %sls0)) |%i| { yield 0.0:f32<ieee754> }
+  %hojas = u64.max(%mios, 1:u64<wrap>)
+  %dos = u64.shl<wrap>(%hojas, 1:u64<wrap>)
+  %nudos = u64.sub<wrap>(%dos, 1:u64<wrap>)
+  %nt = u64.mul<wrap>(%nudos, %s)
+  (%t, %st0) = region.alloc<TT>(%nt, f32<ieee754>)
+  (%mk, %sk0) = region.alloc<K>(%nudos, u8<wrap>)
+  %dosg = u64.shl<wrap>(grupos, 1:u64<wrap>)
+  %nudosg = u64.sub<wrap>(%dosg, 1:u64<wrap>)
+  %ntg = u64.mul<wrap>(%nudosg, %s)
+  (%to, %sto0) = region.alloc<TO>(%ntg, f32<ieee754>)
+  (%mko, %sko0) = region.alloc<KO>(%nudosg, u8<wrap>)
+  %raiz0 = u64.sub<wrap>(%dosg, 2:u64<wrap>)
+  %raiz = u64.mul<wrap>(%raiz0, %s)
+  %rl = u64.add<wrap>(%raiz, %pt)
+  %reserva = u64.max(%nlocal, 1:u64<wrap>)
+  (%pos, %sp0) = region.alloc<P>(%reserva, u64<wrap>)
+  %nx = u64.mul<wrap>(%reserva, 64:u64<wrap>)
+  (%x, %sx0) = region.alloc<X>(%nx, f32<ieee754>)
+  %ny = u64.mul<wrap>(%reserva, oc)
+  (%pre, %sy0) = region.alloc<Y>(%ny, f32<ieee754>)
+  %nz = u64.mul<wrap>(%reserva, 256:u64<wrap>)
+  (%z, %sz0) = region.alloc<Z>(%nz, f32<ieee754>)
+  (%mx, %smx0) = region.alloc<M>(%reserva, f32<ieee754>)
+  (%lse, %sl0) = region.alloc<L>(%reserva, f32<ieee754>)
+  (%dz, %sd0) = region.alloc<D>(%nz, f32<ieee754>)
+  (%dp, %so0) = region.alloc<O>(%ny, f32<ieee754>)
+  (%dx, %sdx0) = region.alloc<DX>(%nx, f32<ieee754>)
+  %nq0 = u64.mul<wrap>(%mios, 256:u64<wrap>)
+  %nq1 = u64.mul<wrap>(%nq0, oc)
+  %nq = u64.max(%nq1, 1:u64<wrap>)
+  (%q, %sq0) = region.alloc<Q>(%nq, f32<ieee754>)
+  (%lin, %sli0) = region.alloc<LIN>(240:u64<wrap>, u8<wrap>)
+  (%tp, %bp) = region.bytes<TP>("paso ")
+  (%tlocal, %blocal) = region.bytes<TLOCAL>(" aporte ")
+  (%tl, %bl) = region.bytes<TL>(" perdida ")
+  (%tc1, %bc) = region.bytes<TC>(" calculo ")
+  (%tr, %br) = region.bytes<TR>(" reunir ")
+  (%ta, %ba) = region.bytes<TA>(" resto ")
+  (%th, %bh) = region.bytes<TH>("huella ")
+  (%tn, %bn) = region.bytes<TN>(" pesos ")
+  (%tq, %bq) = region.bytes<TQ>(" primera ")
+  (%tf, %bf) = region.bytes<TF>("ronda ")
+  (%b1p, %b2p, %e9, %rn9, %in9, %a1, %a2, %a3, %a4, %a5, %a6, %a7, %a8, %a9, %a10, %a11, %a12, %a13, %a14, %a15, %a16, %a17, %a18, %a19, %a20, %a21, %a22, %wy) = theta_while(max = pasos, init = (1.0:f32<ieee754>, 1.0:f32<ieee754>, 0:u32<wrap>, 0:u64<wrap>, 0:u64<wrap>, %swl1, %sml1, %svl1, %swo2, %smo1, %st0, %sk0, %sls1, %sto0, %sko0, %sr1, %sp0, %sx0, %sy0, %sz0, %smx0, %sl0, %sd0, %so0, %sdx0, %sq0, %sli0, w)) |%paso, (%p1, %p2, %e0, %rn, %inicio, %b1, %b2, %b3, %b4, %b5, %b6, %b7, %b8, %b9, %b10, %b11, %b12, %b13, %b14, %b15, %b16, %b17, %b18, %b19, %b20, %b21, %b22, %ww)| {
+    (%t0, %w1) = io.clock(%ww)
+    %q1 = f32.mul<ieee754>(%p1, %cfgbeta1)
+    %q2 = f32.mul<ieee754>(%p2, %cfgbeta2)
+    %c1 = f32.sub<ieee754>(1.0:f32<ieee754>, %q1)
+    %c2 = f32.sub<ieee754>(1.0:f32<ieee754>, %q2)
+    (%la, %d1, %d2, %d3, %d6, %d7, %d8, %d12, %d13, %d14, %d15, %d16, %d17, %d18, %d19, %d20, %d21) = call lo_pasos<T, WL, ML, VL, TT, K, LS, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wl, %ml, %vl, %t, %mk, %ls, %paso, %lote, filas, %gde, %gl, %c, %s, oc, rapido, %c1, %c2, %pos, %x, %pre, %z, %mx, %lse, %dz, %dp, %dx, %q, %b1, %b2, %b3, %b6, %b7, %b8, %b12, %b13, %b14, %b15, %b16, %b17, %b18, %b19, %b20, %b21)
+    (%t1, %w2) = io.clock(%w1)
+    %sig = u64.add<wrap>(%paso, 1:u64<wrap>)
+    %resto0 = u64.rem<wrap>(%sig, cada)
+    %toca0 = u64.eq(%resto0, 0:u64<wrap>)
+    %ultimo = u64.eq(%sig, pasos)
+    %toca = bool.or(%toca0, %ultimo)
+    (%er, %ns2, %ns3, %rn1, %in1, %f1, %f4, %f5, %f8, %f9, %f10, %f11, %f22, %w6) = gamma(%toca, then = {
+      ; Se juntan: lo que ha cambiado cada uno, por la red, el paso de fuera y vuelta a empezar.
+      (%g8, %g9, %g10, %g4a, %g1a) = call lo_deltas<WO, WL, LS, TO, KO>(%wo, %wl, %ls, %to, %mko, %gde, %gl, grupos, %s, %nred, %d8, %b9, %b10) lend(%b4, %d1)
+      (%g11, %g9a) = call ar_empaqueta32<TO, R>(%to, grupos, %s, %gde, %ga, %r, %mihueco, bf16, %b11) lend(%g9)
+      (%ta1, %w3) = io.clock(%w2)
+      (%ee, %g11a, %w4) = gamma(%red, then = {
+        (%ea, %fr, %wc) = io.allgather(fds, yo, %r, %cortes, 30000000000:u64<wrap>, %g11, %w3)
+        yield (%ea, %fr, %wc)
+      }, else = {
+        yield (0:u32<wrap>, %g11, %w3)
+      })
+      (%tb1, %w4a) = io.clock(%w4)
+      %recibido = u32.eq(%ee, 0:u32<wrap>)
+      (%err, %ti2, %ti3, %rfin, %ini1, %wl1, %wo1, %mo1, %ls1, %to1, %ko1, %rr1, %lin1, %wf) = gamma(%recibido, then = {
+        (%g9b, %g10b, %g11b) = call ar_recoge32<R, IN, LM, TO, KO>(%r, %ini, lim, %c, grupos, %s, bf16, %nred, %to, %mko, %g9a, %g10) lend(%g11a)
+        (%lr0, %g9c) = load<TO>(%to, %rl, %g9b)
+        %dd = slice.sub(%to, %raiz, %pt)
+        (%g4b, %g5b, %g9d) = call lo_externo<TO, WO, MO>(%dd, grupos, %ritmo, %mu, %wo, %mo, %g4a, %b5) lend(%g9c)
+        (%g1b, %g4c) = call lo_reparte<WO, WL>(%wo, %wl, %gl, %g1a) lend(%g4b)
+        ; La pérdida media del lote en la ronda: la suma de todos, entre sus pasos.
+        %np = u64.sub<wrap>(%sig, %inicio)
+        %np32 = cast<u32<wrap>>(%np)
+        %npf = cast<f32<ieee754>>(%np32)
+        %lr1 = f32.div<ieee754>(%lr0, %npf)
+        %finita = f32.is_finite(%lr1)
+        %rn2 = u64.add<wrap>(%rn, 1:u64<wrap>)
+        (%ep, %g22, %w5) = gamma(%finita, then = {
+          %lv1 = call en_diezmil(%lr1)
+          (%ep, %g22, %w5) = call en_dice2<LIN, TF, TL>(%lin, %tf, %rn2, %tl, %lv1, %b22, %w4a)
+          yield (%ep, %g22, %w5)
+        }, else = {
+          yield (1:u32<wrap>, %b22, %w4a)
+        })
+        (%tc2, %w5a) = io.clock(%w5)
+        %m2 = u64.sub<wrap>(%tb1, %ta1)
+        %m30 = u64.sub<wrap>(%ta1, %t1)
+        %m31 = u64.sub<wrap>(%tc2, %tb1)
+        %m3 = u64.add<wrap>(%m30, %m31)
+        %ex = u32.max(%ee, %ep)
+        yield (%ex, %m2, %m3, %rn2, %sig, %g1b, %g4c, %g5b, %g8, %g9d, %g10b, %g11b, %g22, %w5a)
+      }, else = {
+        yield (%ee, 0:u64<wrap>, 0:u64<wrap>, %rn, %inicio, %g1a, %g4a, %b5, %g8, %g9a, %g10, %g11a, %b22, %w4a)
+      })
+      yield (%err, %ti2, %ti3, %rfin, %ini1, %wl1, %wo1, %mo1, %ls1, %to1, %ko1, %rr1, %lin1, %wf)
+    }, else = {
+      yield (0:u32<wrap>, 0:u64<wrap>, 0:u64<wrap>, %rn, %inicio, %d1, %b4, %b5, %d8, %b9, %b10, %b11, %b22, %w2)
+    })
+    %ns1 = u64.sub<wrap>(%t1, %t0)
+    %finita = f32.is_finite(%la)
+    %sinerror = u32.eq(%er, 0:u32<wrap>)
+    %publica = bool.and(%finita, %sinerror)
+    (%e5, %f22a, %w8) = gamma(%publica, then = {
+      %lv = call en_diezmil(%la)
+      (%e5, %f22a, %w8) = gamma(%red, then = {
+        (%e5, %f22a, %w8) = call en_dice6<LIN, TP, TLOCAL, TC, TR, TA, TQ>(%lin, %tp, %paso, %tlocal, %lv, %tc1, %ns1, %tr, %ns2, %ta, %ns3, %tq, 0:u64<wrap>, %f22, %w6)
+        yield (%e5, %f22a, %w8)
+      }, else = {
+        (%e5, %f22a, %w8) = call en_dice6<LIN, TP, TL, TC, TR, TA, TQ>(%lin, %tp, %paso, %tl, %lv, %tc1, %ns1, %tr, %ns2, %ta, %ns3, %tq, 0:u64<wrap>, %f22, %w6)
+        yield (%e5, %f22a, %w8)
+      })
+      yield (%e5, %f22a, %w8)
+    }, else = {
+      yield (1:u32<wrap>, %f22, %w6)
+    })
+    %e2 = u32.max(%e0, %e5)
+    %e3 = u32.max(%e2, %er)
+    %bien = u32.eq(%e3, 0:u32<wrap>)
+    yield (continue = %bien, next_p1 = %q1, next_p2 = %q2, next_e0 = %e3, next_rn = %rn1, next_inicio = %in1, next_b1 = %f1, next_b2 = %d2, next_b3 = %d3, next_b4 = %f4, next_b5 = %f5, next_b6 = %d6, next_b7 = %d7, next_b8 = %f8, next_b9 = %f9, next_b10 = %f10, next_b11 = %f11, next_b12 = %d12, next_b13 = %d13, next_b14 = %d14, next_b15 = %d15, next_b16 = %d16, next_b17 = %d17, next_b18 = %d18, next_b19 = %d19, next_b20 = %d20, next_b21 = %d21, next_b22 = %f22a, next_ww = %w8)
+  }
+  (%e7, %a22b, %wx, %a4b) = call er_publica<F, WO, LIN, TH, TN>(fds, yo, %wo, %e9, %lin, %th, %tn, %a22, %wy) lend(%a4)
+  %e6 = u32.max(%e9, %e7)
+  %ok = u32.eq(%e6, 0:u32<wrap>)
+  %code = select(%ok, 0:u32<wrap>, 1:u32<wrap>)
+  %q1 = region.escape(WL -> world, %a1, %wx)
+  %q2 = region.escape(ML -> world, %a2, %q1)
+  %q3 = region.escape(VL -> world, %a3, %q2)
+  %q4 = region.escape(WO -> world, %a4b, %q3)
+  %q5 = region.escape(MO -> world, %a5, %q4)
+  %q6 = region.escape(TT -> world, %a6, %q5)
+  %q7 = region.escape(K -> world, %a7, %q6)
+  %q8 = region.escape(LS -> world, %a8, %q7)
+  %q9 = region.escape(TO -> world, %a9, %q8)
+  %q10 = region.escape(KO -> world, %a10, %q9)
+  %q11 = region.escape(R -> world, %a11, %q10)
+  %q12 = region.escape(P -> world, %a12, %q11)
+  %q13 = region.escape(X -> world, %a13, %q12)
+  %q14 = region.escape(Y -> world, %a14, %q13)
+  %q15 = region.escape(Z -> world, %a15, %q14)
+  %q16 = region.escape(M -> world, %a16, %q15)
+  %q17 = region.escape(L -> world, %a17, %q16)
+  %q18 = region.escape(D -> world, %a18, %q17)
+  %q19 = region.escape(O -> world, %a19, %q18)
+  %q20 = region.escape(DX -> world, %a20, %q19)
+  %q21 = region.escape(Q -> world, %a21, %q20)
+  %q22 = region.escape(IN -> world, %ti, %q21)
+  %q23 = region.escape(C -> world, %tc, %q22)
+  %q24 = region.escape(TP -> world, %bp, %q23)
+  %q25 = region.escape(TL -> world, %bl, %q24)
+  %q26 = region.escape(TC -> world, %bc, %q25)
+  %q27 = region.escape(TR -> world, %br, %q26)
+  %q28 = region.escape(TA -> world, %ba, %q27)
+  %q29 = region.escape(TH -> world, %bh, %q28)
+  %q30 = region.escape(TN -> world, %bn, %q29)
+  %q31 = region.escape(TQ -> world, %bq, %q30)
+  %q32 = region.escape(TF -> world, %bf, %q31)
+  %q33 = region.escape(LIN -> world, %a22b, %q32)
+  %q34 = region.escape(TLOCAL -> world, %blocal, %q33)
+  return (%code, %q34)
+}
+
+; Las opciones delante de PUESTO, en cualquier orden: «--solapa», «--rapido», «--retraso», «--bf16»,
+; «--cada=H» y «--grupos=G». `sh`, cuántas son; `malo`, si un número no vale (o es 0).
+fn er_opciones<A, O1, O2, O3, O4, O5, O6>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, op1: slice<O1, shr, u8<wrap>>, op2: slice<O2, shr, u8<wrap>>, op3: slice<O3, shr, u8<wrap>>, op4: slice<O4, shr, u8<wrap>>, op5: slice<O5, shr, u8<wrap>>, op6: slice<O6, shr, u8<wrap>>) -> (solapa: bool, rapido: bool, retraso: bool, bf16: bool, cada: u64<wrap>, grupos: u64<wrap>, malo: bool, sh: u64<wrap>)
+{
+  %m = slice.len(argi)
+  %n5 = slice.len(op5)
+  %n6 = slice.len(op6)
+  (%s9, %r9, %t9, %b9, %c9, %g9, %x9, %h9) = theta_while(max = 6:u64<wrap>, init = (false, false, false, false, 0:u64<wrap>, 0:u64<wrap>, false, 0:u64<wrap>)) |%i, (%s, %r, %t, %b, %c, %g, %x, %h)| {
+    %u1 = u64.add<wrap>(%h, 1:u64<wrap>)
+    %u2 = u64.add<wrap>(%h, 2:u64<wrap>)
+    %hay = u64.lt(%u2, %m)
+    %k1 = select(%hay, %u1, 0:u64<wrap>)
+    %k2 = select(%hay, %u2, 0:u64<wrap>)
+    %v1 = u64.add<wrap>(argi[%k1], 0:u64<wrap>)
+    %v2 = u64.add<wrap>(argi[%k2], 0:u64<wrap>)
+    %l = u64.sub<wrap>(%v2, %v1)
+    %e1 = call en_igual<A, O1>(argv, %v1, %v2, op1)
+    %e2 = call en_igual<A, O2>(argv, %v1, %v2, op2)
+    %e3 = call en_igual<A, O3>(argv, %v1, %v2, op3)
+    %e4 = call en_igual<A, O4>(argv, %v1, %v2, op4)
+    ; «--cada=» y «--grupos=» llevan un número detrás.
+    %largo5 = u64.gt(%l, %n5)
+    %p5a = u64.add<wrap>(%v1, %n5)
+    %p5 = select(%largo5, %p5a, %v1)
+    %e5a = call en_igual<A, O5>(argv, %v1, %p5, op5)
+    %e5 = bool.and(%largo5, %e5a)
+    (%y5, %ok5) = call en_numero<A>(argv, %p5, %v2)
+    %largo6 = u64.gt(%l, %n6)
+    %p6a = u64.add<wrap>(%v1, %n6)
+    %p6 = select(%largo6, %p6a, %v1)
+    %e6a = call en_igual<A, O6>(argv, %v1, %p6, op6)
+    %e6 = bool.and(%largo6, %e6a)
+    (%y6, %ok6) = call en_numero<A>(argv, %p6, %v2)
+    %a1 = bool.and(%hay, %e1)
+    %a2 = bool.and(%hay, %e2)
+    %a3 = bool.and(%hay, %e3)
+    %a4 = bool.and(%hay, %e4)
+    %a5 = bool.and(%hay, %e5)
+    %a6 = bool.and(%hay, %e6)
+    %s1 = bool.or(%s, %a1)
+    %r1 = bool.or(%r, %a2)
+    %t1 = bool.or(%t, %a3)
+    %b1 = bool.or(%b, %a4)
+    %c1 = select(%a5, %y5, %c)
+    %g1 = select(%a6, %y6, %g)
+    %z5 = u64.eq(%y5, 0:u64<wrap>)
+    %z6 = u64.eq(%y6, 0:u64<wrap>)
+    %n5b = bool.not(%ok5)
+    %n6b = bool.not(%ok6)
+    %f5 = bool.or(%n5b, %z5)
+    %f6 = bool.or(%n6b, %z6)
+    %m5 = bool.and(%a5, %f5)
+    %m6 = bool.and(%a6, %f6)
+    %m56 = bool.or(%m5, %m6)
+    %x1 = bool.or(%x, %m56)
+    %u1a = bool.or(%a1, %a2)
+    %u2a = bool.or(%a3, %a4)
+    %u3a = bool.or(%a5, %a6)
+    %u12 = bool.or(%u1a, %u2a)
+    %una = bool.or(%u12, %u3a)
+    %h1 = u64.add<wrap>(%h, 1:u64<wrap>)
+    %h2 = select(%una, %h1, %h)
+    yield (continue = %una, next_s = %s1, next_r = %r1, next_t = %t1, next_b = %b1, next_c = %c1, next_g = %g1, next_x = %x1, next_h = %h2)
+  }
+  return (%s9, %r9, %t9, %b9, %c9, %g9, %x9, %h9)
+}
+
+; FNV-1a de los bytes de x, desde h0.
+fn er_huella_bytes<X>(h0: u64<wrap>, x: slice<X, shr, u8<wrap>>) -> (h: u64<wrap>)
+{
+  %n = slice.len(x)
+  %h = theta_while(max = %n, init = h0) |%i, %h| {
+    %b = cast<u64<wrap>>(x[%i])
+    %x1 = u64.xor(%h, %b)
+    %h1 = u64.mul<wrap>(%x1, 1099511628211:u64<wrap>)
+    yield (continue = true, next_acc = %h1)
+  }
+  return (%h)
+}
+
+fn er_iguales<V>(v: slice<V, shr, u64<wrap>>, base: u64<wrap>, ancho: u64<wrap>) -> (ok: bool)
+{
+  %nv = slice.len(v)
+  %dif = fold<bitor, u64<wrap>>(0..%nv, init = 0:u64<wrap>) |%i| {
+    %k = u64.rem<wrap>(%i, ancho)
+    %j = u64.add<wrap>(base, %k)
+    %x = u64.xor(v[%i], v[%j])
+    yield %x
+  }
+  %igual = u64.eq(%dif, 0:u64<wrap>)
+  return (%igual)
+}
+
+; Solo se llega al cierre sin errores. Ante un fallo los demás detectan el cierre de la conexión.
+fn er_confirma<F>(fds: slice<F, shr, i32<wrap>>, yo: u64<wrap>, huella: u64<wrap>, w: st<world>) -> (ok: bool, w': st<world>)
+where disjoint(F, world)
+{
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  (%v, %sv) = region.alloc<AV>(%n, u64<wrap>)
+  (%c, %sc) = region.alloc<AC>(%n1, u64<wrap>)
+  %sc1 = par_for<AC>(out = (%c, %sc)) |%i| { yield %i }
+  (%cortes, %tc) = region.freeze<AC -> CC>(%c, %sc1)
+  %sv1 = par_for<AV>(out = (%v, %sv)) |%i| { yield huella }
+  (%e, %sv2, %w1) = io.allgather(fds, yo, %v, %cortes, 30000000000:u64<wrap>, %sv1, w)
+  (%val, %tv) = region.freeze<AV -> VV>(%v, %sv2)
+  %igual = call er_iguales<VV>(%val, yo, 1:u64<wrap>)
+  %llego = u32.eq(%e, 0:u32<wrap>)
+  %bien = bool.and(%llego, %igual)
+  %w2 = region.escape(VV -> world, %tv, %w1)
+  %w3 = region.escape(CC -> world, %tc, %w2)
+  return (%bien, %w3)
+}
+
+; Todos los modos comprueban los pesos antes de imprimir la huella de éxito.
+fn er_publica<F, W, L, H, N>(fds: slice<F, shr, i32<wrap>>, yo: u64<wrap>, pesos: slice<W, shr, f32<ieee754>>, error: u32<wrap>, lin: slice<L, mut, u8<wrap>>, th: slice<H, shr, u8<wrap>>, tn: slice<N, shr, u8<wrap>>, sl: st<L>, w: st<world>) -> (err: u32<wrap>, sl': st<L>, w': st<world>)
+where disjoint(F, W, L, H, N), disjoint(F, world)
+{
+  %sanos = call en_finitos<W>(pesos)
+  %limpio = u32.eq(error, 0:u32<wrap>)
+  %valido = bool.and(%limpio, %sanos)
+  %n = slice.len(fds)
+  %red = u64.gt(%n, 1:u64<wrap>)
+  %pt = slice.len(pesos)
+  %hh = call en_huella<W>(14695981039346656037:u64<wrap>, pesos)
+  %contrasta = bool.and(%valido, %red)
+  (%acepta, %wfirma) = gamma(%contrasta, then = {
+    (%mismo, %wcmp) = call er_confirma<F>(fds, yo, %hh, w)
+    yield (%mismo, %wcmp)
+  }, else = {
+    yield (%valido, w)
+  })
+  (%e, %sl1, %w1) = gamma(%acepta, then = {
+    (%ep, %sp, %wp) = call en_dice2<L, H, N>(lin, th, %hh, tn, %pt, sl, %wfirma)
+    yield (%ep, %sp, %wp)
+  }, else = {
+    yield (1:u32<wrap>, sl, %wfirma)
+  })
+  return (%e, %sl1, %w1)
+}
+
+; Antes de entrenar, cada equipo manda lo que le han pedido: pasos, capa oculta, filas, opciones y
+; una huella del reparto y otra del texto. Si alguno no pide lo mismo que yo, `bien` es falso y no
+; se entrena: un FILAS, un texto o un --rapido distintos no cambian el tamaño de los mensajes y, sin
+; esto, los pesos se separarían sin que nadie lo viera.
+fn er_acuerdo<T, LM, F>(texto: slice<T, shr, u8<wrap>>, yo: u64<wrap>, lim: slice<LM, shr, u64<wrap>>, fds: slice<F, shr, i32<wrap>>, pasos: u64<wrap>, oc: u64<wrap>, filas: u64<wrap>, opciones: u64<wrap>, w: st<world>) -> (bien: bool, w': st<world>)
+where disjoint(T, world), disjoint(LM, world), disjoint(F, world)
+{
+  %n = slice.len(fds)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  %nv = u64.mul<wrap>(%n, 8:u64<wrap>)
+  (%v, %sv0) = region.alloc<AV>(%nv, u64<wrap>)
+  (%c0, %sc0) = region.alloc<AC0>(%n1, u64<wrap>)
+  %sc1 = par_for<AC0>(out = (%c0, %sc0)) |%i| {
+    %c = u64.mul<wrap>(%i, 8:u64<wrap>)
+    yield %c
+  }
+  (%cortes, %tc) = region.freeze<AC0 -> AC>(%c0, %sc1)
+  %sv1 = par_for<AV>(out = (%v, %sv0)) |%i| { yield 0:u64<wrap> }
+  %hl = theta_while(max = %n1, init = 14695981039346656037:u64<wrap>) |%i, %h| {
+    %x1 = u64.xor(%h, lim[%i])
+    %h1 = u64.mul<wrap>(%x1, 1099511628211:u64<wrap>)
+    yield (continue = true, next_acc = %h1)
+  }
+  %ht = call er_huella_bytes<T>(14695981039346656037:u64<wrap>, texto)
+  %b = u64.mul<wrap>(yo, 8:u64<wrap>)
+  %b1 = u64.add<wrap>(%b, 1:u64<wrap>)
+  %b2 = u64.add<wrap>(%b, 2:u64<wrap>)
+  %b3 = u64.add<wrap>(%b, 3:u64<wrap>)
+  %b4 = u64.add<wrap>(%b, 4:u64<wrap>)
+  %b5 = u64.add<wrap>(%b, 5:u64<wrap>)
+  %b6 = u64.add<wrap>(%b, 6:u64<wrap>)
+  %b7 = u64.add<wrap>(%b, 7:u64<wrap>)
+  ; Una marca para no confundirlo con otra cosa, y lo pedido.
+  %semilla = call en_semilla<>()
+  ; Versión 2. La última reunión confirma los pesos.
+  %firma0 = u64.xor(5793082436391986515:u64<wrap>, %semilla)
+  %valor1 = call en_tasa<>()
+  %bits1 = f32.to_bits<wrap>(%valor1)
+  %dato1 = cast<u64<wrap>>(%bits1)
+  %mezcla1 = u64.xor(%firma0, %dato1)
+  %firma1 = u64.mul<wrap>(%mezcla1, 1099511628211:u64<wrap>)
+  %valor2 = call en_beta1<>()
+  %bits2 = f32.to_bits<wrap>(%valor2)
+  %dato2 = cast<u64<wrap>>(%bits2)
+  %mezcla2 = u64.xor(%firma1, %dato2)
+  %firma2 = u64.mul<wrap>(%mezcla2, 1099511628211:u64<wrap>)
+  %valor3 = call en_beta2<>()
+  %bits3 = f32.to_bits<wrap>(%valor3)
+  %dato3 = cast<u64<wrap>>(%bits3)
+  %mezcla3 = u64.xor(%firma2, %dato3)
+  %firma3 = u64.mul<wrap>(%mezcla3, 1099511628211:u64<wrap>)
+  %valor4 = call en_exterior<>()
+  %bits4 = f32.to_bits<wrap>(%valor4)
+  %dato4 = cast<u64<wrap>>(%bits4)
+  %mezcla4 = u64.xor(%firma3, %dato4)
+  %firma4 = u64.mul<wrap>(%mezcla4, 1099511628211:u64<wrap>)
+  %sv2 = store<AV>(%v, %b, %firma4, %sv1)
+  %sv3 = store<AV>(%v, %b1, pasos, %sv2)
+  %sv4 = store<AV>(%v, %b2, oc, %sv3)
+  %sv5 = store<AV>(%v, %b3, filas, %sv4)
+  %sv6 = store<AV>(%v, %b4, opciones, %sv5)
+  %sv7 = store<AV>(%v, %b5, %hl, %sv6)
+  %sv8 = store<AV>(%v, %b6, %ht, %sv7)
+  %sv9 = store<AV>(%v, %b7, %n, %sv8)
+  (%e, %sv10, %w1) = io.allgather(fds, yo, %v, %cortes, 30000000000:u64<wrap>, %sv9, w)
+  (%v1, %tv) = region.freeze<AV -> AW>(%v, %sv10)
+  %igual = call er_iguales<AW>(%v1, %b, 8:u64<wrap>)
+  %llego = u32.eq(%e, 0:u32<wrap>)
+  %bien = bool.and(%llego, %igual)
+  %w2 = region.escape(AW -> world, %tv, %w1)
+  %w3 = region.escape(AC -> world, %tc, %w2)
+  return (%bien, %w3)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>)
+where disjoint(A, world)
+{
+  ; «--solapa»: la segunda capa viaja mientras se calcula la primera; «--rapido»: productos con FMA;
+  ; «--retraso»: un paso viaja mientras se calcula el siguiente; «--bf16»: la mitad de bytes;
+  ; «--cada=H»: pasos locales, con «--grupos=G» trabajadores (por defecto, uno por equipo).
+  %m0 = slice.len(argi)
+  (%op, %top) = region.bytes<OP>("--solapa")
+  (%op2, %top2) = region.bytes<OP2>("--rapido")
+  (%op3, %top3) = region.bytes<OP3>("--retraso")
+  (%op4, %top4) = region.bytes<OP4>("--bf16")
+  (%op5, %top5) = region.bytes<OP5>("--cada=")
+  (%op6, %top6) = region.bytes<OP6>("--grupos=")
+  (%solapa, %rapido, %retraso, %bf16, %cada, %grupos0, %malo, %sh) = call er_opciones<A, OP, OP2, OP3, OP4, OP5, OP6>(argv, argi, %op, %op2, %op3, %op4, %op5, %op6)
+  %m = u64.sub<wrap>(%m0, %sh)
+  %argi2 = slice.sub(argi, %sh, %m)
+  %algo = u64.ge(%m, 9:u64<wrap>)
+  %pocos = u64.le(%m, 72:u64<wrap>)
+  ; --solapa va sola: con --retraso o --bf16 el bucle es otro (er_retrasa). --cada no va con
+  ; --solapa ni con --retraso, y --grupos solo con --cada.
+  %otro = bool.or(%retraso, %bf16)
+  %mezcla = bool.and(%solapa, %otro)
+  %local = u64.gt(%cada, 0:u64<wrap>)
+  %hayg = u64.gt(%grupos0, 0:u64<wrap>)
+  %nolocal = bool.not(%local)
+  %sueltog = bool.and(%hayg, %nolocal)
+  %conlocal0 = bool.or(%solapa, %retraso)
+  %conlocal = bool.and(%local, %conlocal0)
+  %mal1 = bool.or(%mezcla, %malo)
+  %mal2 = bool.or(%sueltog, %conlocal)
+  %mal = bool.or(%mal1, %mal2)
+  %vale = bool.not(%mal)
+  %cabe0 = bool.and(%algo, %pocos)
+  %cabe = bool.and(%cabe0, %vale)
+  %fs = select(%solapa, 1:u64<wrap>, 0:u64<wrap>)
+  %fr = select(%rapido, 2:u64<wrap>, 0:u64<wrap>)
+  %ft = select(%retraso, 4:u64<wrap>, 0:u64<wrap>)
+  %fb = select(%bf16, 8:u64<wrap>, 0:u64<wrap>)
+  %fo1 = u64.or(%fs, %fr)
+  %fo2 = u64.or(%ft, %fb)
+  %fo3 = u64.or(%fo1, %fo2)
+  %fc = u64.shl<wrap>(%cada, 8:u64<wrap>)
+  %fo4 = u64.or(%fo3, %fc)
+  %n0 = u64.sub<wrap>(%m, 8:u64<wrap>)
+  %n = select(%cabe, %n0, 1:u64<wrap>)
+  %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+  (%lim0, %sl0) = region.alloc<LM0>(%n1, u64<wrap>)
+  (%dirs0, %sd0) = region.alloc<D0>(%n, u32<wrap>)
+  (%ptos0, %sp0) = region.alloc<P0>(%n, u32<wrap>)
+  (%yo, %pasos, %oc, %filas, %bien1, %sl1, %sd1, %sp1) = gamma(%cabe, then = {
+    %i1 = u64.add<wrap>(%argi2[1:u64<wrap>], 0:u64<wrap>)
+    %i2 = u64.add<wrap>(%argi2[2:u64<wrap>], 0:u64<wrap>)
+    %i3 = u64.add<wrap>(%argi2[3:u64<wrap>], 0:u64<wrap>)
+    %i4 = u64.add<wrap>(%argi2[4:u64<wrap>], 0:u64<wrap>)
+    %i5 = u64.add<wrap>(%argi2[5:u64<wrap>], 0:u64<wrap>)
+    %i6 = u64.add<wrap>(%argi2[6:u64<wrap>], 0:u64<wrap>)
+    (%v1, %b1) = call en_numero<A>(argv, %i1, %i2)
+    (%v2, %b2) = call en_numero<A>(argv, %i2, %i3)
+    (%v3, %b3) = call en_numero<A>(argv, %i3, %i4)
+    (%v4, %b4) = call en_numero<A>(argv, %i4, %i5)
+    (%b5, %s1) = call er_reparto<A, LM0>(argv, %i5, %i6, %n, %lim0, %sl0)
+    (%b6, %s2, %s3) = theta_while(max = %n, init = (true, %sd0, %sp0)) |%k, (%b, %sd, %sp)| {
+      %k7 = u64.add<wrap>(%k, 7:u64<wrap>)
+      %k8 = u64.add<wrap>(%k, 8:u64<wrap>)
+      %p = u64.add<wrap>(%argi2[%k7], 0:u64<wrap>)
+      %q = u64.add<wrap>(%argi2[%k8], 0:u64<wrap>)
+      (%d, %u, %vv) = call nodos_lee<A>(argv, %p, %q)
+      %sd2 = store<D0>(%dirs0, %k, %d, %sd)
+      %sp2 = store<P0>(%ptos0, %k, %u, %sp)
+      %b7 = bool.and(%b, %vv)
+      yield (continue = %b7, next_b = %b7, next_sd = %sd2, next_sp = %sp2)
+    }
+    %r1 = u64.rem<wrap>(%v3, 64:u64<wrap>)
+    %c1 = u64.lt(%v1, %n)
+    %c2 = u64.eq(%r1, 0:u64<wrap>)
+    %c3 = u64.gt(%v3, 0:u64<wrap>)
+    %c4 = u64.gt(%v4, 0:u64<wrap>)
+    %d1 = bool.and(%b1, %b2)
+    %d2 = bool.and(%b3, %b4)
+    %d3 = bool.and(%b5, %b6)
+    %d4 = bool.and(%c1, %c2)
+    %d5 = bool.and(%c3, %c4)
+    %d6 = bool.and(%d1, %d2)
+    %d7 = bool.and(%d3, %d4)
+    %d8 = bool.and(%d6, %d7)
+    %d9 = bool.and(%d8, %d5)
+    yield (%v1, %v2, %v3, %v4, %d9, %s1, %s2, %s3)
+  }, else = {
+    yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, false, %sl0, %sd0, %sp0)
+  })
+  (%lim, %tl) = region.freeze<LM0 -> LM>(%lim0, %sl1)
+  (%dirs, %td) = region.freeze<D0 -> D>(%dirs0, %sd1)
+  (%ptos, %tp) = region.freeze<P0 -> P>(%ptos0, %sp1)
+  ; El lote tiene una potencia de dos de trozos.
+  %total = u64.add<wrap>(%lim[%n], 0:u64<wrap>)
+  %t1 = u64.sub<wrap>(%total, 1:u64<wrap>)
+  %t2 = u64.and<wrap>(%total, %t1)
+  %c5 = u64.eq(%t2, 0:u64<wrap>)
+  %c6 = u64.gt(%total, 0:u64<wrap>)
+  %c7 = u64.le(%total, 1024:u64<wrap>)
+  %c8 = bool.and(%c5, %c6)
+  %c9 = bool.and(%c8, %c7)
+  ; Con --cada, los trabajadores (G, por defecto uno por equipo) tienen que caber enteros en cada equipo.
+  %grupos = select(%hayg, %grupos0, %n)
+  %gv = call lo_valen<LM>(%lim, %grupos)
+  %gno = bool.not(%local)
+  %gbien = bool.or(%gno, %gv)
+  %c10 = bool.and(%c9, %gbien)
+  ; Lo que se acuerda lleva los trabajadores que salen, se hayan pedido o no.
+  %gq = select(%local, %grupos, 0:u64<wrap>)
+  %fg = u64.shl<wrap>(%gq, 40:u64<wrap>)
+  %fo = u64.or(%fo4, %fg)
+  %bien = bool.and(%bien1, %c10)
+  (%fds0, %sf0) = region.alloc<F0>(%n, i32<wrap>)
+  %red = u64.gt(%n, 1:u64<wrap>)
+  (%code, %sf9, %w9) = gamma(%bien, then = {
+    %i6 = u64.add<wrap>(%argi2[6:u64<wrap>], 0:u64<wrap>)
+    %i7 = u64.add<wrap>(%argi2[7:u64<wrap>], 0:u64<wrap>)
+    %lr = u64.sub<wrap>(%i7, %i6)
+    %ruta = slice.sub(argv, %i6, %lr)
+    (%fd, %eo, %w2) = io.open(%ruta, 0:u32<wrap>, w)
+    (%nb, %es, %w3) = io.size(%fd, %w2)
+    (%tx, %stx, %em, %w4) = io.map<TX>(%fd, 0:u64<wrap>, %nb, %w3)
+    %e1 = u32.or(%eo, %es)
+    %e2 = u32.or(%e1, %em)
+    %leido = u32.eq(%e2, 0:u32<wrap>)
+    %largo = u64.gt(%nb, 64:u64<wrap>)
+    %sirve = bool.and(%leido, %largo)
+    (%c1, %sf1, %w5) = gamma(%sirve, then = {
+      (%faltan, %sf2, %w6) = gamma(%red, then = {
+        (%f, %sf3, %w7) = call nodos_une<D, P, F0>(%yo, %dirs, %ptos, %fds0, 30000000000:u64<wrap>, %sf0, %w4)
+        yield (%f, %sf3, %w7)
+      }, else = {
+        %nadie = i32.sub<wrap>(0:i32<wrap>, 1:i32<wrap>)
+        %sf3 = store<F0>(%fds0, 0:u64<wrap>, %nadie, %sf0)
+        yield (0:u64<wrap>, %sf3, %w4)
+      })
+      (%fds, %tf) = region.freeze<F0 -> F>(%fds0, %sf2)
+      %juntos = u64.eq(%faltan, 0:u64<wrap>)
+      (%c2, %w8) = gamma(%juntos, then = {
+        (%ok, %w7a) = gamma(%red, then = {
+          (%ok1, %w7b) = call er_acuerdo<TX, LM, F>(%tx, %yo, %lim, %fds, %pasos, %oc, %filas, %fo, %w6)
+          yield (%ok1, %w7b)
+        }, else = {
+          yield (true, %w6)
+        })
+        (%c3, %w10) = gamma(%ok, then = {
+          (%c5, %w10a) = gamma(%local, then = {
+            (%c6, %w10b) = call er_local<TX, LM, F>(%tx, %yo, %lim, %fds, %pasos, %oc, %filas, %rapido, %bf16, %cada, %grupos, %w7a)
+            yield (%c6, %w10b)
+          }, else = {
+            (%c6, %w10b) = gamma(%otro, then = {
+              (%c7, %w10c) = call er_retrasa<TX, LM, F>(%tx, %yo, %lim, %fds, %pasos, %oc, %filas, %rapido, %retraso, %bf16, %w7a)
+              yield (%c7, %w10c)
+            }, else = {
+              (%c7, %w10c) = call er_entrena<TX, LM, F>(%tx, %yo, %lim, %fds, %pasos, %oc, %filas, %solapa, %rapido, %w7a)
+              yield (%c7, %w10c)
+            })
+            yield (%c6, %w10b)
+          })
+          yield (%c5, %w10a)
+        }, else = {
+          yield (1:u32<wrap>, %w7a)
+        })
+        yield (%c3, %w10)
+      }, else = {
+        yield (1:u32<wrap>, %w6)
+      })
+      yield (%c2, %tf, %w8)
+    }, else = {
+      (%fds, %tf) = region.freeze<F0 -> F>(%fds0, %sf0)
+      yield (1:u32<wrap>, %tf, %w4)
+    })
+    %w11 = region.escape(TX -> world, %stx, %w5)
+    (%ec, %w12) = io.close(%fd, %w11)
+    %cerrado = u32.eq(%ec, 0:u32<wrap>)
+    %c4 = select(%cerrado, %c1, 1:u32<wrap>)
+    yield (%c4, %sf1, %w12)
+  }, else = {
+    (%fds, %tf) = region.freeze<F0 -> F>(%fds0, %sf0)
+    yield (2:u32<wrap>, %tf, w)
+  })
+  %q1 = region.escape(LM -> world, %tl, %w9)
+  %q2 = region.escape(D -> world, %td, %q1)
+  %q3 = region.escape(P -> world, %tp, %q2)
+  %q4 = region.escape(F -> world, %sf9, %q3)
+  %q5 = region.escape(OP -> world, %top, %q4)
+  %q6 = region.escape(OP2 -> world, %top2, %q5)
+  %q7 = region.escape(OP3 -> world, %top3, %q6)
+  %q8 = region.escape(OP4 -> world, %top4, %q7)
+  %q9 = region.escape(OP5 -> world, %top5, %q8)
+  %q10 = region.escape(OP6 -> world, %top6, %q9)
+  return (%code, sa, %q10)
+}

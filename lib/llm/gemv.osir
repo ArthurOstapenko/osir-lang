@@ -1,0 +1,1019 @@
+module osir.llm.gemv v1
+
+; Capas lineales de un LLM con pesos en bf16 o en int4 (formato Q4G, engine/cuantiza.py),
+; en el IR genérico de OSIR: y[t*N + o] = sum_k x[t*K + k] * W[o, k], sin sesgo.
+; Con T = 1 (decodificar un token) es un producto matriz-vector limitado por la memoria:
+; cada peso se lee una vez, y lo que cuesta es leerlo. Con T > 1 (prefill) son T productos.
+;
+; bf16 llega como u16: sus bits son los 16 altos de un f32, así que basta desplazarlos.
+; Q4G: w = d[b]·sc[g]·q − dm[b]·mn[g] con grupos g de 32 columnas y superbloques b de 256.
+; El término del mínimo no depende de q: sum_k mn·x = mn·xs[g], con xs las sumas de x por
+; grupo (llm_group_sums), que se calculan una vez por token y valen para todas las filas.
+; Con llm_linear_q4g_a8, x llega cuantizado a int8 por grupos de 32 (llm_quantize_a8,
+; como Q8 en llama.cpp y las activaciones int8 de Glimmer): el producto de cada grupo es
+; entero (usdot/sdot) y el error relativo sube a ~1e-2 frente a ~1e-6 de la versión f32.
+; Todas las sumas llevan reassoc(ulp=4) para poder vectorizar.
+
+; y[t*N + o] = sum_k x[t*K + k] * bf16(w[o*K + k])
+fn llm_linear_bf16<RX, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, u16<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RW, RY)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %wb = u64.mul<wrap>(%o, k)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%d| {
+      %xi = u64.add<wrap>(%xb, %d)
+      %wi = u64.add<wrap>(%wb, %d)
+      %wu = cast<u32<wrap>>(w[%wi])
+      %wbits = u32.shl<wrap>(%wu, 16:u32<wrap>)
+      %wf = f32.from_bits<ieee754>(%wbits)
+      %p = f32.mul<reassoc(ulp=4)>(x[%xi], %wf)
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%dot)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Lo mismo, pero los pesos de menos de 2^-63 cuentan como cero. Es para la GPU de Apple: hay modelos con canales muertos, con pesos de 1e-37 (Qwen3.5-0.8B), y
+; sus productos son subnormales, que esa GPU no calcula: repetía cada token en la CPU. Allí no cuesta nada medible; en la CPU sí, y no hace falta (docs/07 §5.196).
+fn llm_linear_bf16_nulos<RX, RW, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  w: slice<RW, shr, u16<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RW, RY)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %wb = u64.mul<wrap>(%o, k)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%d| {
+      %xi = u64.add<wrap>(%xb, %d)
+      %wi = u64.add<wrap>(%wb, %d)
+      %wu = cast<u32<wrap>>(w[%wi])
+      %wm = u32.and(%wu, 32767:u32<wrap>)
+      %nulo = u32.lt(%wm, 8192:u32<wrap>)
+      %wn = select(%nulo, 0:u32<wrap>, %wu)
+      %wbits = u32.shl<wrap>(%wn, 16:u32<wrap>)
+      %wf = f32.from_bits<ieee754>(%wbits)
+      %p = f32.mul<reassoc(ulp=4)>(x[%xi], %wf)
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%dot)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Pesos int4 de Meta (`fractional_q4`, Muse Glimmer 1.5 INT4): w[o, k] = s[o, g]·(q[o, k] + z[o, g])
+; con g = k/256, s y z (cero fraccionario) en f16, y q en los bytes de la fila: el nibble
+; bajo es la columna par y el alto, la impar. Es la cuenta de la descuantización de
+; referencia, ((q + z)·s), sin reempaquetar los pesos.
+; Los bytes se leen de cuatro en cuatro (qw es la misma memoria vista como u32, little
+; endian: el nibble i de la palabra j es la columna 8j + i), y los 8 pesos de una palabra
+; son del mismo grupo. Un solo `fold` sobre las palabras de la fila: en la GPU, los 32
+; hilos del warp leen palabras consecutivas (128 bytes por instrucción).
+fn llm_linear_q4f<RX, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f16<ieee754>>,
+  zp: slice<RZ, shr, f16<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %nw = u64.shr<wrap>(k, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(k, 8:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %wb = u64.mul<wrap>(%o, %nw)
+    %gb = u64.mul<wrap>(%o, %ng)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nw, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %wi = u64.add<wrap>(%wb, %j)
+      %w = cast<u32<wrap>>(qw[%wi])
+      %g = u64.shr<wrap>(%j, 5:u64<wrap>)
+      %gi = u64.add<wrap>(%gb, %g)
+      %z = cast<f32<reassoc(ulp=4)>>(zp[%gi])
+      %s = cast<f32<reassoc(ulp=4)>>(sc[%gi])
+      %j8 = u64.shl<wrap>(%j, 3:u64<wrap>)
+      %xj = u64.add<wrap>(%xb, %j8)
+      %q0 = u32.and(%w, 15:u32<wrap>)
+      %f0 = cast<f32<reassoc(ulp=4)>>(%q0)
+      %c0 = f32.add<reassoc(ulp=4)>(%f0, %z)
+      %x0 = cast<f32<reassoc(ulp=4)>>(x[%xj])
+      %p0 = f32.mul<reassoc(ulp=4)>(%c0, %x0)
+      %v1 = u32.shr<wrap>(%w, 4:u32<wrap>)
+      %q1 = u32.and(%v1, 15:u32<wrap>)
+      %f1 = cast<f32<reassoc(ulp=4)>>(%q1)
+      %c1 = f32.add<reassoc(ulp=4)>(%f1, %z)
+      %i1 = u64.add<wrap>(%xj, 1:u64<wrap>)
+      %x1 = cast<f32<reassoc(ulp=4)>>(x[%i1])
+      %p1 = f32.mul<reassoc(ulp=4)>(%c1, %x1)
+      %v2 = u32.shr<wrap>(%w, 8:u32<wrap>)
+      %q2 = u32.and(%v2, 15:u32<wrap>)
+      %f2 = cast<f32<reassoc(ulp=4)>>(%q2)
+      %c2 = f32.add<reassoc(ulp=4)>(%f2, %z)
+      %i2 = u64.add<wrap>(%xj, 2:u64<wrap>)
+      %x2 = cast<f32<reassoc(ulp=4)>>(x[%i2])
+      %p2 = f32.mul<reassoc(ulp=4)>(%c2, %x2)
+      %v3 = u32.shr<wrap>(%w, 12:u32<wrap>)
+      %q3 = u32.and(%v3, 15:u32<wrap>)
+      %f3 = cast<f32<reassoc(ulp=4)>>(%q3)
+      %c3 = f32.add<reassoc(ulp=4)>(%f3, %z)
+      %i3 = u64.add<wrap>(%xj, 3:u64<wrap>)
+      %x3 = cast<f32<reassoc(ulp=4)>>(x[%i3])
+      %p3 = f32.mul<reassoc(ulp=4)>(%c3, %x3)
+      %v4 = u32.shr<wrap>(%w, 16:u32<wrap>)
+      %q4 = u32.and(%v4, 15:u32<wrap>)
+      %f4 = cast<f32<reassoc(ulp=4)>>(%q4)
+      %c4 = f32.add<reassoc(ulp=4)>(%f4, %z)
+      %i4 = u64.add<wrap>(%xj, 4:u64<wrap>)
+      %x4 = cast<f32<reassoc(ulp=4)>>(x[%i4])
+      %p4 = f32.mul<reassoc(ulp=4)>(%c4, %x4)
+      %v5 = u32.shr<wrap>(%w, 20:u32<wrap>)
+      %q5 = u32.and(%v5, 15:u32<wrap>)
+      %f5 = cast<f32<reassoc(ulp=4)>>(%q5)
+      %c5 = f32.add<reassoc(ulp=4)>(%f5, %z)
+      %i5 = u64.add<wrap>(%xj, 5:u64<wrap>)
+      %x5 = cast<f32<reassoc(ulp=4)>>(x[%i5])
+      %p5 = f32.mul<reassoc(ulp=4)>(%c5, %x5)
+      %v6 = u32.shr<wrap>(%w, 24:u32<wrap>)
+      %q6 = u32.and(%v6, 15:u32<wrap>)
+      %f6 = cast<f32<reassoc(ulp=4)>>(%q6)
+      %c6 = f32.add<reassoc(ulp=4)>(%f6, %z)
+      %i6 = u64.add<wrap>(%xj, 6:u64<wrap>)
+      %x6 = cast<f32<reassoc(ulp=4)>>(x[%i6])
+      %p6 = f32.mul<reassoc(ulp=4)>(%c6, %x6)
+      %v7 = u32.shr<wrap>(%w, 28:u32<wrap>)
+      %q7 = u32.and(%v7, 15:u32<wrap>)
+      %f7 = cast<f32<reassoc(ulp=4)>>(%q7)
+      %c7 = f32.add<reassoc(ulp=4)>(%f7, %z)
+      %i7 = u64.add<wrap>(%xj, 7:u64<wrap>)
+      %x7 = cast<f32<reassoc(ulp=4)>>(x[%i7])
+      %p7 = f32.mul<reassoc(ulp=4)>(%c7, %x7)
+      %s01 = f32.add<reassoc(ulp=4)>(%p0, %p1)
+      %s23 = f32.add<reassoc(ulp=4)>(%p2, %p3)
+      %s45 = f32.add<reassoc(ulp=4)>(%p4, %p5)
+      %s67 = f32.add<reassoc(ulp=4)>(%p6, %p7)
+      %s03 = f32.add<reassoc(ulp=4)>(%s01, %s23)
+      %s47 = f32.add<reassoc(ulp=4)>(%s45, %s67)
+      %s07 = f32.add<reassoc(ulp=4)>(%s03, %s47)
+      %term = f32.mul<reassoc(ulp=4)>(%s, %s07)
+      yield %term
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Las filas de una matriz con los pesos de `llm_linear_q4f`, en f32: y[o, k] = (q[o, k] + z[o, g])·s[o, g], con las mismas
+; operaciones que `dequant_q4f` (engine/cuantiza.py), y por tanto los mismos bits. La tabla de embeddings se queda en el host: solo
+; suben las filas de los tokens que entran, empaquetadas.
+fn llm_abre_q4f<RQ, RS, RZ, RY>(
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f16<ieee754>>,
+  zp: slice<RZ, shr, f16<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %wi = u64.shr<wrap>(%e, 3:u64<wrap>)
+    %gi = u64.shr<wrap>(%e, 8:u64<wrap>)
+    %e32 = cast<u32<wrap>>(%e)
+    %j = u32.and(%e32, 7:u32<wrap>)
+    %b = u32.shl<wrap>(%j, 2:u32<wrap>)
+    %v = u32.shr<wrap>(qw[%wi], %b)
+    %q = u32.and(%v, 15:u32<wrap>)
+    %f = cast<f32<ieee754>>(%q)
+    %z = cast<f32<ieee754>>(zp[%gi])
+    %s = cast<f32<ieee754>>(sc[%gi])
+    %c = f32.add<ieee754>(%f, %z)
+    %r = f32.mul<ieee754>(%c, %s)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Pesos de 4 bits de `MatMulNBits` de ONNX Runtime (block_size = 32, Qwen3.5 de
+; onnx-community): w[o, k] = s[o, g]·(q[o, k] + zp[o, g]) con g = k/32 y zp = −(cero entero
+; de 4 bits, exacto en f32). Los mismos códigos, ordenados como en Q4G (engine/cuantiza.py,
+; Q4B): en los 32 bytes de cada par de bloques, el nibble bajo del byte l es la columna l
+; del bloque par y el alto, la del impar. El cero sale del bucle interno con las sumas de x
+; por bloque (xs, llm_group_sums): s·(Σ q·x + zp·xs). Así el bucle interno lee bytes y x
+; seguidos y se vectoriza. Con el orden del ONNX (nibble bajo = columna par), x se leía de
+; dos en dos y el bucle salía escalar: 5 GB/s en el M4. K, múltiplo de 64.
+fn llm_linear_q4b32<RX, RXS, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qs: slice<RQ, shr, u8<wrap>>,
+  sc: slice<RS, shr, f32<ieee754>>,
+  zp: slice<RZ, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nh = u64.shr<wrap>(k, 1:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %nh)
+    %gb = u64.mul<wrap>(%o, %ng)
+    ; Un tramo de qs sirve a dos bloques. El último grupo incompleto,
+    ; si lo hay, no debe leer una segunda activación ni otra escala.
+    %plus = u64.add<wrap>(%ng, 1:u64<wrap>)
+    %pairs = u64.shr<wrap>(%plus, 1:u64<wrap>)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%pairs, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+      %g = u64.shl<wrap>(%c, 1:u64<wrap>)
+      %cq = u64.shl<wrap>(%c, 5:u64<wrap>)
+      %qg = u64.add<wrap>(%qb, %cq)
+      %g32 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %xg = u64.add<wrap>(%xb, %g32)
+      %low = fold<+, f32<reassoc(ulp=4)>>(0..32:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+        %qi = u64.add<wrap>(%qg, %l)
+        %xi = u64.add<wrap>(%xg, %l)
+        %byte = cast<u32<wrap>>(qs[%qi])
+        %q = u32.and(%byte, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi])
+        yield %p
+      }
+      %gi = u64.add<wrap>(%gb, %g)
+      %xsi = u64.add<wrap>(%xgb, %g)
+      %zx = f32.mul<reassoc(ulp=4)>(zp[%gi], xs[%xsi])
+      %bl = f32.add<reassoc(ulp=4)>(%low, %zx)
+      %even = f32.mul<reassoc(ulp=4)>(sc[%gi], %bl)
+      %g1 = u64.add<wrap>(%g, 1:u64<wrap>)
+      %both = u64.lt(%g1, %ng)
+      %term = gamma(%both,
+        then = {
+          %x1 = u64.add<wrap>(%xg, 32:u64<wrap>)
+          %high = fold<+, f32<reassoc(ulp=4)>>(0..32:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+            %qi = u64.add<wrap>(%qg, %l)
+            %xi = u64.add<wrap>(%x1, %l)
+            %byte = cast<u32<wrap>>(qs[%qi])
+            %q = u32.shr<wrap>(%byte, 4:u32<wrap>)
+            %qf = cast<f32<reassoc(ulp=4)>>(%q)
+            %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi])
+            yield %p
+          }
+          %gi1 = u64.add<wrap>(%gi, 1:u64<wrap>)
+          %xsi1 = u64.add<wrap>(%xsi, 1:u64<wrap>)
+          %zx1 = f32.mul<reassoc(ulp=4)>(zp[%gi1], xs[%xsi1])
+          %bl1 = f32.add<reassoc(ulp=4)>(%high, %zx1)
+          %odd = f32.mul<reassoc(ulp=4)>(sc[%gi1], %bl1)
+          %pair = f32.add<reassoc(ulp=4)>(%even, %odd)
+          yield %pair
+        },
+        else = { yield %even }
+      )
+      yield %term
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Como llm_linear_q4f, pero solo con los bloques de filas que elige `sel` (los expertos de
+; un MoE): y[t*N + o] = fila sel[t]*N + o de la matriz por x[t*xs ..], para t < len(y)/N.
+; Con xs = 0 todos los bloques usan la misma x; con xs = K, cada uno la suya.
+fn llm_linear_q4f_sel<RX, RQ, RS, RZ, RE, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f16<ieee754>>,
+  zp: slice<RZ, shr, f16<ieee754>>,
+  sel: slice<RE, shr, u32<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  xs: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY), disjoint(RE, RY)
+{
+  %nw = u64.shr<wrap>(k, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(k, 8:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, xs)
+    %ex = cast<u64<wrap>>(sel[%t])
+    %eb = u64.mul<wrap>(%ex, n)
+    %r = u64.add<wrap>(%eb, %o)
+    %wb = u64.mul<wrap>(%r, %nw)
+    %gb = u64.mul<wrap>(%r, %ng)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nw, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %wi = u64.add<wrap>(%wb, %j)
+      %w = cast<u32<wrap>>(qw[%wi])
+      %g = u64.shr<wrap>(%j, 5:u64<wrap>)
+      %gi = u64.add<wrap>(%gb, %g)
+      %z = cast<f32<reassoc(ulp=4)>>(zp[%gi])
+      %s = cast<f32<reassoc(ulp=4)>>(sc[%gi])
+      %j8 = u64.shl<wrap>(%j, 3:u64<wrap>)
+      %xj = u64.add<wrap>(%xb, %j8)
+      %q0 = u32.and(%w, 15:u32<wrap>)
+      %f0 = cast<f32<reassoc(ulp=4)>>(%q0)
+      %c0 = f32.add<reassoc(ulp=4)>(%f0, %z)
+      %x0 = cast<f32<reassoc(ulp=4)>>(x[%xj])
+      %p0 = f32.mul<reassoc(ulp=4)>(%c0, %x0)
+      %v1 = u32.shr<wrap>(%w, 4:u32<wrap>)
+      %q1 = u32.and(%v1, 15:u32<wrap>)
+      %f1 = cast<f32<reassoc(ulp=4)>>(%q1)
+      %c1 = f32.add<reassoc(ulp=4)>(%f1, %z)
+      %i1 = u64.add<wrap>(%xj, 1:u64<wrap>)
+      %x1 = cast<f32<reassoc(ulp=4)>>(x[%i1])
+      %p1 = f32.mul<reassoc(ulp=4)>(%c1, %x1)
+      %v2 = u32.shr<wrap>(%w, 8:u32<wrap>)
+      %q2 = u32.and(%v2, 15:u32<wrap>)
+      %f2 = cast<f32<reassoc(ulp=4)>>(%q2)
+      %c2 = f32.add<reassoc(ulp=4)>(%f2, %z)
+      %i2 = u64.add<wrap>(%xj, 2:u64<wrap>)
+      %x2 = cast<f32<reassoc(ulp=4)>>(x[%i2])
+      %p2 = f32.mul<reassoc(ulp=4)>(%c2, %x2)
+      %v3 = u32.shr<wrap>(%w, 12:u32<wrap>)
+      %q3 = u32.and(%v3, 15:u32<wrap>)
+      %f3 = cast<f32<reassoc(ulp=4)>>(%q3)
+      %c3 = f32.add<reassoc(ulp=4)>(%f3, %z)
+      %i3 = u64.add<wrap>(%xj, 3:u64<wrap>)
+      %x3 = cast<f32<reassoc(ulp=4)>>(x[%i3])
+      %p3 = f32.mul<reassoc(ulp=4)>(%c3, %x3)
+      %v4 = u32.shr<wrap>(%w, 16:u32<wrap>)
+      %q4 = u32.and(%v4, 15:u32<wrap>)
+      %f4 = cast<f32<reassoc(ulp=4)>>(%q4)
+      %c4 = f32.add<reassoc(ulp=4)>(%f4, %z)
+      %i4 = u64.add<wrap>(%xj, 4:u64<wrap>)
+      %x4 = cast<f32<reassoc(ulp=4)>>(x[%i4])
+      %p4 = f32.mul<reassoc(ulp=4)>(%c4, %x4)
+      %v5 = u32.shr<wrap>(%w, 20:u32<wrap>)
+      %q5 = u32.and(%v5, 15:u32<wrap>)
+      %f5 = cast<f32<reassoc(ulp=4)>>(%q5)
+      %c5 = f32.add<reassoc(ulp=4)>(%f5, %z)
+      %i5 = u64.add<wrap>(%xj, 5:u64<wrap>)
+      %x5 = cast<f32<reassoc(ulp=4)>>(x[%i5])
+      %p5 = f32.mul<reassoc(ulp=4)>(%c5, %x5)
+      %v6 = u32.shr<wrap>(%w, 24:u32<wrap>)
+      %q6 = u32.and(%v6, 15:u32<wrap>)
+      %f6 = cast<f32<reassoc(ulp=4)>>(%q6)
+      %c6 = f32.add<reassoc(ulp=4)>(%f6, %z)
+      %i6 = u64.add<wrap>(%xj, 6:u64<wrap>)
+      %x6 = cast<f32<reassoc(ulp=4)>>(x[%i6])
+      %p6 = f32.mul<reassoc(ulp=4)>(%c6, %x6)
+      %v7 = u32.shr<wrap>(%w, 28:u32<wrap>)
+      %q7 = u32.and(%v7, 15:u32<wrap>)
+      %f7 = cast<f32<reassoc(ulp=4)>>(%q7)
+      %c7 = f32.add<reassoc(ulp=4)>(%f7, %z)
+      %i7 = u64.add<wrap>(%xj, 7:u64<wrap>)
+      %x7 = cast<f32<reassoc(ulp=4)>>(x[%i7])
+      %p7 = f32.mul<reassoc(ulp=4)>(%c7, %x7)
+      %s01 = f32.add<reassoc(ulp=4)>(%p0, %p1)
+      %s23 = f32.add<reassoc(ulp=4)>(%p2, %p3)
+      %s45 = f32.add<reassoc(ulp=4)>(%p4, %p5)
+      %s67 = f32.add<reassoc(ulp=4)>(%p6, %p7)
+      %s03 = f32.add<reassoc(ulp=4)>(%s01, %s23)
+      %s47 = f32.add<reassoc(ulp=4)>(%s45, %s67)
+      %s07 = f32.add<reassoc(ulp=4)>(%s03, %s47)
+      %term = f32.mul<reassoc(ulp=4)>(%s, %s07)
+      yield %term
+    }
+    %res = cast<f32<ieee754>>(%acc)
+    yield %res
+  }
+  return (%s1)
+}
+
+; xs[t*G + g] = sum_{l < 32} x[t*K + 32 g + l], con G = K / 32 (una entrada por grupo).
+fn llm_group_sums<RX, RS>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RS, mut, f32<ieee754>>,
+  ss: st<RS>
+) -> (ss': st<RS>)
+where disjoint(RX, RS)
+{
+  %s1 = par_for<RS>(out = (xs, ss)) |%e| {
+    %xb = u64.mul<wrap>(%e, 32:u64<wrap>)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..32, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+      %xi = u64.add<wrap>(%xb, %l)
+      %v = cast<f32<reassoc(ulp=4)>>(x[%xi])
+      yield %v
+    }
+    %r = cast<f32<ieee754>>(%sum)
+    yield %r
+  }
+  return (%s1)
+}
+
+; y[t*N + o] = sum_g ( d[b]·sc[g]·sum_l q[o, 32g + l]·x[t*K + 32g + l] − dm[b]·mn[g]·xs[t*G + g] )
+; qs: K/2 bytes por fila; el grupo g está en los bytes 32·(g/2) .. 32·(g/2) + 31 de la fila,
+; en el nibble bajo si g es par y en el alto si es impar. sc, mn: K/32 por fila; d, dm: K/256.
+fn llm_linear_q4g<RX, RXS, RQ, RSC, RMN, RD, RDM, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qs: slice<RQ, shr, u8<wrap>>,
+  sc: slice<RSC, shr, u8<wrap>>,
+  mn: slice<RMN, shr, u8<wrap>>,
+  d: slice<RD, shr, f32<ieee754>>,
+  dm: slice<RDM, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RSC, RY),
+      disjoint(RMN, RY), disjoint(RD, RY), disjoint(RDM, RY)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nh = u64.shr<wrap>(k, 1:u64<wrap>)
+  %nb = u64.shr<wrap>(k, 8:u64<wrap>)
+  ; Siempre 32 (k es múltiplo de 256), pero escrito así LLVM no conoce la longitud del
+  ; bucle interno: con la constante lo desenrolla entero antes de vectorizar y deja 32
+  ; operaciones escalares (de 2,5 a 4 veces más lento, docs/10 §9).
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %nh)
+    %gb = u64.mul<wrap>(%o, %ng)
+    %bb = u64.mul<wrap>(%o, %nb)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%ng, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %c = u64.shr<wrap>(%g, 1:u64<wrap>)
+      %odd = u64.and(%g, 1:u64<wrap>)
+      %sh64 = u64.shl<wrap>(%odd, 2:u64<wrap>)
+      %sh = cast<u32<wrap>>(%sh64)
+      %cq = u64.shl<wrap>(%c, 5:u64<wrap>)
+      %qg = u64.add<wrap>(%qb, %cq)
+      %g32 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %xg = u64.add<wrap>(%xb, %g32)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+        %qi = u64.add<wrap>(%qg, %l)
+        %xi = u64.add<wrap>(%xg, %l)
+        %byte = cast<u32<wrap>>(qs[%qi])
+        %sv = u32.shr<wrap>(%byte, %sh)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi])
+        yield %p
+      }
+      %b = u64.shr<wrap>(%g, 3:u64<wrap>)
+      %bi = u64.add<wrap>(%bb, %b)
+      %gi = u64.add<wrap>(%gb, %g)
+      %scf = cast<f32<reassoc(ulp=4)>>(sc[%gi])
+      %mnf = cast<f32<reassoc(ulp=4)>>(mn[%gi])
+      %s = f32.mul<reassoc(ulp=4)>(d[%bi], %scf)
+      %m = f32.mul<reassoc(ulp=4)>(dm[%bi], %mnf)
+      %xsi = u64.add<wrap>(%xgb, %g)
+      %pos = f32.mul<reassoc(ulp=4)>(%s, %dot)
+      %neg = f32.mul<reassoc(ulp=4)>(%m, xs[%xsi])
+      %term = f32.sub<reassoc(ulp=4)>(%pos, %neg)
+      yield %term
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; sx[g] = max_l |x[32 g + l]| / 127 (1 si el grupo es todo ceros): escala int8 de cada grupo.
+fn llm_group_scales<RX, RS>(
+  x: slice<RX, shr, f32<ieee754>>,
+  sx: slice<RS, mut, f32<ieee754>>,
+  ss: st<RS>
+) -> (ss': st<RS>)
+where disjoint(RX, RS)
+{
+  %s1 = par_for<RS>(out = (sx, ss)) |%g| {
+    %xb = u64.mul<wrap>(%g, 32:u64<wrap>)
+    %mx = fold<max, f32<reassoc(ulp=4)>>(0..32, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+      %xi = u64.add<wrap>(%xb, %l)
+      %av = f32.abs<ieee754>(x[%xi])
+      %ac = cast<f32<reassoc(ulp=4)>>(%av)
+      yield %ac
+    }
+    %mv = cast<f32<ieee754>>(%mx)
+    %s0 = f32.div<ieee754>(%mv, 127.0:f32<ieee754>)
+    %zero = f32.eq<ieee754>(%s0, 0.0:f32<ieee754>)
+    %s = select(%zero, 1.0:f32<ieee754>, %s0)
+    yield %s
+  }
+  return (%s1)
+}
+
+; xq[i] = redondeo(x[i] / sx[i / 32]) en [-127, 127], al más cercano y los empates lejos de 0.
+fn llm_quantize_i8<RX, RS, RQ>(
+  x: slice<RX, shr, f32<ieee754>>,
+  sx: slice<RS, shr, f32<ieee754>>,
+  xq: slice<RQ, mut, i8<wrap>>,
+  sq: st<RQ>
+) -> (sq': st<RQ>)
+where disjoint(RX, RQ), disjoint(RS, RQ)
+{
+  %s1 = par_for<RQ>(out = (xq, sq)) |%i| {
+    %g = u64.shr<wrap>(%i, 5:u64<wrap>)
+    %q0 = f32.div<ieee754>(x[%i], sx[%g])
+    %neg = f32.lt<ieee754>(%q0, 0.0:f32<ieee754>)
+    %bias = select(%neg, -0.5:f32<ieee754>, 0.5:f32<ieee754>)
+    %q1 = f32.add<ieee754>(%q0, %bias)
+    %q2 = f32.max<ieee754>(%q1, -127.0:f32<ieee754>)
+    %q3 = f32.min<ieee754>(%q2, 127.0:f32<ieee754>)
+    %qi = cast<i8<wrap>>(%q3)
+    yield %qi
+  }
+  return (%s1)
+}
+
+; Como llm_linear_q4g con x en int8: sum_l q·x[..] pasa a sx[t*G + g]·sum_l q·xq[..] (entero).
+; qs: K/2 bytes por fila; el grupo g está en los bytes 32·(g/2) .. 32·(g/2) + 31 de la fila,
+; en el nibble bajo si g es par y en el alto si es impar. sc, mn: K/32 por fila; d, dm: K/256.
+fn llm_linear_q4g_a8<RX, RSX, RXS, RQ, RSC, RMN, RD, RDM, RY>(
+  x: slice<RX, shr, i8<wrap>>,
+  sx: slice<RSX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qs: slice<RQ, shr, u8<wrap>>,
+  sc: slice<RSC, shr, u8<wrap>>,
+  mn: slice<RMN, shr, u8<wrap>>,
+  d: slice<RD, shr, f32<ieee754>>,
+  dm: slice<RDM, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RSX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RSC, RY),
+      disjoint(RMN, RY), disjoint(RD, RY), disjoint(RDM, RY)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nh = u64.shr<wrap>(k, 1:u64<wrap>)
+  %nb = u64.shr<wrap>(k, 8:u64<wrap>)
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %nh)
+    %gb = u64.mul<wrap>(%o, %ng)
+    %bb = u64.mul<wrap>(%o, %nb)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%ng, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %c = u64.shr<wrap>(%g, 1:u64<wrap>)
+      %odd = u64.and(%g, 1:u64<wrap>)
+      %sh64 = u64.shl<wrap>(%odd, 2:u64<wrap>)
+      %sh = cast<u32<wrap>>(%sh64)
+      %cq = u64.shl<wrap>(%c, 5:u64<wrap>)
+      %qg = u64.add<wrap>(%qb, %cq)
+      %g32 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %xg = u64.add<wrap>(%xb, %g32)
+      %idot = fold<+, i32<wrap>>(0..%gl, init = 0:i32<wrap>) |%l| {
+        %qi = u64.add<wrap>(%qg, %l)
+        %xi = u64.add<wrap>(%xg, %l)
+        %byte = cast<u32<wrap>>(qs[%qi])
+        %sv = u32.shr<wrap>(%byte, %sh)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qi32 = cast<i32<wrap>>(%q)
+        %xv = cast<i32<wrap>>(x[%xi])
+        %p = i32.mul<wrap>(%qi32, %xv)
+        yield %p
+      }
+      %xsg = u64.add<wrap>(%xgb, %g)
+      %df = cast<f32<reassoc(ulp=4)>>(%idot)
+      %dot = f32.mul<reassoc(ulp=4)>(%df, sx[%xsg])
+      %b = u64.shr<wrap>(%g, 3:u64<wrap>)
+      %bi = u64.add<wrap>(%bb, %b)
+      %gi = u64.add<wrap>(%gb, %g)
+      %scf = cast<f32<reassoc(ulp=4)>>(sc[%gi])
+      %mnf = cast<f32<reassoc(ulp=4)>>(mn[%gi])
+      %s = f32.mul<reassoc(ulp=4)>(d[%bi], %scf)
+      %m = f32.mul<reassoc(ulp=4)>(dm[%bi], %mnf)
+      %xsi = u64.add<wrap>(%xgb, %g)
+      %pos = f32.mul<reassoc(ulp=4)>(%s, %dot)
+      %neg = f32.mul<reassoc(ulp=4)>(%m, xs[%xsi])
+      %term = f32.sub<reassoc(ulp=4)>(%pos, %neg)
+      yield %term
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; `llm_linear_q4b32` con la forma que conviene a una GPU: los pesos se leen como palabras
+; `u32` (8 nibbles: 4 columnas de un bloque par y las mismas 4 del impar, ver
+; `cuantiza.q4b_empaqueta`), y el `fold` exterior recorre palabras contiguas, así que los
+; 32 hilos de un grupo SIMD (o de un warp) leen 128 bytes seguidos. Índices en `u32`: la GPU
+; de Apple emula la aritmética de 64 bits. Requiere k múltiplo de 64 y menos de 2^32
+; elementos por operando.
+;   y[t, o] = Σ_g sc[o, g]·(Σ_l q[o, 32g + l]·x[t, 32g + l]) + Σ_g sc[o, g]·zp[o, g]·xs[t, g]
+fn llm_linear_q4b32w<RX, RXS, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f32<ieee754>>,
+  zp: slice<RZ, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %ng = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %nw = u32.shr<wrap>(%k32, 3:u32<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %xgb = u32.mul<wrap>(%t, %ng)
+    %wb = u32.mul<wrap>(%o, %nw)
+    %gb = u32.mul<wrap>(%o, %ng)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nw, init = 0.0:f32<reassoc(ulp=4)>) |%w| {
+      %wi = u32.add<wrap>(%wb, %w)
+      %wi_64 = cast<u64<wrap>>(%wi)
+      %v = cast<u32<wrap>>(qw[%wi_64])
+      ; palabra w: trozo de 32 bytes c = w/8 (bloques 2c y 2c+1), columnas 4·(w mod 8)..+3
+      %c = u32.shr<wrap>(%w, 3:u32<wrap>)
+      %wl = u32.and(%w, 7:u32<wrap>)
+      %l = u32.shl<wrap>(%wl, 2:u32<wrap>)
+      %c64 = u32.shl<wrap>(%c, 6:u32<wrap>)
+      %xe0 = u32.add<wrap>(%xb, %c64)
+      %xe = u32.add<wrap>(%xe0, %l)
+      %xo = u32.add<wrap>(%xe, 32:u32<wrap>)
+      %de = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+        %b8 = u32.shl<wrap>(%b, 3:u32<wrap>)
+        %sv = u32.shr<wrap>(%v, %b8)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %xi = u32.add<wrap>(%xe, %b)
+        %xi_64 = cast<u64<wrap>>(%xi)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi_64])
+        yield %p
+      }
+      %do = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+        %b8 = u32.shl<wrap>(%b, 3:u32<wrap>)
+        %b84 = u32.add<wrap>(%b8, 4:u32<wrap>)
+        %sv = u32.shr<wrap>(%v, %b84)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %xi = u32.add<wrap>(%xo, %b)
+        %xi_64 = cast<u64<wrap>>(%xi)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi_64])
+        yield %p
+      }
+      %c2 = u32.shl<wrap>(%c, 1:u32<wrap>)
+      %ge = u32.add<wrap>(%gb, %c2)
+      %go = u32.add<wrap>(%ge, 1:u32<wrap>)
+      %ge_64 = cast<u64<wrap>>(%ge)
+      %te = f32.mul<reassoc(ulp=4)>(sc[%ge_64], %de)
+      %go_64 = cast<u64<wrap>>(%go)
+      %to = f32.mul<reassoc(ulp=4)>(sc[%go_64], %do)
+      %tt = f32.add<reassoc(ulp=4)>(%te, %to)
+      yield %tt
+    }
+    %bias = fold<+, f32<reassoc(ulp=4)>>(0..%ng, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %gi = u32.add<wrap>(%gb, %g)
+      %xsi = u32.add<wrap>(%xgb, %g)
+      %gi64 = cast<u64<wrap>>(%gi)
+      %sz = f32.mul<reassoc(ulp=4)>(sc[%gi64], zp[%gi64])
+      %xsi_64 = cast<u64<wrap>>(%xsi)
+      %bt = f32.mul<reassoc(ulp=4)>(%sz, xs[%xsi_64])
+      yield %bt
+    }
+    %sum = f32.add<reassoc(ulp=4)>(%acc, %bias)
+    %r = cast<f32<ieee754>>(%sum)
+    yield %r
+  }
+  return (%s1)
+}
+
+; `llm_linear_q4b32` con el cero de cada bloque en un byte: z, el cero entero de 0 a 15
+; (zp = −z). Lee 21 bytes por bloque en vez de 24 (16 de códigos, 4 de escala y 1 de cero);
+; −z es exacto en f32 y el resultado sale igual bit a bit. Su forma de GPU es
+; `llm_linear_q4b32wq`, con el cero dentro del bucle.
+fn llm_linear_q4b32z<RX, RXS, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qs: slice<RQ, shr, u8<wrap>>,
+  sc: slice<RS, shr, f32<ieee754>>,
+  z: slice<RZ, shr, u8<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %ng = u64.shr<wrap>(k, 5:u64<wrap>)
+  %nh = u64.shr<wrap>(k, 1:u64<wrap>)
+  ; Siempre 32; escrito así, LLVM no desenrolla el bucle interno entero antes de
+  ; vectorizar (como en llm_linear_q4g).
+  %gl = u64.min<wrap>(k, 32:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %xb = u64.mul<wrap>(%t, k)
+    %xgb = u64.mul<wrap>(%t, %ng)
+    %qb = u64.mul<wrap>(%o, %nh)
+    %gb = u64.mul<wrap>(%o, %ng)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%ng, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %c = u64.shr<wrap>(%g, 1:u64<wrap>)
+      %odd = u64.and(%g, 1:u64<wrap>)
+      %sh64 = u64.shl<wrap>(%odd, 2:u64<wrap>)
+      %sh = cast<u32<wrap>>(%sh64)
+      %cq = u64.shl<wrap>(%c, 5:u64<wrap>)
+      %qg = u64.add<wrap>(%qb, %cq)
+      %g32 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %xg = u64.add<wrap>(%xb, %g32)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..%gl, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+        %qi = u64.add<wrap>(%qg, %l)
+        %xi = u64.add<wrap>(%xg, %l)
+        %byte = cast<u32<wrap>>(qs[%qi])
+        %sv = u32.shr<wrap>(%byte, %sh)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi])
+        yield %p
+      }
+      %gi = u64.add<wrap>(%gb, %g)
+      %xsi = u64.add<wrap>(%xgb, %g)
+      %zu = cast<u32<wrap>>(z[%gi])
+      %zf = cast<f32<reassoc(ulp=4)>>(%zu)
+      %zn = f32.sub<reassoc(ulp=4)>(0.0:f32<reassoc(ulp=4)>, %zf)
+      %zx = f32.mul<reassoc(ulp=4)>(%zn, xs[%xsi])
+      %bl = f32.add<reassoc(ulp=4)>(%dot, %zx)
+      %term = f32.mul<reassoc(ulp=4)>(sc[%gi], %bl)
+      yield %term
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Forma de GPU con el cero dentro del bucle: w = sc·(q − z), con q − z un entero exacto de −15
+; a 15. No necesita las sumas por bloque de x (`xs`) ni el bucle del sesgo: en un paso de
+; decodificación en la GPU ahorra un lanzamiento por producto (`q35_block_sums`), y en CUDA
+; cada lanzamiento cuesta. Pesos como `llm_linear_q4b32w`; z, el cero entero (u8, 0..15).
+;   y[t, o] = Σ_g sc[o, g]·Σ_l (q[o, 32g + l] − z[o, g])·x[t, 32g + l]
+fn llm_linear_q4b32wq<RX, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f32<ieee754>>,
+  z: slice<RZ, shr, u8<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %k32 = cast<u32<wrap>>(k)
+  %n32 = cast<u32<wrap>>(n)
+  %ng = u32.shr<wrap>(%k32, 5:u32<wrap>)
+  %nw = u32.shr<wrap>(%k32, 3:u32<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %e32 = cast<u32<wrap>>(%e)
+    %t = u32.div<wrap>(%e32, %n32)
+    %tb = u32.mul<wrap>(%t, %n32)
+    %o = u32.sub<wrap>(%e32, %tb)
+    %xb = u32.mul<wrap>(%t, %k32)
+    %wb = u32.mul<wrap>(%o, %nw)
+    %gb = u32.mul<wrap>(%o, %ng)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%nw, init = 0.0:f32<reassoc(ulp=4)>) |%w| {
+      %wi = u32.add<wrap>(%wb, %w)
+      %wi_64 = cast<u64<wrap>>(%wi)
+      %v = cast<u32<wrap>>(qw[%wi_64])
+      %c = u32.shr<wrap>(%w, 3:u32<wrap>)
+      %wl = u32.and(%w, 7:u32<wrap>)
+      %l = u32.shl<wrap>(%wl, 2:u32<wrap>)
+      %c64 = u32.shl<wrap>(%c, 6:u32<wrap>)
+      %xe0 = u32.add<wrap>(%xb, %c64)
+      %xe = u32.add<wrap>(%xe0, %l)
+      %xo = u32.add<wrap>(%xe, 32:u32<wrap>)
+      %c2 = u32.shl<wrap>(%c, 1:u32<wrap>)
+      %ge = u32.add<wrap>(%gb, %c2)
+      %go = u32.add<wrap>(%ge, 1:u32<wrap>)
+      %ge_64 = cast<u64<wrap>>(%ge)
+      %go_64 = cast<u64<wrap>>(%go)
+      %zeu = cast<u32<wrap>>(z[%ge_64])
+      %zou = cast<u32<wrap>>(z[%go_64])
+      %ze = cast<i32<wrap>>(%zeu)
+      %zo = cast<i32<wrap>>(%zou)
+      %de = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+        %b8 = u32.shl<wrap>(%b, 3:u32<wrap>)
+        %sv = u32.shr<wrap>(%v, %b8)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qi = cast<i32<wrap>>(%q)
+        %qz = i32.sub<wrap>(%qi, %ze)
+        %qf = cast<f32<reassoc(ulp=4)>>(%qz)
+        %xi = u32.add<wrap>(%xe, %b)
+        %xi_64 = cast<u64<wrap>>(%xi)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi_64])
+        yield %p
+      }
+      %do = fold<+, f32<reassoc(ulp=4)>>(0..4:u32<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%b| {
+        %b8 = u32.shl<wrap>(%b, 3:u32<wrap>)
+        %b84 = u32.add<wrap>(%b8, 4:u32<wrap>)
+        %sv = u32.shr<wrap>(%v, %b84)
+        %q = u32.and(%sv, 15:u32<wrap>)
+        %qi = cast<i32<wrap>>(%q)
+        %qz = i32.sub<wrap>(%qi, %zo)
+        %qf = cast<f32<reassoc(ulp=4)>>(%qz)
+        %xi = u32.add<wrap>(%xo, %b)
+        %xi_64 = cast<u64<wrap>>(%xi)
+        %p = f32.mul<reassoc(ulp=4)>(%qf, x[%xi_64])
+        yield %p
+      }
+      %te = f32.mul<reassoc(ulp=4)>(sc[%ge_64], %de)
+      %to = f32.mul<reassoc(ulp=4)>(sc[%go_64], %do)
+      %tt = f32.add<reassoc(ulp=4)>(%te, %to)
+      yield %tt
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Pesos Q4B en paneles de 64 filas, para sumar las filas a la vez (`llm_linear_q4b32p`).
+; Los mismos códigos en otro orden, sin pérdida: el byte b (0..31) de la columna l del grupo
+; g del panel p tiene la fila 64p + 2b en el nibble bajo y la 64p + 2b + 1 en el alto, en la
+; posición ((p·K/32 + g)·32 + l)·32 + b. Las filas que pasan de n son ceros. K, múltiplo de
+; 64; len(out) = ⌈n/64⌉·32·K.
+fn llm_q4b32_paneles<RQ, RO>(
+  qs: slice<RQ, shr, u8<wrap>>,
+  out: slice<RO, mut, u8<wrap>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  so: st<RO>
+) -> (so': st<RO>)
+where disjoint(RQ, RO)
+{
+  %nh = u64.shr<wrap>(k, 1:u64<wrap>)
+  %s1 = par_for<RO>(out = (out, so)) |%e| {
+    %b = u64.and(%e, 31:u64<wrap>)
+    %col = u64.shr<wrap>(%e, 5:u64<wrap>)
+    %p = u64.div<wrap>(%col, k)
+    %cb = u64.mul<wrap>(%p, k)
+    %c = u64.sub<wrap>(%col, %cb)
+    %l = u64.and(%c, 31:u64<wrap>)
+    ; Par de bloques y nibble de la columna en el orden de Q4B.
+    %pair = u64.shr<wrap>(%c, 6:u64<wrap>)
+    %g = u64.shr<wrap>(%c, 5:u64<wrap>)
+    %odd = u64.and(%g, 1:u64<wrap>)
+    %sh64 = u64.shl<wrap>(%odd, 2:u64<wrap>)
+    %sh = cast<u32<wrap>>(%sh64)
+    %pb = u64.shl<wrap>(%pair, 5:u64<wrap>)
+    %at = u64.add<wrap>(%pb, %l)
+    %r0 = u64.shl<wrap>(%p, 6:u64<wrap>)
+    %b2 = u64.shl<wrap>(%b, 1:u64<wrap>)
+    %f0 = u64.add<wrap>(%r0, %b2)
+    %f1 = u64.add<wrap>(%f0, 1:u64<wrap>)
+    %in0 = u64.lt(%f0, n)
+    %lo = gamma(%in0,
+      then = {
+        %o = u64.mul<wrap>(%f0, %nh)
+        %i = u64.add<wrap>(%o, %at)
+        %v = cast<u32<wrap>>(qs[%i])
+        %w = u32.shr<wrap>(%v, %sh)
+        %q = u32.and(%w, 15:u32<wrap>)
+        yield %q
+      },
+      else = { yield 0:u32<wrap> }
+    )
+    %in1 = u64.lt(%f1, n)
+    %hi = gamma(%in1,
+      then = {
+        %o = u64.mul<wrap>(%f1, %nh)
+        %i = u64.add<wrap>(%o, %at)
+        %v = cast<u32<wrap>>(qs[%i])
+        %w = u32.shr<wrap>(%v, %sh)
+        %q = u32.and(%w, 15:u32<wrap>)
+        yield %q
+      },
+      else = { yield 0:u32<wrap> }
+    )
+    %h4 = u32.shl<wrap>(%hi, 4:u32<wrap>)
+    %two = u32.or(%lo, %h4)
+    %r = cast<u8<wrap>>(%two)
+    yield %r
+  }
+  return (%s1)
+}
+
+; `llm_linear_q4b32` con los pesos en paneles de 64 filas: y[t, o] con o < 64·np. Las 64
+; filas del panel comparten x[k] y sus códigos van seguidos, así que se suman a la vez y no
+; hay suma horizontal por bloque. Con SME2, el compilador lo baja a `LUTI4` + `FMLA` sobre
+; ZA (osir-llvm, `auto_gemm::nibble`); en otras CPU corre el bucle general, más lento que
+; `llm_linear_q4b32`.
+; - qs: `llm_q4b32_paneles`.
+; - sc: escala de la fila r del panel p en el grupo g, en (p·ng + g)·64 + r.
+; - zp: el cero entero de 0 a 15 en nibbles, dos filas por byte, en (p·ng + g)·32 + r/2.
+; - xs: suma de x por grupo. ng = K/32. len(y) = T·64·np.
+fn llm_linear_q4b32p<RX, RXS, RQ, RS, RZ, RY>(
+  x: slice<RX, shr, f32<ieee754>>,
+  xs: slice<RXS, shr, f32<ieee754>>,
+  qs: slice<RQ, shr, u8<wrap>>,
+  sc: slice<RS, shr, f32<ieee754>>,
+  zp: slice<RZ, shr, u8<wrap>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  ng: u64<wrap>,
+  np: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY), disjoint(RXS, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %k = u64.shl<wrap>(ng, 5:u64<wrap>)
+  %qp = u64.shl<wrap>(ng, 10:u64<wrap>)
+  %sp = u64.shl<wrap>(ng, 6:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %r = u64.and(%e, 63:u64<wrap>)
+    %pp = u64.shr<wrap>(%e, 6:u64<wrap>)
+    %t = u64.div<wrap>(%pp, np)
+    %tb = u64.mul<wrap>(%t, np)
+    %p = u64.sub<wrap>(%pp, %tb)
+    %b = u64.shr<wrap>(%r, 1:u64<wrap>)
+    %odd = u64.and(%r, 1:u64<wrap>)
+    %sh64 = u64.shl<wrap>(%odd, 2:u64<wrap>)
+    %sh = cast<u32<wrap>>(%sh64)
+    %xb = u64.mul<wrap>(%t, %k)
+    %xgb = u64.mul<wrap>(%t, ng)
+    %q0 = u64.mul<wrap>(%p, %qp)
+    %qb = u64.add<wrap>(%q0, %b)
+    %s0 = u64.mul<wrap>(%p, %sp)
+    %sb = u64.add<wrap>(%s0, %r)
+    %z0 = u64.mul<wrap>(%p, %k)
+    %zb = u64.add<wrap>(%z0, %b)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..ng, init = 0.0:f32<reassoc(ulp=4)>) |%g| {
+      %g10 = u64.shl<wrap>(%g, 10:u64<wrap>)
+      %qg = u64.add<wrap>(%qb, %g10)
+      %g5 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %xg = u64.add<wrap>(%xb, %g5)
+      %dot = fold<+, f32<reassoc(ulp=4)>>(0..32:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%l| {
+        %l5 = u64.shl<wrap>(%l, 5:u64<wrap>)
+        %qi = u64.add<wrap>(%qg, %l5)
+        %xi = u64.add<wrap>(%xg, %l)
+        %byte = cast<u32<wrap>>(qs[%qi])
+        %v = u32.shr<wrap>(%byte, %sh)
+        %q = u32.and(%v, 15:u32<wrap>)
+        %qf = cast<f32<reassoc(ulp=4)>>(%q)
+        %pr = f32.mul<reassoc(ulp=4)>(%qf, x[%xi])
+        yield %pr
+      }
+      %zi = u64.add<wrap>(%zb, %g5)
+      %zbyte = cast<u32<wrap>>(zp[%zi])
+      %zv = u32.shr<wrap>(%zbyte, %sh)
+      %zq = u32.and(%zv, 15:u32<wrap>)
+      %zf = cast<f32<reassoc(ulp=4)>>(%zq)
+      %xsi = u64.add<wrap>(%xgb, %g)
+      %zx = f32.mul<reassoc(ulp=4)>(%zf, xs[%xsi])
+      %bl = f32.sub<reassoc(ulp=4)>(%dot, %zx)
+      %g6 = u64.shl<wrap>(%g, 6:u64<wrap>)
+      %si = u64.add<wrap>(%sb, %g6)
+      %term = f32.mul<reassoc(ulp=4)>(sc[%si], %bl)
+      yield %term
+    }
+    %res = cast<f32<ieee754>>(%acc)
+    yield %res
+  }
+  return (%s1)
+}

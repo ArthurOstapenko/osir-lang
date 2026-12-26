@@ -1,0 +1,90 @@
+module consola.numeros v1
+
+; Escribe 0, 1, ... N-1 en la salida estándar, uno por línea. Llena bloques de 65.536 números en
+; dos búferes que se turnan: mientras el sistema escribe uno, se rellena el otro. Se une con
+; lib/texto/texto.osir (examples/consola/compila.sh).
+;
+;   numeros 1000000
+
+; Los números desde..hasta, uno por línea, desde el principio de out.
+fn numeros_bloque<D>(out: slice<D, mut, u8<wrap>>, desde: u64<wrap>, hasta: u64<wrap>, sd: st<D>) -> (p: u64<wrap>, sd': st<D>)
+{
+  %n = u64.sub<sat>(hasta, desde)
+  (%p9, %s9) = theta_while(max = %n, init = (0:u64<wrap>, sd)) |%i, (%q, %s)| {
+    %v = u64.add<wrap>(desde, %i)
+    (%q1, %s1) = call texto_pon_u64<D>(out, %q, %v, %s)
+    %s2 = store<D>(out, %q1, 10:u8<wrap>, %s1)
+    %q2 = u64.add<wrap>(%q1, 1:u64<wrap>)
+    yield (continue = true, next_q = %q2, next_s = %s2)
+  }
+  return (%p9, %s9)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sargv: st<A>, w: st<world>) -> (code: u32<wrap>, sargv': st<A>, w': st<world>)
+{
+  ; El argumento se copia a un búfer con margen y se lee como cualquier otro texto.
+  %desde = cast<u64<wrap>>(argi[1:u64<wrap>])
+  %hasta = cast<u64<wrap>>(argi[2:u64<wrap>])
+  %largo0 = u64.sub<wrap>(%hasta, %desde)
+  %largo = u64.min(%largo0, 24:u64<wrap>)
+  (%arg, %st0) = region.alloc<T>(32:u64<wrap>, u8<wrap>)
+  %st1 = par_for<T>(out = (%arg, %st0)) |%i| {
+    %dentro = u64.lt(%i, %largo)
+    %c = gamma(%dentro, then = {
+      %p = u64.add<wrap>(%desde, %i)
+      %x = cast<u8<wrap>>(argv[%p])
+      yield %x
+    }, else = {
+      yield 0:u8<wrap>
+    })
+    yield %c
+  }
+  (%xs, %sv0) = region.alloc<V>(16:u64<wrap>, u64<wrap>)
+  (%est, %e0) = region.alloc<E>(3:u64<wrap>, u64<wrap>)
+  %e1 = store<E>(%est, 0:u64<wrap>, 0:u64<wrap>, %e0)
+  %e2 = store<E>(%est, 1:u64<wrap>, 0:u64<wrap>, %e1)
+  %e3 = store<E>(%est, 2:u64<wrap>, 0:u64<wrap>, %e2)
+  (%k0, %st2, %sv1, %e4, %w0) = call texto_lee_u64s<T, V, E>(%arg, %largo, %xs, %est, %st1, %sv0, %e3, w)
+  (%k1, %sv2, %e5) = call texto_cierra_u64<V, E>(%xs, %est, %sv1, %e4)
+  (%n0, %sv3) = load<V>(%xs, 0:u64<wrap>, %sv2)
+  %hay = u64.ne(%k1, 0:u64<wrap>)
+  %n = select(%hay, %n0, 0:u64<wrap>)
+
+  (%a, %sa0) = region.alloc<BA>(1376264:u64<wrap>, u8<wrap>)
+  (%b, %sb0) = region.alloc<BB>(1376264:u64<wrap>, u8<wrap>)
+  %f0 = u64.min(%n, 65536:u64<wrap>)
+  (%l0, %sb1) = call numeros_bloque<BB>(%b, 0:u64<wrap>, %f0, %sb0)
+  (%h0, %pb0, %w1) = io.write_start<PB>(1:i32<wrap>, %b, %l0, %sb1, %w0)
+  ; La vuelta j hace los bloques 2j + 1 (A) y 2j + 2 (B).
+  %resto = u64.sub<sat>(%n, 65536:u64<wrap>)
+  %r1 = u64.add<wrap>(%resto, 131071:u64<wrap>)
+  %vueltas = u64.shr<wrap>(%r1, 17:u64<wrap>)
+  (%h9, %pb9, %sa9, %err9, %w9) = theta_while(max = %vueltas, init = (%h0, %pb0, %sa0, 0:u32<wrap>, %w1)) |%j, (%h, %pb, %sa, %err, %ww)| {
+    %j2 = u64.shl<wrap>(%j, 17:u64<wrap>)
+    %da = u64.add<wrap>(%j2, 65536:u64<wrap>)
+    %db = u64.add<wrap>(%j2, 131072:u64<wrap>)
+    %dc = u64.add<wrap>(%j2, 196608:u64<wrap>)
+    %ha0 = u64.min(%n, %db)
+    %hb0 = u64.min(%n, %dc)
+    (%la, %sa1) = call numeros_bloque<BA>(%a, %da, %ha0, %sa)
+    (%ha, %pa, %ww1) = io.write_start<PA>(1:i32<wrap>, %a, %la, %sa1, %ww)
+    (%nb, %eb, %sb2, %ww2) = io.write_wait<PB -> BB>(%h, %b, %pb, %ww1)
+    (%lb, %sb3) = call numeros_bloque<BB>(%b, %db, %hb0, %sb2)
+    (%hb, %pb1, %ww3) = io.write_start<PB>(1:i32<wrap>, %b, %lb, %sb3, %ww2)
+    (%na, %ea, %sa2, %ww4) = io.write_wait<PA -> BA>(%ha, %a, %pa, %ww3)
+    %eab = u32.or(%ea, %eb)
+    %err1 = u32.or(%err, %eab)
+    %bien = u32.eq(%err1, 0:u32<wrap>)
+    yield (continue = %bien, next_h = %hb, next_pb = %pb1, next_sa = %sa2, next_err = %err1, next_ww = %ww4)
+  }
+  (%nz, %ez, %sb9, %w10) = io.write_wait<PB -> BB>(%h9, %b, %pb9, %w9)
+  %o1 = u32.or(%err9, %ez)
+  %bien = u32.eq(%o1, 0:u32<wrap>)
+  %code = select(%bien, 0:u32<wrap>, 1:u32<wrap>)
+  %w11 = region.escape(BA -> world, %sa9, %w10)
+  %w12 = region.escape(BB -> world, %sb9, %w11)
+  %w13 = region.escape(T -> world, %st2, %w12)
+  %w14 = region.escape(V -> world, %sv3, %w13)
+  %w15 = region.escape(E -> world, %e5, %w14)
+  return (%code, sargv, %w15)
+}

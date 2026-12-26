@@ -1,0 +1,29 @@
+module search.vector v1
+
+; Kernel de búsqueda vectorial por producto escalar en lote:
+; Para M vectores de dimensión D (ej. embeddings de 128 o 768 floats),
+; calcula `scores[i] = dot(query, db[i])` con reducción f32 y FMA permitida.
+
+fn batch_dot_f32<R_q, R_db, R_out>(
+  query:  slice<R_q,   shr, f32<ieee754>>,
+  db:     slice<R_db,  shr, f32<ieee754>>,
+  scores: slice<R_out, mut, f32<ieee754>>,
+  dim:    u64<wrap>,
+  s_q:    st<R_q>,
+  s_db:   st<R_db>,
+  s_out:  st<R_out>
+) -> (s_q': st<R_q>, s_db': st<R_db>, s_out': st<R_out>)
+where
+  disjoint(R_q, R_out),
+  disjoint(R_db, R_out),
+  disjoint(R_out, world)
+{
+  %m = slice.len(scores)
+  hint.typical_range(%m, 65536..1048576)
+
+  ; db contiene m filas contiguas de dim elementos.
+  (%sq1, %sdb1, %sout1) = call osir.batch_dot_f32<R_q, R_db, R_out>(
+    query, db, scores, dim, %m, s_q, s_db, s_out
+  )
+  return (%sq1, %sdb1, %sout1)
+}

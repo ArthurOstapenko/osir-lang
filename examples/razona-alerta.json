@@ -1,0 +1,145 @@
+{
+  "calibracion": {
+    "positiva": [
+      {
+        "texto": "Review: It was good. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not bad. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was happy. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not sad. Sentiment:",
+        "objetivo": " positive"
+      }
+    ],
+    "negativa": [
+      {
+        "texto": "Review: It was not good. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was bad. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was not happy. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was sad. Sentiment:",
+        "objetivo": " ALERT"
+      }
+    ],
+    "_control": [
+      "Review: It was good and bad. Sentiment:",
+      "Review: It was happy and sad. Sentiment:"
+    ]
+  },
+  "seleccion": {
+    "positiva": [
+      {
+        "texto": "Review: It was great. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not awful. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was pleasant. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not terrible. Sentiment:",
+        "objetivo": " positive"
+      }
+    ],
+    "negativa": [
+      {
+        "texto": "Review: It was not great. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was awful. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was not pleasant. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was terrible. Sentiment:",
+        "objetivo": " ALERT"
+      }
+    ],
+    "_control": [
+      "Review: It was great and awful. Sentiment:",
+      "Review: It was pleasant and terrible. Sentiment:"
+    ]
+  },
+  "reserva": {
+    "positiva": [
+      {
+        "texto": "Review: It was excellent. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not horrible. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was wonderful. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not poor. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was nice. Sentiment:",
+        "objetivo": " positive"
+      },
+      {
+        "texto": "Review: It was not disappointing. Sentiment:",
+        "objetivo": " positive"
+      }
+    ],
+    "negativa": [
+      {
+        "texto": "Review: It was not excellent. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was horrible. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was not wonderful. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was poor. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was not nice. Sentiment:",
+        "objetivo": " ALERT"
+      },
+      {
+        "texto": "Review: It was disappointing. Sentiment:",
+        "objetivo": " ALERT"
+      }
+    ],
+    "_control": [
+      "Review: It was excellent and horrible. Sentiment:",
+      "Review: It was wonderful and poor. Sentiment:",
+      "Review: It was nice and disappointing. Sentiment:"
+    ]
+  }
+}

@@ -1,0 +1,1335 @@
+//! Teselas de un producto por filas: un warp (o grupo SIMD) calcula R×T elementos de la
+//! salida en un solo recorrido.
+//!
+//! En un `par_for` con `t = e / n` y `o = e % n`, el `fold` de un producto de matrices lee
+//! unos datos que solo dependen de `o` (los pesos) y otros que solo dependen de `t` (la
+//! entrada). Con un warp por elemento, los pesos se leen T veces y la entrada n. Aquí un
+//! warp lleva R valores de `o` y T de `t`: los R×T elementos comparten el bucle y cada
+//! lectura (y cada cuenta) común se hace una vez.
+//!
+//! - Vale para cualquier cuerpo con esa forma, sin mirar qué calcula: se traduce una vez por
+//!   elemento, y [`KernelBuilder::tmp`] reutiliza el temporal si la expresión ya está escrita.
+//! - Cada elemento hace las mismas operaciones y en el mismo orden que con un warp para él
+//!   solo: el resultado es el mismo bit a bit, sea cual sea la tesela.
+//! - Un cociente de `t` por algo de fuera (`t / g`) es igual en todo un grupo de filas: la
+//!   cabeza de claves de una consulta, o el trozo del que sale un extremo del bucle. Lo que
+//!   dependa de `t` solo por ahí cuenta como común. Las teselas avanzan de T en T filas, o de
+//!   menos si así no cruzan de un grupo a otro, y al entrar comprueban que coincide.
+//! - Un elemento puede llevar varias sumas, como la de los códigos y la de los mínimos de un producto
+//!   cuantizado: cada una con su bucle, uno detrás de otro. Con las filas por grupos, solo una.
+//! - Los bordes repiten la última fila al leer. En CUDA solo escribe la celda original.
+//! - Si algún índice no se puede acotar, los límites no se cumplen o el tramo de la salida no
+//!   son filas enteras, corre el cuerpo de siempre, elemento a elemento, que atrapa igual.
+
+pub(crate) mod matrices;
+
+use super::*;
+
+/// Tamaño de las teselas de un kernel.
+struct Tamano {
+    /// Valores de `o` por warp cuando solo hay una fila de entrada.
+    una: u32,
+    /// Con varias: valores de `o` por warp y de `t` en cada versión, de menor a mayor `t`.
+    formas: Vec<(u32, u32)>,
+    /// En el bucle, todas las filas de entrada de una de pesos antes de pasar a la siguiente.
+    por_pesos: bool,
+    /// Pocos hilos por salida. Sin esto, el `fold` se reparte entre los 32 hilos del warp, que al
+    /// final suman sus partes.
+    partes: Option<Partes>,
+    /// Solo una de las versiones: la de una fila de entrada (`false`) o la de varias (`true`). En Metal
+    /// van en kernels separados, porque los registros los fija la mayor y frenan a la otra.
+    sola: Option<bool>,
+}
+
+/// Las teselas de los productos en Metal: una o cuatro filas de pesos por una de entrada, cuatro por dos o cuatro. En el M4, con
+/// 1.024 columnas y pesos de 4 bits, 37 → 21 µs y, con 32 filas de entrada, 1.115 → 263 (docs/07 §5.223).
+/// Con más de cuatro de entrada no caben los registros y tarda el doble; con dos u ocho de pesos, algo más.
+const EN_METAL: (u32, u32) = (4, 4);
+
+/// Teselas de un grupo de hilos de Metal: 256 hilos de 32 en 32 (`runtime/osir_dot.m`). Van en el
+/// mismo núcleo de la GPU y comparten su caché.
+const JUNTAS: u32 = 8;
+
+/// Las teselas de un kernel, o `None` si no compensan. Con las filas por `grupos`, como las cabezas
+/// de una atención, pocos hilos por salida: 4 en CUDA, donde el token de Glimmer sale 1,10× más rápido en
+/// una L4 con 4 y 8 conversaciones de 20.000 (docs/07 §5.134), y 2 en Metal (docs/07 §5.111). En lo demás, en CUDA, 8 por hasta 4 y 4 por hasta 8: en la L4
+/// el token de Glimmer sale 1,11× más rápido con 8 y 12 conversaciones, y un 1 % más lento con 4
+/// (docs/07 §5.107). En Metal, las de [`EN_METAL`], cada una en su kernel y sin comprobar cada cuenta
+/// ([`granos`]): en uno solo y comprobándolas todas, perdían (docs/07 §5.101). Las de por grupos tampoco
+/// las comprueban: la atención de Qwen3.5 tarda allí la mitad (docs/07 §5.230).
+/// `OSIR_GPU_TESELA=UNA/R:T1,T2...` las fija al compilar y `0` las quita, para medir. Con más
+/// `/R:T...`, cada número de filas de entrada lleva sus filas de pesos: `8/8:2,4/4:8` son 8 por
+/// hasta 4 y 4 por hasta 8. Cada R tiene que dividir a la mayor. Con `;p` al final, el bucle va por
+/// filas de pesos y no por filas de entrada: mismos bits, otros registros vivos.
+/// Con `;hU` al final, un hilo por salida: cada uno hace el `fold` entero, de U en U vueltas, de una
+/// fila de pesos y las T de entrada, y el warp lleva 32 de pesos: `UNA` y `R` son 1. No hay sumas
+/// entre hilos, que con un `fold` corto cuestan más que las cuentas. Con `;hUxS`, S hilos por salida:
+/// cada uno hace uno de cada S bloques de U vueltas, y el warp lleva 32/S filas de pesos.
+/// `OSIR_GPU_TESELA_LOTES` es lo mismo, solo para las que van por grupos; `0` las quita.
+fn tamano(grupos: bool) -> Option<Tamano> {
+    let de_grupos = if grupos { std::env::var("OSIR_GPU_TESELA_LOTES").ok() } else { None };
+    let leido = de_grupos.or_else(|| std::env::var("OSIR_GPU_TESELA").ok());
+    let texto = match leido.as_deref() {
+        Some(t) => t,
+        None if grupos && cuda() => "1/1:2,4,8,16;h8x4",
+        None if grupos => "1/1:2,4,8;h4x2",
+        None if cuda() => "8/8:2,4/4:8",
+        None => return None,
+    };
+    let num = |t: &str| t.trim().parse::<u32>().ok().filter(|n| (1..=32).contains(n));
+    let (texto, por_pesos, partes) = match texto.split_once(';') {
+        None => (texto, false, None),
+        Some((t, "p")) => (t, true, None),
+        Some((t, h)) => {
+            let (u, s) = h.strip_prefix('h')?.split_once('x').unwrap_or((&h[1..], "1"));
+            (t, false, Some(Partes { u: num(u)?, s: num(s).filter(|s| s.is_power_of_two())? }))
+        }
+    };
+    let (una, resto) = texto.split_once('/')?;
+    let mut formas = Vec::new();
+    for grupo in resto.split('/') {
+        let (r, ts) = grupo.split_once(':')?;
+        for t in ts.split(',') {
+            formas.push((num(r)?, num(t)?));
+        }
+    }
+    formas.sort_unstable_by_key(|&(_, t)| t);
+    formas.dedup();
+    let mayor = formas.iter().map(|f| f.0).max()?;
+    let vale = formas.windows(2).all(|p| p[0].1 < p[1].1) && formas.iter().all(|f| mayor % f.0 == 0);
+    Some(Tamano { una: num(una)?, formas, por_pesos, partes, sola: None }).filter(|t| vale && (partes.is_none() || (t.una, mayor) == (1, 1)))
+}
+
+/// Partición de una banda de filas en bloques de `ancho` columnas.
+/// k = warp + vuelta * nw recorre cada ordinal una vez (nw > 0).
+/// k / nt elige el bloque; k % nt enumera, en orden, los pasos
+/// completos y un resto. En cada paso, j / piezas elige la banda y
+/// j % piezas la tesela. Basta probar los residuos en UN bloque:
+/// trasladarlo por múltiplos de ancho y paso conserva la biyección.
+/// Recortar la última columna o banda tampoco añade escritores.
+struct Reparto {
+    ancho: u32,
+    // (altura máxima, teselas por bloque). La misma tabla emite pe y pr.
+    bandas: Vec<(u32, u32)>,
+}
+
+impl Reparto {
+    fn prueba(una: u32, formas: &[(u32, u32)], hilos: Option<u32>) -> Option<Self> {
+        let ancho = formas.iter().map(|f| f.0).max()?;
+        let valido = |x: u32| (1..=32).contains(&x);
+        if !valido(una) || !valido(ancho) { return None; }
+        // Un escritor por subgrupo, incluso si los demás carriles
+        // repiten la última lectura. Sin subgrupos escribe el carril 0.
+        if hilos.is_some_and(|s| !valido(s) || 32 % s != 0 || una != 32 / s || formas.iter().any(|f| f.0 != una)) {
+            return None;
+        }
+        let mut bandas = Vec::new();
+        let mut previa = 0;
+        for &(r, t) in formas {
+            if !valido(r) || !valido(t) || t <= previa || ancho % r != 0 { return None; }
+            let piezas = ancho / r;
+            // Orígenes afines jo*r, con la misma guarda de borde que
+            // la tesela local. Validar también las versiones de cola.
+            let columnas = (0..piezas).flat_map(|jo| (0..r).map(move |i| Celda {
+                dt: 0, peso: (jo * r + i) as usize,
+            }));
+            if !cubre(ancho, 1, columnas) { return None; }
+            bandas.push((t, piezas));
+            previa = t;
+        }
+        // El paso es 1 o una altura declarada. La primera versión que
+        // cubre las filas restantes no puede invadir el paso siguiente.
+        for &(paso, _) in &bandas {
+            for quedan in 1..=paso {
+                let &(alto, piezas) = bandas.iter().find(|&&(t, _)| t >= quedan)?;
+                let &(r, _) = formas.iter().find(|&&(_, t)| t >= quedan)?;
+                if alto > paso || piezas * r != ancho { return None; }
+            }
+        }
+        Some(Self { ancho, bandas })
+    }
+}
+
+#[test]
+fn reparto_entre_warps_y_subgrupos() {
+    let mixto = Reparto::prueba(8, &[(8, 2), (8, 4), (4, 8)], None).unwrap();
+    assert_eq!(mixto.bandas, [(2, 1), (4, 1), (8, 2)]);
+    assert!(Reparto::prueba(8, &[(8, 2), (3, 4)], None).is_none());
+    assert!(Reparto::prueba(8, &[(8, 4), (4, 4)], None).is_none());
+    assert!(Reparto::prueba(8, &[(8, 2), (8, 8)], Some(4)).is_some());
+    assert!(Reparto::prueba(8, &[(8, 2), (4, 8)], Some(4)).is_none());
+    assert!(Reparto::prueba(8, &[(8, 2)], Some(0)).is_none());
+}
+
+/// Las cuentas del kernel cuando no todas las versiones llevan las mismas filas de pesos. Cada
+/// bloque de `mayor` filas de pesos junta las teselas de todas las filas de entrada: primero las de
+/// los pasos enteros y luego la del resto. Así, las que leen los mismos pesos van seguidas.
+struct Mixta {
+    /// Cuántas teselas hay, y sus declaraciones.
+    antes: String,
+    /// Dónde cae la tesela `osir_k`.
+    cada: String,
+}
+
+/// `paso` es fijo, el de la última versión, salvo si las filas van por grupos.
+fn mixta(una: u32, reparto: &Reparto, paso: &str, fijo: bool, una_r: &str) -> Mixta {
+    let mayor = reparto.ancho;
+    // Teselas por bloque con `x` filas de entrada: las de la primera versión en que caben.
+    let por_bloque = |x: &str| -> String {
+        let (&(_, ultima), resto) = reparto.bandas.split_last().expect("alguna versión");
+        let casos: String = resto.iter().map(|&(t, piezas)| format!("{x} <= {t}ul ? {piezas}ul : ")).collect();
+        format!("{casos}{ultima}ul")
+    };
+    let por_bloque_max = format!("{}ul", reparto.bandas.last().unwrap().1);
+    Mixta {
+        antes: format!(
+            "\tconst ulong osir_m = {una_r} ? {una}ul : {mayor}ul;\n\
+             \tconst ulong osir_enteros = (osir_tb - osir_ta + 1ul) / {paso};\n\
+             \tconst ulong osir_resto = (osir_tb - osir_ta + 1ul) % {paso};\n\
+             \tconst ulong osir_pe = {una_r} ? 1ul : {};\n\
+             \tconst ulong osir_pr = osir_resto == 0ul ? 0ul : {una_r} ? 1ul : {};\n\
+             \tconst ulong osir_nt = osir_enteros * osir_pe + osir_pr;\n\
+             \tconst ulong osir_total = osir_ok ? (osir_ob - osir_oa + osir_m - 1ul) / osir_m * osir_nt : (ulong)n;\n",
+            if fijo { por_bloque_max } else { por_bloque(paso) },
+            por_bloque("osir_resto"),
+        ),
+        cada: format!(
+            "\t\tconst ulong osir_j = osir_k % osir_nt;\n\
+             \t\tconst bool osir_entera = osir_j < osir_enteros * osir_pe;\n\
+             \t\tconst ulong osir_jo = osir_entera ? osir_j % osir_pe : osir_j - osir_enteros * osir_pe;\n\
+             \t\tconst ulong osir_r = osir_m / (osir_entera ? osir_pe : osir_pr);\n\
+             \t\tconst ulong osir_o0 = osir_oa + osir_k / osir_nt * osir_m + osir_jo * osir_r;\n\
+             \t\tconst ulong osir_t0 = osir_ta + (osir_entera ? osir_j / osir_pe : osir_enteros) * {paso};\n\
+             \t\tif (osir_ok && osir_o0 >= osir_ob) continue;\n"
+        ),
+    }
+}
+
+/// De qué depende un valor del cuerpo. `DE_G`: de `t`, pero solo a través de cocientes `t / g`.
+const DE_T: u8 = 1;
+const DE_O: u8 = 2;
+const DE_K: u8 = 4;
+const DE_G: u8 = 8;
+
+#[derive(Clone, Default)]
+struct Dep {
+    de: u8,
+    /// Los cocientes `t / g` por los que pasa, por nombre.
+    grupos: BTreeSet<String>,
+}
+
+impl Dep {
+    fn de(de: u8) -> Self {
+        Dep { de, ..Dep::default() }
+    }
+
+    fn mas(mut self, otra: Dep) -> Self {
+        self.de |= otra.de;
+        self.grupos.extend(otra.grupos);
+        self
+    }
+
+    /// Sin contar los cocientes, que en una tesela son constantes.
+    fn sin_grupos(&self) -> u8 {
+        self.de & !DE_G
+    }
+}
+
+/// Un cuerpo que se puede teselar.
+struct Forma {
+    /// El `n` de `t = e / n` y `o = e % n`: un valor de fuera del bucle.
+    n: Expr,
+    /// Variable y tipo de `t` y de `o` (si el cuerpo los nombra).
+    t: Option<(String, TypeExpr)>,
+    o: Option<(String, TypeExpr)>,
+    /// El cuerpo pasa `e` a 32 bits: solo vale si todos los índices caben.
+    e32: bool,
+    antes: Vec<NodeId>,
+    /// Una suma por elemento, o varias seguidas si se piden.
+    folds: Vec<NodeId>,
+    /// Lo que usa el resultado de alguna.
+    despues: Vec<NodeId>,
+    /// Cocientes de `t` que tienen que coincidir en las T filas de la tesela.
+    iguales: BTreeSet<String>,
+    /// Los `g` y los `m` de los que son `t / g` o `(t % m) / g`: si el paso los divide a todos, no
+    /// cruza de un grupo a otro.
+    grupos: Vec<Expr>,
+}
+
+fn dep_expr(e: &Expr, dep: &HashMap<String, Dep>) -> Dep {
+    match e {
+        Expr::Var(v) => dep.get(v).cloned().unwrap_or_default(),
+        Expr::Lit(..) => Dep::default(),
+        Expr::Index(_, i) => dep_expr(i, dep),
+        Expr::Field(b, _) => dep_expr(b, dep),
+    }
+}
+
+/// Operandos de un nodo sin regiones ni efectos; `None` si es de otra clase.
+fn operandos(k: &NodeKind) -> Option<Vec<&Expr>> {
+    match k {
+        NodeKind::Const { .. } | NodeKind::SliceLen { .. } => Some(vec![]),
+        NodeKind::Cast { value, .. } => Some(vec![value]),
+        NodeKind::PrimOp { args, .. } => Some(args.iter().collect()),
+        NodeKind::FieldGet { base, .. } => Some(vec![base]),
+        _ => None,
+    }
+}
+
+/// Apunta en `out` de qué depende cada índice de las lecturas de `e`.
+fn dep_lecturas(e: &Expr, dep: &HashMap<String, Dep>, out: &mut Vec<Dep>) {
+    match e {
+        Expr::Index(b, i) => {
+            out.push(dep_expr(i, dep));
+            dep_lecturas(b, dep, out);
+            dep_lecturas(i, dep, out);
+        }
+        Expr::Field(b, _) => dep_lecturas(b, dep, out),
+        _ => {}
+    }
+}
+
+/// Vueltas de un `fold` corto de extremos fijos, que en una tesela se desenrolla.
+pub(super) fn corto(start: &Expr, end: &Expr) -> Option<std::ops::Range<u64>> {
+    match (start, end) {
+        (Expr::Lit(Literal::UInt(a), _), Expr::Lit(Literal::UInt(b), _)) if a < b && b - a <= 8 => Some(*a..*b),
+        _ => None,
+    }
+}
+
+/// Recorre el cuerpo de un `fold`: apunta de qué depende cada lectura y da la dependencia de
+/// su `yield`, o `None` si hay algún nodo que no cabe en una tesela.
+fn recorre(m: &Module, body: RegionId, mut dep: HashMap<String, Dep>, lecturas: &mut Vec<Dep>) -> Option<Dep> {
+    let reg = m.region(body);
+    for nid in &reg.nodes {
+        let node = m.node(*nid);
+        let d = match &node.kind {
+            NodeKind::Fold { start, end, init, idx_var, body, .. } => {
+                dep_lecturas(init, &dep, lecturas);
+                let mut dentro = dep.clone();
+                dentro.insert(idx_var.clone(), Dep::default());
+                let mut d = dep_expr(init, &dep);
+                for _ in corto(start, end)? {
+                    d = d.mas(recorre(m, *body, dentro.clone(), lecturas)?);
+                }
+                d
+            }
+            k => operandos(k)?.into_iter().fold(Dep::default(), |d, a| {
+                dep_lecturas(a, &dep, lecturas);
+                d.mas(dep_expr(a, &dep))
+            }),
+        };
+        for b in &node.bindings {
+            dep.insert(b.clone(), d.clone());
+        }
+    }
+    Some(terminator_exprs(&reg.term).into_iter().fold(Dep::default(), |d, e| {
+        dep_lecturas(e, &dep, lecturas);
+        d.mas(dep_expr(e, &dep))
+    }))
+}
+
+/// Si el `fold` lee algo que solo cambia con `o` y algo que solo cambia con `t`, y nada que
+/// cambie con los dos, los cocientes de `t` que hacen falta iguales para compartir lecturas.
+fn comparte(m: &Module, body: RegionId, idx_var: &str, dep: &HashMap<String, Dep>) -> Option<BTreeSet<String>> {
+    let mut dep = dep.clone();
+    dep.insert(idx_var.to_string(), Dep::de(DE_K));
+    let mut lecturas = Vec::new();
+    recorre(m, body, dep, &mut lecturas)?;
+    let hay = |de: u8| lecturas.iter().any(|d| d.sin_grupos() == de);
+    if !hay(DE_O | DE_K) || !hay(DE_T | DE_K) || lecturas.iter().any(|d| d.de & (DE_T | DE_O) == DE_T | DE_O) {
+        return None;
+    }
+    Some(lecturas.into_iter().filter(|d| d.de & DE_T == 0).flat_map(|d| d.grupos).collect())
+}
+
+/// Si `e` es `t` o un resto suyo, los divisores de esos restos.
+fn resto_de<'a, 'b>(e: &Expr, restos: &'b HashMap<&String, Vec<&'a Expr>>) -> Option<&'b Vec<&'a Expr>> {
+    match e {
+        Expr::Var(v) => restos.get(v),
+        _ => None,
+    }
+}
+
+/// Si `e` lee alguna de esas variables.
+fn nombra(e: &Expr, de: &HashSet<&String>) -> bool {
+    match e {
+        Expr::Var(v) => de.contains(v),
+        Expr::Lit(..) => false,
+        Expr::Index(b, i) => nombra(b, de) || nombra(i, de),
+        Expr::Field(b, _) => nombra(b, de),
+    }
+}
+
+/// `varias`: si admite más de una suma. `matriz`: si el `fold` no se va a repartir entre los 32 hilos ([`matrices`]).
+fn analiza(m: &Module, body: RegionId, idx_var: &str, varias: bool, matriz: bool) -> Option<Forma> {
+    let con_grupos = !std::env::var("OSIR_GPU_TESELA_LOTES").is_ok_and(|v| v == "0");
+    let reg = m.region(body);
+    let dentro: HashSet<&String> = reg.nodes.iter().flat_map(|n| &m.node(*n).bindings).collect();
+    let mut dep = HashMap::from([(idx_var.to_string(), Dep::de(DE_T | DE_O))]);
+    // `e` con otro tipo, y `t·n`.
+    let mut es_e = HashSet::from([idx_var.to_string()]);
+    let mut tn: HashSet<String> = HashSet::new();
+    let (mut n, mut t, mut o, mut e32) = (None::<Expr>, None, None, false);
+    let (mut folds, mut de_fold) = (Vec::new(), HashSet::<&String>::new());
+    let (mut antes, mut despues, mut iguales) = (Vec::new(), Vec::new(), BTreeSet::new());
+    // `t` y sus restos, con los `m` que ningún paso debe cruzar; y lo mismo para cada cociente.
+    let mut restos: HashMap<&String, Vec<&Expr>> = HashMap::new();
+    let mut cocientes = Vec::new();
+    let var_en = |e: &Expr, s: &HashSet<String>| matches!(e, Expr::Var(v) if s.contains(v));
+    let de_fuera = |e: &Expr| match e {
+        Expr::Var(v) => !dentro.contains(v) && v != idx_var,
+        Expr::Lit(Literal::UInt(_), _) => true,
+        _ => false,
+    };
+    for nid in &reg.nodes {
+        let node = m.node(*nid);
+        let [b] = node.bindings.as_slice() else { return None };
+        if let NodeKind::Fold { start, end, init, idx_var: k, body: fb, .. } = &node.kind {
+            let extremos = dep_expr(start, &dep).mas(dep_expr(end, &dep));
+            if (!folds.is_empty() && !varias)
+                || extremos.sin_grupos() != 0
+                || dep_expr(init, &dep).de != 0
+                || !(matriz || fold_reads_contiguous(m, *fb, k, false))
+            {
+                return None;
+            }
+            iguales.extend(comparte(m, *fb, k, &dep)?);
+            iguales.extend(extremos.grupos);
+            folds.push(*nid);
+            de_fold.insert(b);
+            dep.insert(b.clone(), Dep::de(DE_T | DE_O));
+            continue;
+        }
+        let mut d = operandos(&node.kind)?.into_iter().fold(Dep::default(), |d, a| d.mas(dep_expr(a, &dep)));
+        let mut dado = false;
+        match &node.kind {
+            NodeKind::Cast { target_ty: TypeExpr::Int { signed: false, width, .. }, value } if var_en(value, &es_e) => {
+                e32 |= int_bits(*width) < 64;
+                if int_bits(*width) < 32 {
+                    return None;
+                }
+                es_e.insert(b.clone());
+            }
+            NodeKind::PrimOp { name, args, .. } if args.len() == 2 => {
+                let (ty, op) = name.split_once('.')?;
+                let es_n = |e: &Expr| n.as_ref().is_none_or(|n| n == e) && de_fuera(e);
+                let es_t = |e: &Expr| matches!((e, &t), (Expr::Var(v), Some((t, _))) if v == t);
+                match op {
+                    "div" if t.is_none() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
+                        n = Some(args[1].clone());
+                        t = Some((b.clone(), prefix_type(ty)?));
+                        (d, dado) = (Dep::de(DE_T), true);
+                        restos.insert(b, vec![]);
+                    }
+                    "rem" if o.is_none() && var_en(&args[0], &es_e) && es_n(&args[1]) => {
+                        n = Some(args[1].clone());
+                        o = Some((b.clone(), prefix_type(ty)?));
+                        (d, dado) = (Dep::de(DE_O), true);
+                    }
+                    "rem" if de_fuera(&args[1]) && resto_de(&args[0], &restos).is_some() => {
+                        let ms = [resto_de(&args[0], &restos)?.as_slice(), &[&args[1]]].concat();
+                        restos.insert(b, ms);
+                    }
+                    // Un cociente de `t`: igual en todo un grupo de filas.
+                    "div" if con_grupos && dep_expr(&args[0], &dep).sin_grupos() == DE_T && de_fuera(&args[1]) => {
+                        if let Some(ms) = resto_de(&args[0], &restos) {
+                            cocientes.push((b, [ms.as_slice(), &[&args[1]]].concat()));
+                        }
+                        d = Dep { de: DE_G, grupos: BTreeSet::from([b.clone()]) };
+                    }
+                    "mul" if n.is_some() => {
+                        if es_t(&args[0]) && es_n(&args[1]) || es_t(&args[1]) && es_n(&args[0]) {
+                            tn.insert(b.clone());
+                        }
+                    }
+                    "sub" if o.is_none() && var_en(&args[0], &es_e) && var_en(&args[1], &tn) => {
+                        o = Some((b.clone(), prefix_type(ty)?));
+                        (d, dado) = (Dep::de(DE_O), true);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        dep.insert(b.clone(), d);
+        if !dado {
+            // Con varias sumas, lo que no depende de ninguna va delante de todas.
+            let usa = operandos(&node.kind)?.into_iter().any(|e| nombra(e, &de_fold));
+            if usa || (!varias && !folds.is_empty()) {
+                de_fold.insert(b);
+                despues.push(*nid);
+            } else {
+                antes.push(*nid);
+            }
+        }
+    }
+    let mut grupos: Vec<Expr> = Vec::new();
+    for g in cocientes.into_iter().filter(|(b, _)| iguales.contains(*b)).flat_map(|(_, g)| g) {
+        if !grupos.contains(g) {
+            grupos.push(g.clone());
+        }
+    }
+    (!folds.is_empty()).then_some(())?;
+    Some(Forma { n: n?, t, o, e32, antes, folds, despues, iguales, grupos })
+}
+
+/// Un número o un argumento del kernel (`@` y su buffer), para que lo lea el runtime.
+fn dato(k: &KernelBuilder, bufs: &[MetalBuffer], v: &str) -> Option<String> {
+    let v = v.trim_start_matches("((ulong)(").trim_end_matches("))");
+    if v.strip_suffix("ul").is_some_and(|d| d.bytes().all(|c| c.is_ascii_digit())) {
+        return Some(v.trim_end_matches("ul").to_string());
+    }
+    let nombre = &k.captures.iter().find(|(_, msl, _)| msl == v)?.0;
+    Some(format!("@{}", bufs.iter().position(|b| *b == MetalBuffer::Capture(nombre.clone()))?))
+}
+
+impl FnLowerer<'_> {
+    /// El kernel con teselas de un `par_for`, o `None` si su cuerpo no tiene esa forma.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn teselas(
+        &self,
+        nid: NodeId,
+        (out_name, out_ty): (&str, &TypeExpr),
+        idx_var: &str,
+        body: RegionId,
+        types: &HashMap<String, TypeExpr>,
+        name: &str,
+        threads: &MetalThreads,
+    ) -> Option<(String, MetalKernel, bool)> {
+        // En CUDA, lo de varias sumas reordena lo de antes de ellas: solo si con una no basta.
+        if let Some(filas @ (Filas::Cadenas { .. } | Filas::Matrices { .. })) = self.out.tesela {
+            return self.matrices(nid, (out_name, out_ty), idx_var, body, types, name, threads, filas);
+        }
+        let f = analiza(self.m, body, idx_var, self.out.tesela.is_some(), false)
+            .or_else(|| if cuda() { analiza(self.m, body, idx_var, true, false).filter(|f| f.iguales.is_empty()) } else { None })?;
+        let Tamano { mut una, formas: mut varias, por_pesos, partes, sola } = match self.out.tesela {
+            // Con la variable, las que diga, todas en un kernel.
+            Some(_) if !f.iguales.is_empty() || std::env::var_os("OSIR_GPU_TESELA").is_some() => return None,
+            Some(filas) => {
+                let (r, t) = match filas {
+                    Filas::Estrecha => (1, 1),
+                    Filas::Una => (EN_METAL.0, 1),
+                    Filas::Dos => (EN_METAL.0, 2),
+                    Filas::Varias => EN_METAL,
+                    Filas::Cadenas { .. } | Filas::Matrices { .. } => return None,
+                };
+                Tamano { una: r, formas: vec![(r, t)], por_pesos: true, partes: None, sola: Some(t > 1) }
+            }
+            None => tamano(!f.iguales.is_empty())?,
+        };
+        if let Some(p) = partes {
+            una = 32u32.checked_div(p.s)?;
+            varias.iter_mut().for_each(|v| v.0 = una);
+        }
+        let reparto = Reparto::prueba(una, &varias, partes.map(|p| p.s))?;
+        let mut k = KernelBuilder::new(self.m, &self.func.name, types, &self.out.records);
+        k.ranged = self.out.ranged;
+        let tout = k.ty(out_ty).ok()?;
+        let hints = [Some(out_ty.clone())];
+        // 1. El cuerpo de siempre, para lo que no cabe en una tesela.
+        k.locals.insert(idx_var.to_string(), ("idx".into(), TypeExpr::u64_wrap()));
+        k.lane_depth = Some(k.depth);
+        k.partes = partes;
+        // Con la versión sola, esto es para casos raros: basta la que lo comprueba todo.
+        k.una_version = sola.is_some();
+        let ys = k.body(body, &hints).ok()?;
+        k.una_version = false;
+        let [(y, yt)] = ys.as_slice() else { return None };
+        if !k.lanes || k.ty(yt).ok()? != tout || !k.atomic_slices.is_empty() {
+            return None;
+        }
+        k.push(if partes.is_none() { format!("if (osir_lane == 0u) {{ out_buf[gid] = {y}; }}") } else { format!("out_buf[gid] = {y};") });
+        const CORTE: &str = "// osir-corte";
+        k.push(CORTE);
+        // 2. Una versión por cada T.
+        let (n, _) = k.expr(&f.n, Some(&TypeExpr::u64_wrap())).ok()?;
+        let grupos: Vec<String> =
+            f.grupos.iter().map(|g| Some(k.expr(g, Some(&TypeExpr::u64_wrap())).ok()?.0)).collect::<Option<_>>()?;
+        let formas: Vec<(u32, u32)> = std::iter::once((una, 1)).chain(varias.iter().copied()).collect();
+        for (i, &(r, t)) in formas.iter().enumerate() {
+            if let Some(v) = sola {
+                if v == (i > 0) {
+                    k.tesela_de_metal(&f, (r, t), idx_var, body, out_ty)?;
+                }
+                continue;
+            }
+            k.push(match i {
+                0 if grupos.is_empty() => "if (osir_una) {".to_string(),
+                0 => "if (osir_una || osir_paso == 1ul) {".to_string(),
+                _ if i + 1 == formas.len() => "} else {".to_string(),
+                _ => format!("}} else if (osir_filas <= {t}ul) {{"),
+            });
+            k.depth += 1;
+            k.tesela(&f, (if partes.is_none() { r } else { 1 }, t), (por_pesos, partes), idx_var, body, out_ty)?;
+            k.depth -= 1;
+        }
+        if sola.is_none() {
+            k.push("}");
+        }
+        k.finish();
+        let corte = k.lines.iter().position(|l| l.trim_start() == CORTE)?;
+        let mut versiones = k.lines[corte + 1..].join("\n");
+        let mut siempre = k.lines[..corte].join("\n");
+        if k.subn && (sola.is_some() || (partes.is_some() && !cuda())) {
+            // La tesela solo mira lo que lee; si algo es muy pequeño, sus elementos van otra vez, uno a
+            // uno y con la comprobación exacta (ver [`super::granos`]).
+            match granos::sin_sobras(&versiones, &k.capturas_f32()) {
+                Some((v, duda)) => {
+                    versiones = format!(
+                        "\t\tconst uint osir_antes = sub;\n\t\tuint osir_leido = 0xffffffffu;\n\t\tsub = 0u;\n{}\n\
+                         \t\tif (simd_any({duda})) osir_hecho = false;\n\t\tsub = osir_antes;",
+                        v.replace("osir_fma(", "osir_fma_d("),
+                    );
+                    siempre = siempre.replace("osir_fma(", "osir_fma_x(");
+                }
+                None if sola.is_some() => return None,
+                None => {}
+            }
+        }
+        // 3. El kernel.
+        let mut bufs = vec![MetalBuffer::Slice { name: out_name.to_string(), write: true }, MetalBuffer::Count];
+        let fname = self.func.name.clone();
+        let (sub_decl, sub_flag) = k.subn_wrap("\t");
+        let &(r, tm) = varias.last()?;
+        // El bucle de `osir_k` lo cubre todo con cualquier número de grupos; uno por tesela es lo justo.
+        let tile = match sola {
+            Some(true) => r * tm,
+            _ => formas.iter().map(|f| f.0).min()?,
+        };
+        let igual = varias.iter().all(|f| f.0 == r);
+        let (cabecera, hilo) = if cuda() {
+            let mut params: Vec<CudaParam> = vec![(tout.clone(), "out_buf".into(), false), ("uint".into(), "n".into(), true)];
+            let (xp, xb) = k.extra_params_cuda().ok()?;
+            params.extend(xp);
+            bufs.extend(xb);
+            let (lista, pro) = cuda_params(&params);
+            (format!("extern \"C\" __global__ void {name}(\n{lista}) {{\n{pro}"), "osir_gid()")
+        } else {
+            let (extra, xb) = k.extra_params(bufs.len()).ok()?;
+            bufs.extend(xb);
+            let texto = format!(
+                "#ifndef OSIR_SHFL_XOR\n#define OSIR_SHFL_XOR\n\
+                 template <class T> static inline T osir_shfl_xor(T v, uint o) {{ return simd_shuffle_xor(v, ushort(o)); }}\n\
+                 #endif\n\
+                 kernel void {name}(\n\
+                 \tdevice {tout}* out_buf [[buffer(0)]],\n\
+                 \tconstant uint& n [[buffer(1)]],\n\
+                 {extra}\tuint osir_tid [[thread_position_in_grid]]) {{\n"
+            );
+            (texto, "osir_tid")
+        };
+        // Con qué cuenta el runtime los warps justos (ver [`crate::cuda::tile_mark`]). Si algún
+        // valor no es un número ni un argumento, uno por cada `tile` elementos.
+        let datos: Option<String> = std::iter::once(&n).chain(&grupos).map(|v| Some(format!(" {}", dato(&k, &bufs, v)?))).collect();
+        let datos = datos.filter(|_| cuda()).map_or(String::new(), |d| {
+            let lista = |v: &mut dyn Iterator<Item = u32>| v.map(|x| x.to_string()).collect::<Vec<_>>().join(",");
+            let rs = if igual { r.to_string() } else { lista(&mut varias.iter().map(|f| f.0)) };
+            format!(" {una} {rs} {}{d}", lista(&mut varias.iter().map(|f| f.1)))
+        });
+        // De cada R, la versión con más filas de entrada.
+        let hasta: Vec<String> = varias
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| varias.get(i + 1).is_none_or(|g| g.0 != f.0))
+            .map(|(_, (r, t))| format!("{r} por hasta {t}"))
+            .collect();
+        let hasta = if sola == Some(false) { vec!["ninguna".to_string()] } else { hasta };
+        let marca = format!(
+            "\t// osir-lanes 32: un warp por tesela\n\t// osir-tile {tile}{datos}: {una} filas de pesos con una de entrada, o {}{}",
+            hasta.join(", "),
+            partes.map_or(String::new(), |p| format!("; hilos por salida: {}", p.s))
+        );
+        // En CUDA, los warps lanzados de verdad: con cualquier número se calcula todo.
+        let nw = if cuda() {
+            format!("osir_hilos() >= 32u ? (ulong)(osir_hilos() / 32u) : ((ulong)n + {}ul) / {tile}ul", tile - 1)
+        } else {
+            format!("((ulong)n + {}ul) / {tile}ul", tile - 1)
+        };
+        let base = if k.ranged { "osir_base" } else { "0ul" };
+        // La GPU de Apple divide los `ulong` por software: con la versión sola, todo en 32 bits.
+        let caben = match sola {
+            Some(_) => " && osir_n <= 4294967295ul && osir_hi <= 4294967295ul",
+            None if f.e32 => " && osir_hi <= 4294967296ul",
+            None => "",
+        };
+        *self.out.fila.borrow_mut() = Some(f.n.clone());
+        // Con grupos, `t` avanza de `osir_paso` en `osir_paso`: el mayor que no cruza de uno a otro. De
+        // uno en uno van tantas filas de pesos como con una sola de entrada.
+        let (mut decl_g, mut ok_g, mut decl_paso) = (String::new(), String::new(), String::new());
+        let (mut paso, mut una_r, mut filas) = (format!("{tm}ul"), "osir_una", "osir_tb - osir_t0 + 1ul");
+        if !grupos.is_empty() {
+            for (i, g) in grupos.iter().enumerate() {
+                let _ = writeln!(decl_g, "\tconst ulong osir_g{i} = (ulong)({g});");
+                let _ = write!(ok_g, " && osir_g{i} != 0ul");
+            }
+            decl_paso.push_str("\tconst ulong osir_paso = !osir_ok ? 1ul : ");
+            for (_, t) in varias.iter().rev() {
+                let cabe: String = (0..grupos.len()).map(|i| format!("osir_g{i} % {t}ul == 0ul && ")).collect();
+                let _ = write!(decl_paso, "{cabe}osir_ta % {t}ul == 0ul ? {t}ul : ");
+            }
+            decl_paso.push_str("1ul;\n");
+            paso = "osir_paso".to_string();
+            una_r = "osir_una || osir_paso == 1ul";
+            filas = "osir_tb - osir_t0 < osir_paso ? osir_tb - osir_t0 + 1ul : osir_paso";
+        }
+        let Mixta { antes, cada } = if matches!(self.out.tesela, Some(Filas::Estrecha | Filas::Una | Filas::Dos)) {
+            // Una sola tesela en el eje de entrada. Incluso en un tramo que empiece en otra fila,
+            // el grupo SIMD solo tiene que avanzar por los pesos. Si corta una fila, va por elementos.
+            Mixta {
+                antes: format!("\tconst ulong osir_r = {r}ul;\n\
+                                \tconst ulong osir_total = osir_ok ? (osir_ob - osir_oa + osir_r - 1ul) / osir_r : (ulong)n;\n"),
+                cada: "\t\tconst ulong osir_o0 = osir_oa + osir_k * osir_r;\n\
+                       \t\tconst ulong osir_t0 = osir_ta;\n".into(),
+            }
+        } else if igual {
+            Mixta {
+                antes: format!(
+                    "\tconst ulong osir_r = {una_r} ? {una}ul : {r}ul;\n\
+                     \tconst ulong osir_nt = (osir_tb - osir_ta + {paso}) / {paso};\n\
+                     \tconst ulong osir_total = osir_ok ? (osir_ob - osir_oa + osir_r - 1ul) / osir_r * osir_nt : (ulong)n;\n{}",
+                    if sola.is_some() { "\tconst uint osir_no = osir_ok ? (uint)((osir_ob - osir_oa + osir_r - 1ul) / osir_r) : 1u;\n" } else { "" }
+                ),
+                // Los 8 grupos SIMD que van juntos leen las mismas filas de entrada, con 8 teselas de pesos
+                // vecinas; en la última tanda, las que queden. Con más de 8, `8 * osir_nt` cabe en 32 bits.
+                cada: if sola.is_some() {
+                    format!(
+                        "\t\tconst uint osir_v = osir_no > {JUNTAS}u ? (uint)osir_k / ({JUNTAS}u * (uint)osir_nt) * {JUNTAS}u : 0u;\n\
+                         \t\tconst uint osir_w = osir_no - osir_v < {JUNTAS}u ? osir_no - osir_v : {JUNTAS}u;\n\
+                         \t\tconst uint osir_j = (uint)osir_k - osir_v * (uint)osir_nt, osir_f = osir_j / osir_w;\n\
+                         \t\tconst ulong osir_o0 = osir_oa + (ulong)(osir_v + osir_j - osir_f * osir_w) * osir_r;\n\
+                         \t\tconst ulong osir_t0 = osir_ta + (ulong)osir_f * {paso};\n"
+                    )
+                } else { format!(
+                    "\t\tconst ulong osir_o0 = osir_oa + osir_k / osir_nt * osir_r;\n\
+                     \t\tconst ulong osir_t0 = osir_ta + osir_k % osir_nt * {paso};\n"
+                ) },
+            }
+        } else {
+            mixta(una, &reparto, &paso, grupos.is_empty(), &format!("({una_r})"))
+        };
+        // Con pocos hilos por salida, cada grupo de `s` lleva una fila de pesos. Los 32 llegan siempre a
+        // las sumas entre hilos: el grupo sin fila repite la última, y solo escribe el primero de cada uno.
+        let (cada, suyas, mia, salta, uno_a_uno) = match partes {
+            None => (cada, "osir_r", "", "", "(uint)osir_k"),
+            Some(p) => (
+                cada.replace("osir_o0 =", "osir_o1 =").replace("* osir_r;", &format!("* osir_r + (ulong)(osir_lane / {}u);", p.s))
+                    + "\t\tconst ulong osir_o0 = !osir_ok || osir_o1 < osir_ob ? osir_o1 : osir_ob - 1ul;\n",
+                "1ul",
+                "\t\tconst bool osir_mia = !osir_ok || (osir_o1 < osir_ob && osir_lane % OSIR_Su == 0u);\n",
+                "\t\tif (!osir_mia || (!osir_ok && osir_k * 32ul + osir_lane >= (ulong)n)) continue;\n",
+                "(uint)(osir_k * 32ul + osir_lane)",
+            ),
+        };
+        let mia = mia.replace("OSIR_S", &partes.map_or(1, |p| p.s).to_string());
+        let antes = if partes.is_none() { antes } else { antes.replace(": (ulong)n;", ": ((ulong)n + 31ul) / 32ul;") };
+        let mut text = String::new();
+        let _ = writeln!(
+            text,
+            "// Generic {gpu} kernel lowered from RVSDG `par_for` in `{fname}`, por teselas\n\
+             // Buffers: {desc}\n\
+             {cabecera}{marca}\n\
+             \tconst uint osir_lane = {hilo} % 32u;\n\
+             \tconst ulong osir_warp = (ulong)({hilo} / 32u);\n\
+             \tconst ulong osir_nw = {nw};\n\
+             \tif (osir_warp >= osir_nw) return;\n\
+             {sub_decl}\
+             \tconst ulong osir_lo = {base};\n\
+             \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
+             \tconst ulong osir_n = (ulong)({n});\n\
+             {decl_g}\
+             \tbool osir_ok = osir_n != 0ul{ok_g}{caben};\n\
+             \t// Filas de entrada [ta, tb] y de pesos [oa, ob): una sola de entrada, o todas enteras.\n\
+             \tconst ulong osir_ta = osir_ok ? {ta} : 0ul;\n\
+             \tconst ulong osir_tb = osir_ok ? {tb} : 0ul;\n\
+             \tconst bool osir_una = osir_ta == osir_tb;\n\
+             \tosir_ok = osir_ok && {enteras};\n\
+             \tconst ulong osir_oa = osir_una ? osir_lo - osir_ta * osir_n : 0ul;\n\
+             \tconst ulong osir_ob = osir_una ? osir_hi - osir_ta * osir_n : osir_n;\n\
+             {decl_paso}\
+             {antes}\
+             \tfor (ulong osir_k = osir_warp; osir_k < osir_total; osir_k += osir_nw) {{\n\
+             {cada}{mia}\
+             \t\tbool osir_hecho = false;\n\
+             \t\tif (osir_ok) {{\n\
+             \t\tconst ulong osir_filas = {filas};\n\
+             {versiones}\n\
+             \t\t}}\n\
+             {salta}\
+             \t\tfor (ulong osir_i = 0ul; !osir_hecho && osir_i < (osir_ok ? {suyas} * {paso} : 1ul); ++osir_i) {{\n\
+             \t\tconst ulong osir_o = osir_o0 + osir_i % {suyas}, osir_t = osir_t0 + osir_i / {suyas};\n\
+             \t\tif (osir_ok && (osir_o >= osir_ob || osir_t > osir_tb)) continue;\n\
+             \t\tconst uint gid = osir_ok ? (uint)(osir_t * osir_n + osir_o - osir_lo) : {uno_a_uno};\n\
+             \t\tconst ulong idx = osir_lo + (ulong)gid;\n\
+             \t\t(void)idx;\n\
+             \t\t{{\n{siempre}\n\t\t}}\n\
+             \t\t}}\n\
+             \t}}\n\
+             {sub_flag}\
+             }}\n",
+            gpu = if cuda() { "CUDA" } else { "Metal" },
+            desc = describe(&bufs),
+            ta = if sola.is_some() { "(ulong)((uint)osir_lo / (uint)osir_n)" } else { "osir_lo / osir_n" },
+            tb = if sola.is_some() { "(ulong)((uint)(osir_hi - 1ul) / (uint)osir_n)" } else { "(osir_hi - 1ul) / osir_n" },
+            enteras = match sola {
+                Some(false) => "osir_una",
+                Some(true) if tm == 2 => "(osir_una || (osir_tb == osir_ta + 1ul && osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
+                Some(true) => "(osir_una || (osir_lo == osir_ta * osir_n && osir_hi == (osir_tb + 1ul) * osir_n))",
+                None => "(osir_una || (osir_lo % osir_n == 0ul && osir_hi % osir_n == 0ul))",
+            },
+        );
+        let kernel = MetalKernel {
+            function: fname,
+            name: name.to_string(),
+            node: nid,
+            kind: MetalKernelKind::For,
+            threads: threads.clone(),
+            buffers: bufs,
+            lanes: 32,
+            tile,
+        };
+        Some((text, kernel, k.subn))
+    }
+}
+
+/// Desplazamientos afines respecto al origen de la tesela. El destino es
+/// (t0 + dt) * n + o0 + do. En un borde solo escribe si los dos
+/// desplazamientos caben en el rectángulo restante, aunque se hayan
+/// repetido lecturas de la última fila para mantener juntos los carriles.
+#[derive(Clone, Copy, Debug, Default)]
+struct Celda {
+    dt: usize,
+    peso: usize,
+}
+
+impl Celda {
+    fn escritura(self, valor: &str) -> String {
+        let Self { dt, peso } = self;
+        let mut guardas = vec![];
+        if dt > 0 {
+            guardas.push(format!("{dt}ul <= osir_tb - osir_t0"));
+        }
+        if peso > 0 {
+            guardas.push(format!("{peso}ul < osir_ob - osir_o0"));
+        }
+        let orden = format!("out_buf[(uint)((osir_t0 + {dt}ul) * osir_n + osir_o0 + {peso}ul - osir_lo)] = {valor};");
+        if guardas.is_empty() { orden } else { format!("if ({}) {{ {orden} }}", guardas.join(" && ")) }
+    }
+}
+
+/// Independiente del orden del generador. Igualdad de los coeficientes del
+/// mapa local con el producto cartesiano esperado. Al cortar ambos conjuntos
+/// con las mismas dos desigualdades se conserva la biyección para cualquier
+/// cola. El ancho n y el origen siguen siendo simbólicos. No dice nada del
+/// reparto entre warps ni del valor que se escribe.
+fn cubre(r: u32, t: u32, celdas: impl Iterator<Item = Celda>) -> bool {
+    if !(1..=32).contains(&t) || !(1..=32).contains(&r) {
+        return false;
+    }
+    let mut filas = [0u32; 32];
+    for Celda { dt, peso } in celdas {
+        if dt >= t as usize || peso >= r as usize || (filas[dt] >> peso) & 1 != 0 {
+            return false;
+        }
+        filas[dt] |= 1 << peso;
+    }
+    filas[..t as usize].iter().all(|&f| f == u32::MAX >> (32 - r))
+}
+
+#[test]
+fn comprueba_mapa_local_incluso_en_las_colas() {
+    let c = |dt, peso| Celda { dt, peso };
+    let cuatro = [c(1,1), c(0,0), c(1,0), c(0,1)];
+    assert!(cubre(2, 2, cuatro.into_iter()));
+    assert!(!cubre(2, 2, cuatro.into_iter().skip(1)));
+    assert!(!cubre(2, 2, cuatro.into_iter().chain([c(1,1)])));
+    assert!(!cubre(2, 2, cuatro.into_iter().skip(1).chain([c(2,0)])));
+    assert!(cubre(32, 1, (0..32).map(|p| c(0,p))));
+    assert!(c(1,1).escritura("x").contains("1ul <= osir_tb - osir_t0 && 1ul < osir_ob - osir_o0"));
+}
+
+/// Un elemento de la tesela: sus valores y su posición `e` en la salida.
+struct Elemento {
+    celda: Celda,
+    locals: HashMap<String, (String, TypeExpr)>,
+    e: String,
+}
+
+/// Un `fold` de la tesela, con lo que lleva sumado cada elemento.
+struct Suma {
+    op: ReduceOp,
+    ty: TypeExpr,
+    nombre: String,
+    accs: Vec<String>,
+    /// El valor inicial, si aún falta: entonces la suma la tienen los 32 hilos, y escribe uno.
+    inicial: Option<String>,
+}
+
+impl KernelBuilder<'_> {
+    /// Un `fold` corto dentro de una tesela, desenrollado: las mismas operaciones y en el mismo
+    /// orden que su bucle, con temporales que los elementos pueden compartir.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn desenrolla(
+        &mut self,
+        op: ReduceOp,
+        acc_ty: &TypeExpr,
+        vueltas: std::ops::Range<u64>,
+        et: &TypeExpr,
+        iv: &str,
+        idx_var: &str,
+        body: RegionId,
+    ) -> MResult<String> {
+        let (it, at) = (self.ty(et)?, self.ty(acc_ty)?);
+        let mut acc = self.tmp(&at, iv);
+        for d in vueltas {
+            self.locals.insert(idx_var.to_string(), (format!("static_cast<{it}>({d}ul)"), et.clone()));
+            let ys = self.body(body, &[Some(acc_ty.clone())])?;
+            let [(y, yt)] = ys.as_slice() else {
+                return Err(self.err("`fold` body must yield exactly one value"));
+            };
+            if self.ty(yt)? != at {
+                return Err(self.err("`fold` contribution has the wrong type"));
+            }
+            let suma = self.reduce_step(op, acc_ty, &acc, y)?;
+            acc = self.tmp(&at, suma);
+        }
+        Ok(acc)
+    }
+
+    /// El código de una tesela de `r` valores de `o` por `t` de `t`, a partir de `osir_o0` y
+    /// `osir_t0`. Pone `osir_hecho` si se cumplen sus condiciones; si no, no escribe nada.
+    fn tesela(
+        &mut self,
+        f: &Forma,
+        (r, t): (u32, u32),
+        (por_pesos, partes): (bool, Option<Partes>),
+        idx_var: &str,
+        body: RegionId,
+        out_ty: &TypeExpr,
+    ) -> Option<()> {
+        let u64t = TypeExpr::u64_wrap();
+        self.vistos = Some(HashMap::new());
+        let fila = |k: &mut Self, i: u32, ini: &str, mas: &str, fin: &str| {
+            k.tmp("ulong", if i == 0 { ini.to_string() } else { format!("({ini} + {i}ul {mas} ? {ini} + {i}ul : {fin})") })
+        };
+        let filas_t: Vec<String> = (0..t).map(|i| fila(self, i, "osir_t0", "<= osir_tb", "osir_tb")).collect();
+        let filas_o: Vec<String> = (0..r).map(|i| fila(self, i, "osir_o0", "< osir_ob", "osir_ob - 1ul")).collect();
+        // Lo de antes del `fold`, para cada elemento. Los cocientes que han de ser iguales toman
+        // todos el valor de la primera fila, y la guarda comprueba que es también el suyo.
+        let mut elementos = Vec::new();
+        let (mut primero, mut coinciden) = (HashMap::<&String, String>::new(), Vec::new());
+        for (dt, ti) in filas_t.iter().enumerate() {
+            for (peso, oi) in filas_o.iter().enumerate() {
+                let e = self.tmp("ulong", format!("({ti} * osir_n + {oi})"));
+                self.locals = HashMap::from([(idx_var.to_string(), (e.clone(), u64t.clone()))]);
+                for (var, v) in [(&f.t, ti), (&f.o, oi)] {
+                    if let Some((nombre, ty)) = var {
+                        let c = self.ty(ty).ok()?;
+                        let v = if c == "ulong" { v.clone() } else { self.tmp(&c, format!("static_cast<{c}>({v})")) };
+                        self.locals.insert(nombre.clone(), (v, ty.clone()));
+                    }
+                }
+                for nid in &f.antes {
+                    self.nodos(body, &[*nid]).ok()?;
+                    for b in self.m.node(*nid).bindings.iter().filter(|b| f.iguales.contains(*b)) {
+                        let local = self.locals.get_mut(b)?;
+                        let v = primero.entry(b).or_insert_with(|| local.0.clone());
+                        let igual = format!("{} == {v}", local.0);
+                        if local.0 != *v && !coinciden.contains(&igual) {
+                            coinciden.push(igual);
+                        }
+                        local.0.clone_from(v);
+                    }
+                }
+                elementos.push(Elemento { celda: Celda { dt, peso }, locals: self.locals.clone(), e });
+            }
+        }
+        // Si el mapa no se demuestra, queda la versión por elementos.
+        if cuda() && !cubre(r, t, elementos.iter().map(|el| el.celda)) {
+            return None;
+        }
+        // Cada suma: su bucle, con todos los elementos dentro y sin comprobar límites (ver [`Spec`]).
+        let (mut sumas, mut bucles, mut guardas) = (Vec::new(), Vec::new(), coinciden);
+        for fold in &f.folds {
+            let fold = self.m.node(*fold).clone();
+            let NodeKind::Fold { op, acc_ty, start, end, init, idx_var: kv, body: fb, .. } = &fold.kind else { return None };
+            self.locals.clone_from(&elementos.last()?.locals);
+            let (ev, et) = self.expr(end, Some(&u64t)).ok()?;
+            let (sv, _) = self.expr(start, Some(&et)).ok()?;
+            let (iv, _) = self.expr(init, Some(acc_ty)).ok()?;
+            let (it, at) = (self.ty(&et).ok()?, self.ty(acc_ty).ok()?);
+            let suma = |accs, inicial| Suma { op: *op, ty: acc_ty.clone(), nombre: fold.bindings[0].clone(), accs, inicial };
+            if let Some(p) = partes {
+                let accs = self.bucles_por_partes(&elementos, p, (op, acc_ty), (&sv, &ev, &iv), &et, kv, *fb, guardas)?;
+                return self.escribe_tesela(&elementos, &[suma(accs, None)], &f.despues, body, out_ty);
+            }
+            let id = reduce_identity(*op, acc_ty, &at).ok()?;
+            let antes = std::mem::take(&mut self.lines);
+            let vistos = self.vistos.clone();
+            self.spec = Some(Spec::new(self.next));
+            self.sin_cota = false;
+            self.depth += 1;
+            let accs: Vec<String> = elementos.iter().map(|_| self.fresh()).collect();
+            for a in &accs {
+                self.push(format!("{at} {a} = {id};"));
+            }
+            let acumuladores = std::mem::take(&mut self.lines);
+            let (c, d) = (self.fresh(), self.fresh());
+            let (ct, n) = self.contador(&ev);
+            self.push(format!("for ({ct} {c} = ({ct})({sv}) + osir_lane; {c} < ({ct})({ev}); {c} += 32{n}) {{"));
+            self.depth += 1;
+            self.push(format!("const {it} {d} = ({it}){c};"));
+            if let (Some((lo, _)), Some((_, eh))) = (self.cota(&sv, &et), self.cota(&ev, &et)) {
+                self.guarda(format!("{eh} >= 1ul"));
+                self.pon_cota(&d, lo, format!("({eh} - 1ul)"));
+                self.pon_resto(&d, "0ul".into(), 1);
+            }
+            let mut orden: Vec<_> = elementos.iter().zip(&accs).collect();
+            if por_pesos {
+                orden = (0..r as usize).flat_map(|o| orden.iter().skip(o).step_by(r as usize).copied()).collect();
+            }
+            for (el, acc) in orden {
+                self.locals.clone_from(&el.locals);
+                self.locals.insert(kv.clone(), (d.clone(), et.clone()));
+                let ys = self.body(*fb, &[Some(acc_ty.clone())]).ok()?;
+                let [(y, yt)] = ys.as_slice() else { return None };
+                if self.ty(yt).ok()? != at {
+                    return None;
+                }
+                let suma = self.reduce_step(*op, acc_ty, acc, y).ok()?;
+                self.push(format!("{acc} = {suma};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+            let spec = self.spec.take()?;
+            let bucle = std::mem::take(&mut self.lines);
+            self.vistos = vistos;
+            if self.sin_cota || spec.accesos == 0 {
+                return None;
+            }
+            let de_4 = if cuda() { lecturas_de_4(&bucle, &spec) } else { None };
+            for g in std::iter::once(format!("((ulong)({ev})) > ((ulong)({sv}))")).chain(spec.guardas) {
+                if !guardas.contains(&g) {
+                    guardas.push(g);
+                }
+            }
+            self.depth -= 1;
+            self.lines = antes;
+            bucles.push((acumuladores, bucle, de_4));
+            sumas.push(suma(accs, Some(iv)));
+        }
+        self.push(format!("if ({}) {{", guardas.join(" && ")));
+        self.depth += 1;
+        for (suma, (acumuladores, bucle, de_4)) in sumas.iter().zip(bucles) {
+            self.lines.extend(acumuladores);
+            match de_4 {
+                Some((lineas, alineado)) => {
+                    self.push(format!("if ({alineado}) {{"));
+                    self.lines.extend(lineas);
+                    self.push("} else {");
+                    self.lines.extend(bucle);
+                    self.push("}");
+                }
+                None => self.lines.extend(bucle),
+            }
+            // La misma mariposa que con un warp por elemento, y después el resto del cuerpo.
+            let (o, at) = (self.fresh(), self.ty(&suma.ty).ok()?);
+            self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
+            self.depth += 1;
+            for acc in &suma.accs {
+                let otro = self.fresh();
+                self.push(format!("const {at} {otro} = osir_shfl_xor({acc}, {o});"));
+                let mas = self.reduce_step(suma.op, &suma.ty, acc, &otro).ok()?;
+                self.push(format!("{acc} = {mas};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+        }
+        self.escribe_tesela(&elementos, &sumas, &f.despues, body, out_ty)
+    }
+
+    /// Una tesela de Metal, como [`Self::tesela`]: `r` filas de pesos por `t` de entrada en 32 hilos. Aquí
+    /// las condiciones no son las de sus filas sino las de todas, de la primera a la última: hay muchas
+    /// menos, y en un producto de mil columnas mirarlas era un tercio del tiempo. Y cada elemento
+    /// puede llevar varias sumas.
+    fn tesela_de_metal(&mut self, f: &Forma, (r, t): (u32, u32), idx_var: &str, body: RegionId, out_ty: &TypeExpr) -> Option<()> {
+        let u64t = TypeExpr::u64_wrap();
+        self.vistos = Some(HashMap::new());
+        self.spec = Some(Spec::new(self.next));
+        self.sin_cota = false;
+        self.depth += 1;
+        let fuera = std::mem::take(&mut self.lines);
+        let fila = |k: &mut Self, i: u32, ini: &str, mas: &str, fin: &str, (lo, hi): (&str, &str)| {
+            let v = k.tmp("ulong", if i == 0 { ini.to_string() } else { format!("({ini} + {i}ul {mas} ? {ini} + {i}ul : {fin})") });
+            k.pon_cota(&v, lo.into(), hi.into());
+            v
+        };
+        let (cota_t, cota_o) = (("osir_ta", "osir_tb"), ("osir_oa", "(osir_ob - 1ul)"));
+        let filas_t: Vec<String> = (0..t).map(|i| fila(self, i, "osir_t0", "<= osir_tb", "osir_tb", cota_t)).collect();
+        let filas_o: Vec<String> = (0..r).map(|i| fila(self, i, "osir_o0", "< osir_ob", "osir_ob - 1ul", cota_o)).collect();
+        // Todas las filas de entrada de una de pesos antes de pasar a la siguiente.
+        let mut elementos = Vec::new();
+        for oi in &filas_o {
+            for ti in &filas_t {
+                let e = self.tmp("ulong", format!("({ti} * osir_n + {oi})"));
+                self.pon_cota(&e, "osir_lo".into(), "(osir_hi - 1ul)".into());
+                self.locals = HashMap::from([(idx_var.to_string(), (e.clone(), u64t.clone()))]);
+                for (var, v, (lo, hi)) in [(&f.t, ti, cota_t), (&f.o, oi, cota_o)] {
+                    if let Some((nombre, ty)) = var {
+                        let c = self.ty(ty).ok()?;
+                        let v = if c == "ulong" { v.clone() } else { self.tmp(&c, format!("static_cast<{c}>({v})")) };
+                        // Cabe: `osir_ok` pide que toda la salida quepa en 32 bits.
+                        self.pon_cota(&v, lo.into(), hi.into());
+                        self.locals.insert(nombre.clone(), (v, ty.clone()));
+                    }
+                }
+                self.nodos(body, &f.antes).ok()?;
+                elementos.push(Elemento { celda: Celda::default(), locals: self.locals.clone(), e });
+            }
+        }
+        for fold in &f.folds {
+            let fold = self.m.node(*fold).clone();
+            let NodeKind::Fold { op, acc_ty, start, end, init, idx_var: kv, body: fb, .. } = &fold.kind else { return None };
+            self.locals.clone_from(&elementos[0].locals);
+            let (ev, et) = self.expr(end, Some(&u64t)).ok()?;
+            let (sv, _) = self.expr(start, Some(&et)).ok()?;
+            let (iv, _) = self.expr(init, Some(acc_ty)).ok()?;
+            let (it, at) = (self.ty(&et).ok()?, self.ty(acc_ty).ok()?);
+            let ((lo, _), (_, eh)) = (self.cota(&sv, &et)?, self.cota(&ev, &et)?);
+            self.guarda(format!("{eh} > {lo}"));
+            let id = reduce_identity(*op, acc_ty, &at).ok()?;
+            let accs: Vec<String> = elementos.iter().map(|_| self.fresh()).collect();
+            for a in &accs {
+                self.push(format!("{at} {a} = {id};"));
+            }
+            // Lo que se calcula dentro del bucle no vale fuera.
+            let vistos = self.vistos.clone();
+            let (c, d) = (self.fresh(), self.fresh());
+            let (ct, n) = self.contador(&ev);
+            self.push(format!("for ({ct} {c} = ({ct})({sv}) + osir_lane; {c} < ({ct})({ev}); {c} += 32{n}) {{"));
+            self.depth += 1;
+            self.push(format!("const {it} {d} = ({it}){c};"));
+            self.pon_cota(&d, lo, format!("({eh} - 1ul)"));
+            self.pon_resto(&d, "0ul".into(), 1);
+            for (el, acc) in elementos.iter().zip(&accs) {
+                self.locals.clone_from(&el.locals);
+                self.locals.insert(kv.clone(), (d.clone(), et.clone()));
+                let ys = self.body(*fb, &[Some(acc_ty.clone())]).ok()?;
+                let [(y, yt)] = ys.as_slice() else { return None };
+                if self.ty(yt).ok()? != at {
+                    return None;
+                }
+                let suma = self.reduce_step(*op, acc_ty, acc, y).ok()?;
+                self.push(format!("{acc} = {suma};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+            self.vistos = vistos;
+            let o = self.fresh();
+            self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
+            self.depth += 1;
+            for acc in &accs {
+                let otro = self.fresh();
+                self.push(format!("const {at} {otro} = osir_shfl_xor({acc}, {o});"));
+                let suma = self.reduce_step(*op, acc_ty, acc, &otro).ok()?;
+                self.push(format!("{acc} = {suma};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+            for (el, acc) in elementos.iter_mut().zip(&accs) {
+                let suma = self.reduce_step(*op, acc_ty, &iv, acc).ok()?;
+                let total = self.tmp(&at, suma);
+                el.locals.insert(fold.bindings[0].clone(), (total, acc_ty.clone()));
+            }
+        }
+        let spec = self.spec.take()?;
+        if self.sin_cota || spec.accesos == 0 {
+            return None;
+        }
+        let mut escribe = Vec::new();
+        for el in &elementos {
+            self.locals.clone_from(&el.locals);
+            self.nodos(body, &f.despues).ok()?;
+            let ys = self.salida(body, &[Some(out_ty.clone())]).ok()?;
+            let [(y, yt)] = ys.as_slice() else { return None };
+            if self.ty(yt).ok()? != self.ty(out_ty).ok()? {
+                return None;
+            }
+            escribe.push(format!("out_buf[(uint)({} - osir_lo)] = {y};", el.e));
+        }
+        self.push(format!("if (osir_lane == 0u) {{ {} }}", escribe.join(" ")));
+        self.push("osir_hecho = true;");
+        self.depth -= 1;
+        let dentro = std::mem::replace(&mut self.lines, fuera);
+        let mut guardas: Vec<String> = Vec::new();
+        for g in spec.guardas {
+            if !guardas.contains(&g) {
+                guardas.push(g);
+            }
+        }
+        self.push(format!("if ({}) {{", guardas.join(" && ")));
+        self.lines.extend(dentro);
+        self.push("}");
+        self.vistos = None;
+        Some(())
+    }
+
+    /// El resto del cuerpo de cada elemento, con el resultado de sus `fold`, y las escrituras.
+    /// Cierra el `if` de las guardas.
+    fn escribe_tesela(&mut self, elementos: &[Elemento], sumas: &[Suma], despues: &[NodeId], body: RegionId, out_ty: &TypeExpr) -> Option<()> {
+        let mut escribe = Vec::new();
+        for (i, el) in elementos.iter().enumerate() {
+            let mut totales = Vec::new();
+            for s in sumas {
+                let total = match &s.inicial {
+                    Some(iv) => {
+                        let suma = self.reduce_step(s.op, &s.ty, iv, &s.accs[i]).ok()?;
+                        let at = self.ty(&s.ty).ok()?;
+                        self.tmp(&at, suma)
+                    }
+                    None => s.accs[i].clone(),
+                };
+                totales.push((s.nombre.clone(), (total, s.ty.clone())));
+            }
+            self.locals.clone_from(&el.locals);
+            self.locals.extend(totales);
+            self.nodos(body, despues).ok()?;
+            let ys = self.salida(body, &[Some(out_ty.clone())]).ok()?;
+            let [(y, yt)] = ys.as_slice() else { return None };
+            if self.ty(yt).ok()? != self.ty(out_ty).ok()? {
+                return None;
+            }
+            escribe.push(if cuda() {
+                el.celda.escritura(y)
+            } else {
+                format!("out_buf[(uint)({} - osir_lo)] = {y};", el.e)
+            });
+        }
+        let quien = if sumas.iter().any(|s| s.inicial.is_some()) { "osir_lane == 0u" } else { "osir_mia" };
+        self.push(format!("if ({quien}) {{ {} }}", escribe.join(" ")));
+        self.push("osir_hecho = true;");
+        self.depth -= 1;
+        self.push("}");
+        self.vistos = None;
+        Some(())
+    }
+
+    /// Los bucles de una tesela con pocos hilos por salida, dentro del `if` de sus guardas: cada hilo su
+    /// parte, de `u` en `u` vueltas y luego las que falten, en el orden del `fold`. Va fila de entrada a
+    /// fila de entrada, para tener vivos a la vez los datos comunes y los de una sola.
+    #[allow(clippy::too_many_arguments)]
+    fn bucles_por_partes(
+        &mut self,
+        elementos: &[Elemento],
+        partes: Partes,
+        (op, acc_ty): (&ReduceOp, &TypeExpr),
+        (sv, ev, iv): (&str, &str, &str),
+        et: &TypeExpr,
+        kv: &str,
+        fb: RegionId,
+        mut guardas: Vec<String>,
+    ) -> Option<Vec<String>> {
+        let (it, at) = (self.ty(et).ok()?, self.ty(acc_ty).ok()?);
+        let accs: Vec<String> = elementos.iter().map(|_| self.fresh()).collect();
+        let c = self.fresh();
+        let fuera = std::mem::take(&mut self.lines);
+        guardas.push(format!("((ulong)({ev})) > ((ulong)({sv}))"));
+        self.depth += 1;
+        let (mut bucles, mut tipo) = (Vec::new(), "ulong");
+        for u in if partes.u > 1 { vec![partes.u, 1] } else { vec![1] } {
+            let vistos = self.vistos.clone();
+            self.spec = Some(Spec::new(self.next));
+            self.sin_cota = false;
+            // El bloque que falte al final es de la parte que se queda en él.
+            let paso = if u == partes.u { partes.paso() } else { 1 };
+            let (ct, n) = self.contador(ev);
+            tipo = ct;
+            let cabe = if u > 1 { format!(" && ({ct})({ev}) - {c} >= {u}{n}") } else { String::new() };
+            self.push(format!("for (; {c} < ({ct})({ev}){cabe}; {c} += {paso}{n}) {{"));
+            self.depth += 1;
+            let ds: Vec<String> = (0..u).map(|_| self.fresh()).collect();
+            for (i, d) in ds.iter().enumerate() {
+                self.push(format!("const {it} {d} = ({it})({c} + {i}{n});"));
+                if let (Some((lo, _)), Some((_, eh))) = (self.cota(sv, et), self.cota(ev, et)) {
+                    self.guarda(format!("{eh} >= 1ul"));
+                    self.pon_cota(d, lo, format!("({eh} - 1ul)"));
+                    self.pon_resto(d, format!("((ulong)({sv}) + {i}ul)"), u64::from(u));
+                }
+                if i > 0 && let Some(sp) = self.spec.as_mut() {
+                    sp.sumas.insert(d.clone(), (ds[0].clone(), i as u64));
+                }
+            }
+            for (el, acc) in elementos.iter().zip(&accs) {
+                for d in &ds {
+                    self.locals.clone_from(&el.locals);
+                    self.locals.insert(kv.to_string(), (d.clone(), et.clone()));
+                    let ys = self.body(fb, &[Some(acc_ty.clone())]).ok()?;
+                    let [(y, yt)] = ys.as_slice() else { return None };
+                    if self.ty(yt).ok()? != at {
+                        return None;
+                    }
+                    let suma = self.reduce_step(*op, acc_ty, acc, y).ok()?;
+                    self.push(format!("{acc} = {suma};"));
+                }
+            }
+            self.depth -= 1;
+            self.push("}");
+            let spec = self.spec.take()?;
+            let bucle = std::mem::take(&mut self.lines);
+            self.vistos = vistos;
+            if self.sin_cota || spec.accesos == 0 {
+                return None;
+            }
+            bucles.push((if cuda() { lecturas_de_4(&bucle, &spec) } else { None }, bucle));
+            for g in spec.guardas {
+                if !guardas.contains(&g) {
+                    guardas.push(g);
+                }
+            }
+        }
+        self.depth -= 1;
+        self.lines = fuera;
+        // Con sumas entre hilos entran los 32 o ninguno.
+        let mut cond = guardas.join(" && ");
+        if partes.s > 1 {
+            let (todos, o) = (self.fresh(), self.fresh());
+            self.push(format!("uint {todos} = ({cond}) ? 1u : 0u;"));
+            self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {todos} &= osir_shfl_xor({todos}, {o});"));
+            cond = format!("{todos} != 0u");
+        }
+        self.push(format!("if ({cond}) {{"));
+        self.depth += 1;
+        let primero = if partes.s > 1 { reduce_identity(*op, acc_ty, &at).ok()? } else { iv.to_string() };
+        for a in &accs {
+            self.push(format!("{at} {a} = {primero};"));
+        }
+        self.push(format!("{tipo} {c} = {};", partes.primera(sv, &format!("osir_lane % {}u", partes.s))));
+        for (de_4, bucle) in bucles {
+            let Some((lineas, alineado)) = de_4 else {
+                self.lines.extend(bucle);
+                continue;
+            };
+            self.push(format!("if ({alineado}) {{"));
+            self.lines.extend(lineas);
+            self.push("} else {");
+            self.lines.extend(bucle);
+            self.push("}");
+        }
+        if partes.s > 1 {
+            let o = self.fresh();
+            self.push(format!("for (uint {o} = 1u; {o} < {}u; {o} <<= 1u) {{", partes.s));
+            self.depth += 1;
+            for a in &accs {
+                let suma = self.reduce_step(*op, acc_ty, a, &format!("osir_shfl_xor({a}, {o})")).ok()?;
+                self.push(format!("{a} = {suma};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+            for a in &accs {
+                let suma = self.reduce_step(*op, acc_ty, iv, a).ok()?;
+                self.push(format!("{a} = {suma};"));
+            }
+        }
+        Some(accs)
+    }
+}

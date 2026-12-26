@@ -1,0 +1,57 @@
+module consola v1
+
+; Lo que falta para dialogar por la consola, sobre io.read e io.write. Para mover mucho texto son
+; mejores los dos búferes que se turnan de examples/consola/suma.osir y numeros.osir.
+
+; Escribe buf[0..n) en fd y espera a que salga. Devuelve el error del sistema, o 0.
+;
+; Para no esperar nunca, ni con el terminal parado, está io.post: copia el mensaje y vuelve. Lo
+; usa examples/consola/avance.osir.
+fn consola_escribe<B>(fd: i32<wrap>, buf: slice<B, mut, u8<wrap>>, n: u64<wrap>, sb: st<B>, w: st<world>) -> (err: u32<wrap>, sb': st<B>, w': st<world>)
+{
+  (%x, %y, %sx, %sy) = region.split<B -> BX, BY>(buf, n, sb)
+  (%k, %err, %sx1, %w1) = io.write(fd, %x, %sx, w)
+  %s1 = region.join<BX, BY -> B>(%sx1, %sy)
+  return (%err, %s1, %w1)
+}
+
+; Lee una línea de fd en buf, sin el salto, y devuelve cuántos bytes tiene. Devuelve 2^64 - 1 si
+; la entrada se ha acabado o falla sin haber leído nada. Una línea que no cabe se corta al llenar
+; buf, sin leer su salto, y lo que sigue sale en la llamada siguiente. `desde` es la posición en el fichero cuando fd
+; es un fichero regular; en un terminal o una tubería no cuenta.
+;
+; Lee de byte en byte, porque io.read espera a llenar el búfer y se quedaría esperando a la línea
+; siguiente. Es una llamada al sistema por byte: sirve para lo que se teclea, no para ficheros.
+fn consola_lee_linea<B>(fd: i32<wrap>, desde: u64<wrap>, buf: slice<B, mut, u8<wrap>>, sb: st<B>, w: st<world>) -> (n: u64<wrap>, sb': st<B>, w': st<world>)
+{
+  (%uno, %su) = region.alloc<U>(1:u64<wrap>, u8<wrap>)
+  %cabe = slice.len(buf)
+  (%n9, %fin9, %su9, %s9, %w9) = theta_while(max = %cabe, init = (0:u64<wrap>, false, %su, sb, w)) |%i, (%n, %fin, %u, %s, %ww)| {
+    %off = u64.add<wrap>(desde, %i)
+    (%k, %err, %u1, %w1) = io.read(fd, %uno, %off, %u, %ww)
+    %leido = u64.eq(%k, 1:u64<wrap>)
+    %bien = u32.eq(%err, 0:u32<wrap>)
+    %hay = bool.and(%leido, %bien)
+    (%mas, %n1, %u2, %s1) = gamma(%hay, then = {
+      (%c, %u3) = load<U>(%uno, 0:u64<wrap>, %u1)
+      %salto = u8.eq(%c, 10:u8<wrap>)
+      (%m, %q, %s2) = gamma(%salto, then = {
+        yield (false, %n, %s)
+      }, else = {
+        %s3 = store<B>(buf, %n, %c, %s)
+        %n2 = u64.add<wrap>(%n, 1:u64<wrap>)
+        yield (true, %n2, %s3)
+      })
+      yield (%m, %q, %u3, %s2)
+    }, else = {
+      yield (false, %n, %u1, %s)
+    })
+    %acaba = bool.xor(%hay, true)
+    yield (continue = %mas, next_n = %n1, next_fin = %acaba, next_u = %u2, next_s = %s1, next_ww = %w1)
+  }
+  %nada = u64.eq(%n9, 0:u64<wrap>)
+  %vacia = bool.and(%fin9, %nada)
+  %r = select(%vacia, 18446744073709551615:u64<wrap>, %n9)
+  %w10 = region.escape(U -> world, %su9, %w9)
+  return (%r, %s9, %w10)
+}

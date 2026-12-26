@@ -1,0 +1,114 @@
+module osir.entrena.consola v1
+
+; Leer números de la orden y escribir líneas de resultados, para los ejemplos de examples/entrena. Se
+; compila con lib/texto/texto.osir y lib/texto/consola.osir.
+
+; El número en decimal de x[de..a), de una a nueve cifras.
+fn en_numero<X>(x: slice<X, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>) -> (v: u64<wrap>, bien: bool)
+{
+  %l = u64.sub<wrap>(a, de)
+  %l1 = u64.sub<wrap>(%l, 1:u64<wrap>)
+  %corto = u64.lt(%l1, 9:u64<wrap>)
+  %max = select(%corto, %l, 0:u64<wrap>)
+  (%v9, %b9) = theta_while(max = %max, init = (0:u64<wrap>, %corto)) |%i, (%v, %b)| {
+    %j = u64.add<wrap>(de, %i)
+    %c = cast<u64<wrap>>(x[%j])
+    %d = u64.sub<wrap>(%c, 48:u64<wrap>)
+    %cifra = u64.lt(%d, 10:u64<wrap>)
+    %v1 = u64.mul<wrap>(%v, 10:u64<wrap>)
+    %v2 = u64.add<wrap>(%v1, %d)
+    %b1 = bool.and(%b, %cifra)
+    yield (continue = %b1, next_v = %v2, next_b = %b1)
+  }
+  return (%v9, %b9)
+}
+
+; Escribe «A x B y C z D u\n» en la salida.
+fn en_dice<L, T1, T2, T3, T4>(lin: slice<L, mut, u8<wrap>>, t1: slice<T1, shr, u8<wrap>>, x: u64<wrap>, t2: slice<T2, shr, u8<wrap>>, y: u64<wrap>, t3: slice<T3, shr, u8<wrap>>, z: u64<wrap>, t4: slice<T4, shr, u8<wrap>>, u: u64<wrap>, sl: st<L>, w: st<world>) -> (err: u32<wrap>, sl': st<L>, w': st<world>)
+where disjoint(L, T1, T2, T3, T4)
+{
+  (%p1, %l1) = call texto_pega<T1, L>(lin, 0:u64<wrap>, t1, sl)
+  (%p2, %l2) = call texto_pon_u64<L>(lin, %p1, x, %l1)
+  (%p3, %l3) = call texto_pega<T2, L>(lin, %p2, t2, %l2)
+  (%p4, %l4) = call texto_pon_u64<L>(lin, %p3, y, %l3)
+  (%p5, %l5) = call texto_pega<T3, L>(lin, %p4, t3, %l4)
+  (%p6, %l6) = call texto_pon_u64<L>(lin, %p5, z, %l5)
+  (%p7, %l7) = call texto_pega<T4, L>(lin, %p6, t4, %l6)
+  (%p8, %l8) = call texto_pon_u64<L>(lin, %p7, u, %l7)
+  %l9 = store<L>(lin, %p8, 10:u8<wrap>, %l8)
+  %p9 = u64.add<wrap>(%p8, 1:u64<wrap>)
+  (%e, %l10, %w1) = call consola_escribe<L>(1:i32<wrap>, lin, %p9, %l9, w)
+  return (%e, %l10, %w1)
+}
+
+; Lo mismo con cinco números: «A x B y C z D u E v\n».
+fn en_dice5<L, T1, T2, T3, T4, T5>(lin: slice<L, mut, u8<wrap>>, t1: slice<T1, shr, u8<wrap>>, x: u64<wrap>, t2: slice<T2, shr, u8<wrap>>, y: u64<wrap>, t3: slice<T3, shr, u8<wrap>>, z: u64<wrap>, t4: slice<T4, shr, u8<wrap>>, u: u64<wrap>, t5: slice<T5, shr, u8<wrap>>, v: u64<wrap>, sl: st<L>, w: st<world>) -> (err: u32<wrap>, sl': st<L>, w': st<world>)
+where disjoint(L, T1, T2, T3, T4, T5)
+{
+  (%p1, %l1) = call texto_pega<T1, L>(lin, 0:u64<wrap>, t1, sl)
+  (%p2, %l2) = call texto_pon_u64<L>(lin, %p1, x, %l1)
+  (%p3, %l3) = call texto_pega<T2, L>(lin, %p2, t2, %l2)
+  (%p4, %l4) = call texto_pon_u64<L>(lin, %p3, y, %l3)
+  (%p5, %l5) = call texto_pega<T3, L>(lin, %p4, t3, %l4)
+  (%p6, %l6) = call texto_pon_u64<L>(lin, %p5, z, %l5)
+  (%p7, %l7) = call texto_pega<T4, L>(lin, %p6, t4, %l6)
+  (%p8, %l8) = call texto_pon_u64<L>(lin, %p7, u, %l7)
+  (%p9, %l9) = call texto_pega<T5, L>(lin, %p8, t5, %l8)
+  (%p10, %l10) = call texto_pon_u64<L>(lin, %p9, v, %l9)
+  %l11 = store<L>(lin, %p10, 10:u8<wrap>, %l10)
+  %p11 = u64.add<wrap>(%p10, 1:u64<wrap>)
+  (%e, %l12, %w1) = call consola_escribe<L>(1:i32<wrap>, lin, %p11, %l11, w)
+  return (%e, %l12, %w1)
+}
+
+; Y con seis: «A x B y C z D u E v F q\n».
+fn en_dice6<L, T1, T2, T3, T4, T5, T6>(lin: slice<L, mut, u8<wrap>>, t1: slice<T1, shr, u8<wrap>>, x: u64<wrap>, t2: slice<T2, shr, u8<wrap>>, y: u64<wrap>, t3: slice<T3, shr, u8<wrap>>, z: u64<wrap>, t4: slice<T4, shr, u8<wrap>>, u: u64<wrap>, t5: slice<T5, shr, u8<wrap>>, v: u64<wrap>, t6: slice<T6, shr, u8<wrap>>, q: u64<wrap>, sl: st<L>, w: st<world>) -> (err: u32<wrap>, sl': st<L>, w': st<world>)
+where disjoint(L, T1, T2, T3, T4, T5, T6)
+{
+  (%p1, %l1) = call texto_pega<T1, L>(lin, 0:u64<wrap>, t1, sl)
+  (%p2, %l2) = call texto_pon_u64<L>(lin, %p1, x, %l1)
+  (%p3, %l3) = call texto_pega<T2, L>(lin, %p2, t2, %l2)
+  (%p4, %l4) = call texto_pon_u64<L>(lin, %p3, y, %l3)
+  (%p5, %l5) = call texto_pega<T3, L>(lin, %p4, t3, %l4)
+  (%p6, %l6) = call texto_pon_u64<L>(lin, %p5, z, %l5)
+  (%p7, %l7) = call texto_pega<T4, L>(lin, %p6, t4, %l6)
+  (%p8, %l8) = call texto_pon_u64<L>(lin, %p7, u, %l7)
+  (%p9, %l9) = call texto_pega<T5, L>(lin, %p8, t5, %l8)
+  (%p10, %l10) = call texto_pon_u64<L>(lin, %p9, v, %l9)
+  (%p11, %l11) = call texto_pega<T6, L>(lin, %p10, t6, %l10)
+  (%p12, %l12) = call texto_pon_u64<L>(lin, %p11, q, %l11)
+  %l13 = store<L>(lin, %p12, 10:u8<wrap>, %l12)
+  %p13 = u64.add<wrap>(%p12, 1:u64<wrap>)
+  (%e, %l14, %w1) = call consola_escribe<L>(1:i32<wrap>, lin, %p13, %l13, w)
+  return (%e, %l14, %w1)
+}
+
+; Con dos números: «A x B y\n».
+fn en_dice2<L, T1, T2>(lin: slice<L, mut, u8<wrap>>, t1: slice<T1, shr, u8<wrap>>, x: u64<wrap>, t2: slice<T2, shr, u8<wrap>>, y: u64<wrap>, sl: st<L>, w: st<world>) -> (err: u32<wrap>, sl': st<L>, w': st<world>)
+where disjoint(L, T1, T2)
+{
+  (%p1, %l1) = call texto_pega<T1, L>(lin, 0:u64<wrap>, t1, sl)
+  (%p2, %l2) = call texto_pon_u64<L>(lin, %p1, x, %l1)
+  (%p3, %l3) = call texto_pega<T2, L>(lin, %p2, t2, %l2)
+  (%p4, %l4) = call texto_pon_u64<L>(lin, %p3, y, %l3)
+  %l5 = store<L>(lin, %p4, 10:u8<wrap>, %l4)
+  %p5 = u64.add<wrap>(%p4, 1:u64<wrap>)
+  (%e, %l6, %w1) = call consola_escribe<L>(1:i32<wrap>, lin, %p5, %l5, w)
+  return (%e, %l6, %w1)
+}
+
+; ¿Es x[de..a) igual que y?
+fn en_igual<X, Y>(x: slice<X, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>, y: slice<Y, shr, u8<wrap>>) -> (si: bool)
+{
+  %l = u64.sub<wrap>(a, de)
+  %n = slice.len(y)
+  %mismo = u64.eq(%l, %n)
+  %max = select(%mismo, %n, 0:u64<wrap>)
+  %b9 = theta_while(max = %max, init = %mismo) |%i, %b| {
+    %j = u64.add<wrap>(de, %i)
+    %c = u8.eq(x[%j], y[%i])
+    %b1 = bool.and(%b, %c)
+    yield (continue = %b1, next_acc = %b1)
+  }
+  return (%b9)
+}

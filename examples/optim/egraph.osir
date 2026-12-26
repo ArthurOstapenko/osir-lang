@@ -1,0 +1,23 @@
+module example.egraph v1
+
+; For inputs of 257 columns, compare the original with its extracted DAG.
+pipeline reference = graph(257) {
+    a = relu(x)
+    b = mul(x,x)
+    c = relu(minimum(a,b))
+    y = add(c,abs(neg(x))) output(y)
+}
+pipeline run using rows_m4 = graph(257) {
+    a = relu(x)
+    b = mul(x,x)
+    c = relu(minimum(a,b))
+    y = add(c,abs(neg(x))) output(y)
+}
+
+fn offset(x: u64<wrap>) -> (out: u64<wrap>) {
+    %a = u64.add<wrap>(x, 1:u64<wrap>)
+    %b = u64.mul<wrap>(%a, 64:u64<wrap>)
+    %c = u64.sub<wrap>(%b, 64:u64<wrap>)
+    return (%c)
+}
+optimize offset using offsets_m4

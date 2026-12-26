@@ -1,0 +1,8 @@
+module example.sparse v1
+; Simulate batches and a repeating pattern of CSR row lengths.
+workload batches { rows(1,7,17) sparse_rows(4,4,0,8) column_stride(13) }
+schedule fixed { specialize(sparse,4) }
+schedule ahead { prefetch(idx,32) }
+schedule both { specialize(sparse,4) prefetch(w,16) }
+schedule search { autotune(algorithms(fixed,ahead,both),workload(batches)) }
+tensor product using search = contract_tensor(specialize(256,4096),sparse<csr>)

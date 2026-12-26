@@ -1,0 +1,23 @@
+module example.saturation v1
+law push_relu = relu(minimum(a,b)) -> minimum(relu(a),relu(b)) by lattice
+law positive = relu(relu(x)) -> relu(x) by signs
+law square_positive = relu(mul(x,x)) -> mul(x,x) by signs
+rewrite distribute = apply(push_relu)
+rewrite once = apply(positive)
+rewrite square = apply(square_positive)
+schedule registers { reuse(common) reuse(scalars) }
+schedule temporary { reuse(workspace) reuse(inplace) }
+workload mixed { rows(1,17,4096,129) input(x,uniform(-1.0,1.0)) }
+strategy measured {
+    saturate(once,square,distribute)
+    explore(registers,temporary)
+    budget(100,1048576)
+    workload(mixed)
+    cost(median)
+    verify(exact)
+}
+pipeline run using measured = graph(8) {
+    a = relu(x) b = relu(neg(x))
+    c = relu(minimum(a,b))
+    y = add(c,relu(mul(x,x))) output(y)
+}

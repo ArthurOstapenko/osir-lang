@@ -1,0 +1,617 @@
+module osir.llm.coreml v1
+
+; Escribe modelos de Core ML con sus pesos dentro, para el Neural Engine (docs/50): el protobuf del modelo y la tabla de su fichero de pesos. El formato es el público de
+; Apple (`Model.proto` y `MIL.proto`), con las operaciones justas para un trozo de Qwen3.5. Todo va en f16.
+;
+; `b` es donde se escribe y `q`, por dónde va. `pal`, las palabras de `cm_palabras`, separadas por un espacio: se nombran por su puesto.
+
+; Las palabras que usa el formato.
+fn cm_palabras<P>(p: slice<P, mut, u8<wrap>>, sp: st<P>, w: st<world>) -> (n: u64<wrap>, sp': st<P>, w': st<world>)
+{
+  (%t, %st) = region.bytes<TX>("conv const mul add concat layer_norm slice_by_index silu transpose name val x y weight strides pad_type pad dilations groups values axis interleave axes epsilon begin end begin_mask end_mask perm valid main CoreML8 @model_path/weights/weight.bin ")
+  %n = slice.len(%t)
+  %s1 = theta_while(max = %n, init = sp) |%i, %s| {
+    %s2 = store<P>(p, %i, %t[%i], %s)
+    yield (continue = true, next_acc = %s2)
+  }
+  %w1 = region.escape(TX -> world, %st, w)
+  return (%n, %s1, %w1)
+}
+
+fn cm_byte<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, v: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %v8 = cast<u8<wrap>>(v)
+  %s1 = store<B>(b, q, %v8, s)
+  %q1 = u64.add<wrap>(q, 1:u64<wrap>)
+  return (%q1, %s1)
+}
+
+fn cm_salta<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, n: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %q1 = u64.add<wrap>(q, n)
+  return (%q1, s)
+}
+
+; Un número entero: siete bits por byte, los de abajo primero.
+fn cm_num<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, v: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%q9, %v9, %s9) = theta_while(max = 10:u64<wrap>, init = (q, v, s)) |%i, (%p, %x, %t)| {
+    %y = u64.shr<wrap>(%x, 7:u64<wrap>)
+    %bajo = u64.and(%x, 127:u64<wrap>)
+    %mas = u64.ne(%y, 0:u64<wrap>)
+    %alto = select(%mas, 128:u64<wrap>, 0:u64<wrap>)
+    %c = u64.or(%bajo, %alto)
+    %c8 = cast<u8<wrap>>(%c)
+    %t1 = store<B>(b, %p, %c8, %t)
+    %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+    yield (continue = %mas, next_p = %p1, next_x = %y, next_t = %t1)
+  }
+  return (%q9, %s9)
+}
+
+; Cierra el mensaje que empieza en `ini`: pone su largo delante, siempre en cinco bytes.
+fn cm_cierra<B>(b: slice<B, mut, u8<wrap>>, ini: u64<wrap>, q: u64<wrap>, s: st<B>) -> (s': st<B>)
+{
+  %l = u64.sub<wrap>(q, ini)
+  %de = u64.sub<wrap>(ini, 5:u64<wrap>)
+  %s9 = theta_while(max = 5:u64<wrap>, init = s) |%i, %t| {
+    %d = u64.mul<wrap>(%i, 7:u64<wrap>)
+    %x = u64.shr<wrap>(%l, %d)
+    %bajo = u64.and(%x, 127:u64<wrap>)
+    %mas = u64.lt(%i, 4:u64<wrap>)
+    %alto = select(%mas, 128:u64<wrap>, 0:u64<wrap>)
+    %c = u64.or(%bajo, %alto)
+    %c8 = cast<u8<wrap>>(%c)
+    %p = u64.add<wrap>(%de, %i)
+    %t1 = store<B>(b, %p, %c8, %t)
+    yield (continue = true, next_acc = %t1)
+  }
+  return (%s9)
+}
+
+; La palabra `k` en el campo `campo`.
+fn cm_palabra<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, campo: u64<wrap>, k: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %n = slice.len(pal)
+  (%de, %va) = theta_while(max = %n, init = (0:u64<wrap>, 0:u64<wrap>)) |%i, (%d, %j)| {
+    %falta = u64.lt(%j, k)
+    %h = call ht_hasta<PL>(pal, %d, %n, 32:u64<wrap>)
+    %h1 = u64.add<wrap>(%h, 1:u64<wrap>)
+    %d1 = select(%falta, %h1, %d)
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    yield (continue = %falta, next_d = %d1, next_j = %j1)
+  }
+  %fin = call ht_hasta<PL>(pal, %de, %n, 32:u64<wrap>)
+  %l = u64.sub<wrap>(%fin, %de)
+  %x = slice.sub(pal, %de, %l)
+  (%q1, %s1) = call cm_abre<B, PL>(b, pal, q, campo, s)
+  (%q2, %s2) = call ht_pon<B, PL>(b, %q1, %x, %s1)
+  %s3 = call cm_cierra<B>(b, %q1, %q2, %s2)
+  return (%q2, %s3)
+}
+
+; Los números de la matriz `cual` de un bloque, por orden en el fichero: 0 salida, 1 norma, 2 puerta, 3 subida y 4 bajada de la capa que acaba; 5 norma y 6 entrada de la siguiente.
+fn cm_medida<>(cual: u64<wrap>, dim: u64<wrap>, ff: u64<wrap>, sale: u64<wrap>, ancho: u64<wrap>) -> (filas: u64<wrap>, cols: u64<wrap>)
+{
+  %e0 = u64.eq(cual, 0:u64<wrap>)
+  %e2 = u64.eq(cual, 2:u64<wrap>)
+  %e3 = u64.eq(cual, 3:u64<wrap>)
+  %e4 = u64.eq(cual, 4:u64<wrap>)
+  %e6 = u64.eq(cual, 6:u64<wrap>)
+  %e23 = bool.or(%e2, %e3)
+  %f0 = bool.or(%e0, %e4)
+  %f1 = select(%f0, dim, 1:u64<wrap>)
+  %f2 = select(%e23, ff, %f1)
+  %filas = select(%e6, ancho, %f2)
+  %c1 = select(%e4, ff, dim)
+  %cols = select(%e0, sale, %c1)
+  return (%filas, %cols)
+}
+
+; El byte en el que empieza la ficha de la matriz `cual`; los datos, 64 más allá. Con `cual` 7, lo que mide el fichero entero. Sin capa anterior faltan las cinco primeras.
+fn cm_ficha<>(antes: u64<wrap>, cual: u64<wrap>, dim: u64<wrap>, ff: u64<wrap>, sale: u64<wrap>, ancho: u64<wrap>) -> (p: u64<wrap>)
+{
+  %hay = u64.ne(antes, 0:u64<wrap>)
+  %prim = select(%hay, 0:u64<wrap>, 5:u64<wrap>)
+  %p9 = theta_while(max = 7:u64<wrap>, init = 64:u64<wrap>) |%i, %p| {
+    %a = u64.ge(%i, %prim)
+    %z = u64.lt(%i, cual)
+    %cuenta = bool.and(%a, %z)
+    (%f, %c) = call cm_medida<>(%i, dim, ff, sale, ancho)
+    %n = u64.mul<wrap>(%f, %c)
+    %n2 = u64.shl<wrap>(%n, 1:u64<wrap>)
+    %n3 = u64.add<wrap>(%n2, 127:u64<wrap>)
+    %n4 = u64.shr<wrap>(%n3, 6:u64<wrap>)
+    %n5 = u64.shl<wrap>(%n4, 6:u64<wrap>)
+    %p1 = u64.add<wrap>(%p, %n5)
+    %p2 = select(%cuenta, %p1, %p)
+    yield (continue = true, next_acc = %p2)
+  }
+  return (%p9)
+}
+
+; El campo `campo`, con el número `v`.
+fn cm_campo<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, campo: u64<wrap>, v: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %c = u64.shl<wrap>(campo, 3:u64<wrap>)
+  (%q1, %s1) = call cm_num<B, PL>(b, pal, q, %c, s)
+  (%q2, %s2) = call cm_num<B, PL>(b, pal, %q1, v, %s1)
+  return (%q2, %s2)
+}
+
+; Abre el mensaje del campo `campo`. Su largo se pone al cerrarlo, en los cinco bytes que quedan guardados.
+fn cm_abre<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, campo: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %c0 = u64.shl<wrap>(campo, 3:u64<wrap>)
+  %c = u64.or(%c0, 2:u64<wrap>)
+  (%q1, %s1) = call cm_num<B, PL>(b, pal, q, %c, s)
+  (%q2, %s2) = call cm_salta<B, PL>(b, pal, %q1, 5:u64<wrap>, %s1)
+  return (%q2, %s2)
+}
+
+; El nombre del valor `n`, de 0 a 675: «v» y dos letras.
+fn cm_nombre<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, campo: u64<wrap>, n: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %a0 = u64.div<wrap>(n, 26:u64<wrap>)
+  %a1 = u64.mul<wrap>(%a0, 26:u64<wrap>)
+  %b0 = u64.sub<wrap>(n, %a1)
+  %l1 = u64.add<wrap>(%a0, 65:u64<wrap>)
+  %l2 = u64.add<wrap>(%b0, 65:u64<wrap>)
+  (%M, %s1) = call cm_abre<B, PL>(b, pal, q, campo, s)
+  (%q2, %s2) = call cm_num<B, PL>(b, pal, %M, 118:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_num<B, PL>(b, pal, %q2, %l1, %s2)
+  (%q4, %s4) = call cm_num<B, PL>(b, pal, %q3, %l2, %s3)
+  %s5 = call cm_cierra<B>(b, %M, %q4, %s4)
+  return (%q4, %s5)
+}
+
+; Una dimensión de una forma.
+fn cm_dim<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, d: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%B0, %s2) = call cm_abre<B, PL>(b, pal, %A, 1:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_campo<B, PL>(b, pal, %B0, 1:u64<wrap>, d, %s2)
+  %s4 = call cm_cierra<B>(b, %B0, %q3, %s3)
+  %s5 = call cm_cierra<B>(b, %A, %q3, %s4)
+  return (%q3, %s5)
+}
+
+; El tipo de una matriz f16 de cuatro dimensiones, en el campo 2.
+fn cm_forma<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, d0: u64<wrap>, d1: u64<wrap>, d2: u64<wrap>, d3: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%B0, %s2) = call cm_abre<B, PL>(b, pal, %A, 1:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_campo<B, PL>(b, pal, %B0, 1:u64<wrap>, 10:u64<wrap>, %s2)
+  (%q4, %s4) = call cm_campo<B, PL>(b, pal, %q3, 2:u64<wrap>, 4:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_dim<B, PL>(b, pal, %q4, d0, %s4)
+  (%q6, %s6) = call cm_dim<B, PL>(b, pal, %q5, d1, %s5)
+  (%q7, %s7) = call cm_dim<B, PL>(b, pal, %q6, d2, %s6)
+  (%q8, %s8) = call cm_dim<B, PL>(b, pal, %q7, d3, %s7)
+  %s9 = call cm_cierra<B>(b, %B0, %q8, %s8)
+  %s10 = call cm_cierra<B>(b, %A, %q8, %s9)
+  return (%q8, %s10)
+}
+
+; El tipo de una lista de `n` números del tipo `dt`, o de uno suelto si `n` es 0.
+fn cm_lista<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, dt: u64<wrap>, n: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %hay = u64.ne(n, 0:u64<wrap>)
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%B0, %s2) = call cm_abre<B, PL>(b, pal, %A, 1:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_campo<B, PL>(b, pal, %B0, 1:u64<wrap>, dt, %s2)
+  (%q4g, %s4g) = gamma(%hay, then = {
+    (%q5, %s5) = call cm_campo<B, PL>(b, pal, %q3, 2:u64<wrap>, 1:u64<wrap>, %s3)
+    (%q6, %s6) = call cm_dim<B, PL>(b, pal, %q5, n, %s5)
+    yield (%q6, %s6)
+  }, else = {
+    yield (%q3, %s3)
+  })
+  %s7 = call cm_cierra<B>(b, %B0, %q4g, %s4g)
+  %s8 = call cm_cierra<B>(b, %A, %q4g, %s7)
+  return (%q4g, %s8)
+}
+
+; El argumento `k` de una operación, que es el valor `n`.
+fn cm_ref<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, k: u64<wrap>, n: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, k, %s1)
+  (%B0, %s3) = call cm_abre<B, PL>(b, pal, %q2, 2:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %B0, 1:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_nombre<B, PL>(b, pal, %C, 1:u64<wrap>, n, %s4)
+  %s6 = call cm_cierra<B>(b, %C, %q5, %s5)
+  %s7 = call cm_cierra<B>(b, %B0, %q5, %s6)
+  %s8 = call cm_cierra<B>(b, %A, %q5, %s7)
+  return (%q5, %s8)
+}
+
+; El argumento `k`, con dos valores.
+fn cm_refs<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, k: u64<wrap>, n1: u64<wrap>, n2: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, k, %s1)
+  (%B0, %s3) = call cm_abre<B, PL>(b, pal, %q2, 2:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %B0, 1:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_nombre<B, PL>(b, pal, %C, 1:u64<wrap>, n1, %s4)
+  %s6 = call cm_cierra<B>(b, %C, %q5, %s5)
+  (%D, %s7) = call cm_abre<B, PL>(b, pal, %q5, 1:u64<wrap>, %s6)
+  (%q8, %s8) = call cm_nombre<B, PL>(b, pal, %D, 1:u64<wrap>, n2, %s7)
+  %s9 = call cm_cierra<B>(b, %D, %q8, %s8)
+  %s10 = call cm_cierra<B>(b, %B0, %q8, %s9)
+  %s11 = call cm_cierra<B>(b, %A, %q8, %s10)
+  return (%q8, %s11)
+}
+
+; El argumento `k`, escrito ahí mismo: una lista de `n` números, o uno suelto si `n` es 0. `que`: 0 enteros, 1 sí o no, 2 un f16 por sus bits.
+fn cm_dato<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, k: u64<wrap>, que: u64<wrap>, n: u64<wrap>, v0: u64<wrap>, v1: u64<wrap>, v2: u64<wrap>, v3: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %e0 = u64.eq(que, 0:u64<wrap>)
+  %e1 = u64.eq(que, 1:u64<wrap>)
+  %t1 = select(%e1, 1:u64<wrap>, 10:u64<wrap>)
+  %dt = select(%e0, 23:u64<wrap>, %t1)
+  %c1 = select(%e1, 3:u64<wrap>, 7:u64<wrap>)
+  %cam = select(%e0, 2:u64<wrap>, %c1)
+  %media = u64.eq(que, 2:u64<wrap>)
+  %otro = bool.not(%media)
+  %dos = u64.gt(n, 1:u64<wrap>)
+  %tres = u64.gt(n, 2:u64<wrap>)
+  %alto = u64.shr<wrap>(v0, 8:u64<wrap>)
+  %bajo = u64.and(v0, 255:u64<wrap>)
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, k, %s1)
+  (%B0, %s3) = call cm_abre<B, PL>(b, pal, %q2, 2:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %B0, 1:u64<wrap>, %s3)
+  (%D, %s5) = call cm_abre<B, PL>(b, pal, %C, 2:u64<wrap>, %s4)
+  (%q6, %s6) = call cm_lista<B, PL>(b, pal, %D, %dt, n, %s5)
+  (%E, %s7) = call cm_abre<B, PL>(b, pal, %q6, 3:u64<wrap>, %s6)
+  (%F, %s8) = call cm_abre<B, PL>(b, pal, %E, 1:u64<wrap>, %s7)
+  (%G, %s9) = call cm_abre<B, PL>(b, pal, %F, %cam, %s8)
+  (%H, %s10) = call cm_abre<B, PL>(b, pal, %G, 1:u64<wrap>, %s9)
+  (%q11g, %s11g) = gamma(%media, then = {
+    (%q12, %s12) = call cm_byte<B, PL>(b, pal, %H, %bajo, %s10)
+    (%q13, %s13) = call cm_byte<B, PL>(b, pal, %q12, %alto, %s12)
+    yield (%q13, %s13)
+  }, else = {
+    yield (%H, %s10)
+  })
+  (%q14g, %s14g) = gamma(%otro, then = {
+    (%q15, %s15) = call cm_num<B, PL>(b, pal, %q11g, v0, %s11g)
+    yield (%q15, %s15)
+  }, else = {
+    yield (%q11g, %s11g)
+  })
+  (%q16g, %s16g) = gamma(%dos, then = {
+    (%q17, %s17) = call cm_num<B, PL>(b, pal, %q14g, v1, %s14g)
+    yield (%q17, %s17)
+  }, else = {
+    yield (%q14g, %s14g)
+  })
+  (%q18g, %s18g) = gamma(%tres, then = {
+    (%q19, %s19) = call cm_num<B, PL>(b, pal, %q16g, v2, %s16g)
+    (%q20, %s20) = call cm_num<B, PL>(b, pal, %q19, v3, %s19)
+    yield (%q20, %s20)
+  }, else = {
+    yield (%q16g, %s16g)
+  })
+  %s21 = call cm_cierra<B>(b, %H, %q18g, %s18g)
+  %s22 = call cm_cierra<B>(b, %G, %q18g, %s21)
+  %s23 = call cm_cierra<B>(b, %F, %q18g, %s22)
+  %s24 = call cm_cierra<B>(b, %E, %q18g, %s23)
+  %s25 = call cm_cierra<B>(b, %D, %q18g, %s24)
+  %s26 = call cm_cierra<B>(b, %C, %q18g, %s25)
+  %s27 = call cm_cierra<B>(b, %B0, %q18g, %s26)
+  %s28 = call cm_cierra<B>(b, %A, %q18g, %s27)
+  return (%q18g, %s28)
+}
+
+; El argumento `k`, que es la palabra `x`.
+fn cm_dato_palabra<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, k: u64<wrap>, x: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 2:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, k, %s1)
+  (%B0, %s3) = call cm_abre<B, PL>(b, pal, %q2, 2:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %B0, 1:u64<wrap>, %s3)
+  (%D, %s5) = call cm_abre<B, PL>(b, pal, %C, 2:u64<wrap>, %s4)
+  (%q6, %s6) = call cm_lista<B, PL>(b, pal, %D, 2:u64<wrap>, 0:u64<wrap>, %s5)
+  (%E, %s7) = call cm_abre<B, PL>(b, pal, %q6, 3:u64<wrap>, %s6)
+  (%F, %s8) = call cm_abre<B, PL>(b, pal, %E, 1:u64<wrap>, %s7)
+  (%G, %s9) = call cm_abre<B, PL>(b, pal, %F, 4:u64<wrap>, %s8)
+  (%q10, %s10) = call cm_palabra<B, PL>(b, pal, %G, 1:u64<wrap>, x, %s9)
+  %s11 = call cm_cierra<B>(b, %G, %q10, %s10)
+  %s12 = call cm_cierra<B>(b, %F, %q10, %s11)
+  %s13 = call cm_cierra<B>(b, %E, %q10, %s12)
+  %s14 = call cm_cierra<B>(b, %D, %q10, %s13)
+  %s15 = call cm_cierra<B>(b, %C, %q10, %s14)
+  %s16 = call cm_cierra<B>(b, %B0, %q10, %s15)
+  %s17 = call cm_cierra<B>(b, %A, %q10, %s16)
+  return (%q10, %s17)
+}
+
+; Lo que deja la operación: el valor `n`, y su nombre.
+fn cm_deja<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, n: u64<wrap>, d0: u64<wrap>, d1: u64<wrap>, d2: u64<wrap>, d3: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_nombre<B, PL>(b, pal, %A, 1:u64<wrap>, n, %s1)
+  (%q3, %s3) = call cm_forma<B, PL>(b, pal, %q2, d0, d1, d2, d3, %s2)
+  %s4 = call cm_cierra<B>(b, %A, %q3, %s3)
+  (%C, %s5) = call cm_abre<B, PL>(b, pal, %q3, 5:u64<wrap>, %s4)
+  (%q6, %s6) = call cm_palabra<B, PL>(b, pal, %C, 1:u64<wrap>, 9:u64<wrap>, %s5)
+  (%D, %s7) = call cm_abre<B, PL>(b, pal, %q6, 2:u64<wrap>, %s6)
+  (%q8, %s8) = call cm_lista<B, PL>(b, pal, %D, 2:u64<wrap>, 0:u64<wrap>, %s7)
+  (%E, %s9) = call cm_abre<B, PL>(b, pal, %q8, 3:u64<wrap>, %s8)
+  (%F, %s10) = call cm_abre<B, PL>(b, pal, %E, 1:u64<wrap>, %s9)
+  (%G, %s11) = call cm_abre<B, PL>(b, pal, %F, 4:u64<wrap>, %s10)
+  (%q12, %s12) = call cm_nombre<B, PL>(b, pal, %G, 1:u64<wrap>, n, %s11)
+  %s13 = call cm_cierra<B>(b, %G, %q12, %s12)
+  %s14 = call cm_cierra<B>(b, %F, %q12, %s13)
+  %s15 = call cm_cierra<B>(b, %E, %q12, %s14)
+  %s16 = call cm_cierra<B>(b, %D, %q12, %s15)
+  %s17 = call cm_cierra<B>(b, %C, %q12, %s16)
+  return (%q12, %s17)
+}
+
+; El valor `n`: una matriz f16 que está en el fichero de pesos, con su ficha en el byte `ficha`.
+fn cm_peso<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, n: u64<wrap>, d0: u64<wrap>, d1: u64<wrap>, ficha: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, 1:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_deja<B, PL>(b, pal, %q2, n, d0, d1, 1:u64<wrap>, 1:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %q3, 5:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_palabra<B, PL>(b, pal, %C, 1:u64<wrap>, 10:u64<wrap>, %s4)
+  (%D, %s6) = call cm_abre<B, PL>(b, pal, %q5, 2:u64<wrap>, %s5)
+  (%q7, %s7) = call cm_forma<B, PL>(b, pal, %D, d0, d1, 1:u64<wrap>, 1:u64<wrap>, %s6)
+  (%E, %s8) = call cm_abre<B, PL>(b, pal, %q7, 5:u64<wrap>, %s7)
+  (%q9, %s9) = call cm_palabra<B, PL>(b, pal, %E, 1:u64<wrap>, 32:u64<wrap>, %s8)
+  (%q10, %s10) = call cm_campo<B, PL>(b, pal, %q9, 2:u64<wrap>, ficha, %s9)
+  %s11 = call cm_cierra<B>(b, %E, %q10, %s10)
+  %s12 = call cm_cierra<B>(b, %D, %q10, %s11)
+  %s13 = call cm_cierra<B>(b, %C, %q10, %s12)
+  %s14 = call cm_cierra<B>(b, %A, %q10, %s13)
+  return (%q10, %s14)
+}
+
+; El valor n + 1: el producto de `x` por la matriz de `filas` por `cols`, como una convolución de 1 × 1 sobre `t` tokens. El `n` es la matriz.
+fn cm_producto<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, x: u64<wrap>, n: u64<wrap>, filas: u64<wrap>, cols: u64<wrap>, t: u64<wrap>, ficha: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+  (%q1, %s1) = call cm_peso<B, PL>(b, pal, q, n, filas, cols, ficha, s)
+  (%A, %s2) = call cm_abre<B, PL>(b, pal, %q1, 3:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, 0:u64<wrap>, %s2)
+  (%q4, %s4) = call cm_ref<B, PL>(b, pal, %q3, 11:u64<wrap>, x, %s3)
+  (%q5, %s5) = call cm_ref<B, PL>(b, pal, %q4, 13:u64<wrap>, n, %s4)
+  (%q6, %s6) = call cm_dato<B, PL>(b, pal, %q5, 14:u64<wrap>, 0:u64<wrap>, 2:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s5)
+  (%q7, %s7) = call cm_dato_palabra<B, PL>(b, pal, %q6, 15:u64<wrap>, 29:u64<wrap>, %s6)
+  (%q8, %s8) = call cm_dato<B, PL>(b, pal, %q7, 16:u64<wrap>, 0:u64<wrap>, 4:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s7)
+  (%q9, %s9) = call cm_dato<B, PL>(b, pal, %q8, 17:u64<wrap>, 0:u64<wrap>, 2:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s8)
+  (%q10, %s10) = call cm_dato<B, PL>(b, pal, %q9, 18:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s9)
+  (%q11, %s11) = call cm_deja<B, PL>(b, pal, %q10, %n1, 1:u64<wrap>, filas, 1:u64<wrap>, t, %s10)
+  %s12 = call cm_cierra<B>(b, %A, %q11, %s11)
+  return (%q11, %s12)
+}
+
+; El valor `n`: x + y o x · y, según la palabra `que`.
+fn cm_cuenta<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, que: u64<wrap>, x: u64<wrap>, y: u64<wrap>, n: u64<wrap>, c: u64<wrap>, t: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, que, %s1)
+  (%q3, %s3) = call cm_ref<B, PL>(b, pal, %q2, 11:u64<wrap>, x, %s2)
+  (%q4, %s4) = call cm_ref<B, PL>(b, pal, %q3, 12:u64<wrap>, y, %s3)
+  (%q5, %s5) = call cm_deja<B, PL>(b, pal, %q4, n, 1:u64<wrap>, c, 1:u64<wrap>, t, %s4)
+  %s6 = call cm_cierra<B>(b, %A, %q5, %s5)
+  return (%q5, %s6)
+}
+
+; El valor `n`: x · silu(y); usa también el n + 1.
+fn cm_puerta<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, x: u64<wrap>, y: u64<wrap>, n: u64<wrap>, c: u64<wrap>, t: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, 7:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_ref<B, PL>(b, pal, %q2, 11:u64<wrap>, y, %s2)
+  (%q4, %s4) = call cm_deja<B, PL>(b, pal, %q3, %n1, 1:u64<wrap>, c, 1:u64<wrap>, t, %s3)
+  %s5 = call cm_cierra<B>(b, %A, %q4, %s4)
+  (%q6, %s6) = call cm_cuenta<B, PL>(b, pal, %q4, 2:u64<wrap>, %n1, x, n, c, t, %s5)
+  return (%q6, %s6)
+}
+
+; El valor `n`: `x` entre la raíz de la media de sus cuadrados, por el vector de la `ficha`. Usa hasta el n + 5. La NPU no tiene esa norma, pero sí la que
+; resta la media y divide por la varianza: la de [x, −x] es la misma, porque su media es 0.
+fn cm_norma<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, x: u64<wrap>, n: u64<wrap>, c: u64<wrap>, t: u64<wrap>, eps: u64<wrap>, ficha: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %c2 = u64.add<wrap>(c, c)
+  %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+  %n2 = u64.add<wrap>(n, 2:u64<wrap>)
+  %n3 = u64.add<wrap>(n, 3:u64<wrap>)
+  %n4 = u64.add<wrap>(n, 4:u64<wrap>)
+  %n5 = u64.add<wrap>(n, 5:u64<wrap>)
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, 2:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_ref<B, PL>(b, pal, %q2, 11:u64<wrap>, x, %s2)
+  (%q4, %s4) = call cm_dato<B, PL>(b, pal, %q3, 12:u64<wrap>, 2:u64<wrap>, 0:u64<wrap>, 48128:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_deja<B, PL>(b, pal, %q4, %n1, 1:u64<wrap>, c, 1:u64<wrap>, t, %s4)
+  %s6 = call cm_cierra<B>(b, %A, %q5, %s5)
+  (%B0, %s7) = call cm_abre<B, PL>(b, pal, %q5, 3:u64<wrap>, %s6)
+  (%q8, %s8) = call cm_palabra<B, PL>(b, pal, %B0, 1:u64<wrap>, 4:u64<wrap>, %s7)
+  (%q9, %s9) = call cm_refs<B, PL>(b, pal, %q8, 19:u64<wrap>, x, %n1, %s8)
+  (%q10, %s10) = call cm_dato<B, PL>(b, pal, %q9, 20:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s9)
+  (%q11, %s11) = call cm_dato<B, PL>(b, pal, %q10, 21:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s10)
+  (%q12, %s12) = call cm_deja<B, PL>(b, pal, %q11, %n2, 1:u64<wrap>, %c2, 1:u64<wrap>, t, %s11)
+  %s13 = call cm_cierra<B>(b, %B0, %q12, %s12)
+  (%C, %s14) = call cm_abre<B, PL>(b, pal, %q12, 3:u64<wrap>, %s13)
+  (%q15, %s15) = call cm_palabra<B, PL>(b, pal, %C, 1:u64<wrap>, 5:u64<wrap>, %s14)
+  (%q16, %s16) = call cm_ref<B, PL>(b, pal, %q15, 11:u64<wrap>, %n2, %s15)
+  (%q17, %s17) = call cm_dato<B, PL>(b, pal, %q16, 22:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s16)
+  (%q18, %s18) = call cm_dato<B, PL>(b, pal, %q17, 23:u64<wrap>, 2:u64<wrap>, 0:u64<wrap>, eps, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s17)
+  (%q19, %s19) = call cm_deja<B, PL>(b, pal, %q18, %n3, 1:u64<wrap>, %c2, 1:u64<wrap>, t, %s18)
+  %s20 = call cm_cierra<B>(b, %C, %q19, %s19)
+  (%D, %s21) = call cm_abre<B, PL>(b, pal, %q19, 3:u64<wrap>, %s20)
+  (%q22, %s22) = call cm_palabra<B, PL>(b, pal, %D, 1:u64<wrap>, 6:u64<wrap>, %s21)
+  (%q23, %s23) = call cm_ref<B, PL>(b, pal, %q22, 11:u64<wrap>, %n3, %s22)
+  (%q24, %s24) = call cm_dato<B, PL>(b, pal, %q23, 24:u64<wrap>, 0:u64<wrap>, 4:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %s23)
+  (%q25, %s25) = call cm_dato<B, PL>(b, pal, %q24, 25:u64<wrap>, 0:u64<wrap>, 4:u64<wrap>, 1:u64<wrap>, c, 1:u64<wrap>, t, %s24)
+  (%q26, %s26) = call cm_dato<B, PL>(b, pal, %q25, 26:u64<wrap>, 1:u64<wrap>, 4:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %s25)
+  (%q27, %s27) = call cm_dato<B, PL>(b, pal, %q26, 27:u64<wrap>, 1:u64<wrap>, 4:u64<wrap>, 1:u64<wrap>, 0:u64<wrap>, 1:u64<wrap>, 1:u64<wrap>, %s26)
+  (%q28, %s28) = call cm_deja<B, PL>(b, pal, %q27, %n4, 1:u64<wrap>, c, 1:u64<wrap>, t, %s27)
+  %s29 = call cm_cierra<B>(b, %D, %q28, %s28)
+  (%q30, %s30) = call cm_peso<B, PL>(b, pal, %q28, %n5, 1:u64<wrap>, c, ficha, %s29)
+  (%q31, %s31) = call cm_cuenta<B, PL>(b, pal, %q30, 2:u64<wrap>, %n4, %n5, n, c, t, %s30)
+  return (%q31, %s31)
+}
+
+; El valor `n`: `x`, de (1, a, 1, b), cambiando `a` por `b`.
+fn cm_gira<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, x: u64<wrap>, n: u64<wrap>, a: u64<wrap>, b1: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 3:u64<wrap>, s)
+  (%q2, %s2) = call cm_palabra<B, PL>(b, pal, %A, 1:u64<wrap>, 8:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_ref<B, PL>(b, pal, %q2, 11:u64<wrap>, x, %s2)
+  (%q4, %s4) = call cm_dato<B, PL>(b, pal, %q3, 28:u64<wrap>, 0:u64<wrap>, 4:u64<wrap>, 0:u64<wrap>, 3:u64<wrap>, 2:u64<wrap>, 1:u64<wrap>, %s3)
+  (%q5, %s5) = call cm_deja<B, PL>(b, pal, %q4, n, 1:u64<wrap>, b1, 1:u64<wrap>, a, %s4)
+  %s6 = call cm_cierra<B>(b, %A, %q5, %s5)
+  return (%q5, %s6)
+}
+
+; Lo que entra o sale del modelo: `t` filas de `c` números.
+fn cm_rasgo<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, campo: u64<wrap>, n: u64<wrap>, t: u64<wrap>, c: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, campo, s)
+  (%q2, %s2) = call cm_nombre<B, PL>(b, pal, %A, 1:u64<wrap>, n, %s1)
+  (%B0, %s3) = call cm_abre<B, PL>(b, pal, %q2, 3:u64<wrap>, %s2)
+  (%C, %s4) = call cm_abre<B, PL>(b, pal, %B0, 5:u64<wrap>, %s3)
+  (%D, %s5) = call cm_abre<B, PL>(b, pal, %C, 1:u64<wrap>, %s4)
+  (%q6, %s6) = call cm_num<B, PL>(b, pal, %D, 1:u64<wrap>, %s5)
+  (%q7, %s7) = call cm_num<B, PL>(b, pal, %q6, t, %s6)
+  (%q8, %s8) = call cm_num<B, PL>(b, pal, %q7, 1:u64<wrap>, %s7)
+  (%q9, %s9) = call cm_num<B, PL>(b, pal, %q8, c, %s8)
+  %s10 = call cm_cierra<B>(b, %D, %q9, %s9)
+  (%q11, %s11) = call cm_campo<B, PL>(b, pal, %q9, 2:u64<wrap>, 65552:u64<wrap>, %s10)
+  %s12 = call cm_cierra<B>(b, %C, %q11, %s11)
+  %s13 = call cm_cierra<B>(b, %B0, %q11, %s12)
+  %s14 = call cm_cierra<B>(b, %A, %q11, %s13)
+  return (%q11, %s14)
+}
+
+; Lo que entra a la función.
+fn cm_entra<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, n: u64<wrap>, t: u64<wrap>, c: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  (%A, %s1) = call cm_abre<B, PL>(b, pal, q, 1:u64<wrap>, s)
+  (%q2, %s2) = call cm_nombre<B, PL>(b, pal, %A, 1:u64<wrap>, n, %s1)
+  (%q3, %s3) = call cm_forma<B, PL>(b, pal, %q2, 1:u64<wrap>, t, 1:u64<wrap>, c, %s2)
+  %s4 = call cm_cierra<B>(b, %A, %q3, %s3)
+  return (%q3, %s4)
+}
+
+; El modelo de un bloque: de lo que deja lo del medio de una capa a la entrada de lo del medio de la siguiente, para `t` tokens. Los valores 0 y 1 entran: el residual, por 64, y
+; `o`, lo que lee la matriz de salida. El 2 y el 3 salen: el residual después de la capa y `r`, lo que da la matriz de entrada de la siguiente. Sin `antes` no hay capa anterior: solo
+; entra el residual. Sin `sigue` no hay siguiente. El residual va por 64 porque, con los valores que tiene, los productos caerían por debajo de lo que f16 representa.
+fn cm_modelo<B, PL>(b: slice<B, mut, u8<wrap>>, pal: slice<PL, shr, u8<wrap>>, q: u64<wrap>, antes: u64<wrap>, sigue: u64<wrap>, t: u64<wrap>, dim: u64<wrap>, ff: u64<wrap>, sale: u64<wrap>, ancho: u64<wrap>, eps: u64<wrap>, s: st<B>) -> (q': u64<wrap>, s': st<B>)
+where disjoint(PL, B)
+{
+  %hay = u64.ne(antes, 0:u64<wrap>)
+  %mas = u64.ne(sigue, 0:u64<wrap>)
+  %m0 = call cm_ficha<>(antes, 0:u64<wrap>, dim, ff, sale, ancho)
+  %m1 = call cm_ficha<>(antes, 1:u64<wrap>, dim, ff, sale, ancho)
+  %m2 = call cm_ficha<>(antes, 2:u64<wrap>, dim, ff, sale, ancho)
+  %m3 = call cm_ficha<>(antes, 3:u64<wrap>, dim, ff, sale, ancho)
+  %m4 = call cm_ficha<>(antes, 4:u64<wrap>, dim, ff, sale, ancho)
+  %m5 = call cm_ficha<>(antes, 5:u64<wrap>, dim, ff, sale, ancho)
+  %m6 = call cm_ficha<>(antes, 6:u64<wrap>, dim, ff, sale, ancho)
+  %x9 = select(%hay, 23:u64<wrap>, 4:u64<wrap>)
+  (%q1, %s1) = call cm_campo<B, PL>(b, pal, q, 1:u64<wrap>, 9:u64<wrap>, s)
+  (%DE, %s2) = call cm_abre<B, PL>(b, pal, %q1, 2:u64<wrap>, %s1)
+  (%q3, %s3) = call cm_rasgo<B, PL>(b, pal, %DE, 1:u64<wrap>, 0:u64<wrap>, t, dim, %s2)
+  (%q4g, %s4g) = gamma(%hay, then = {
+    (%q5, %s5) = call cm_rasgo<B, PL>(b, pal, %q3, 1:u64<wrap>, 1:u64<wrap>, t, sale, %s3)
+    (%q6, %s6) = call cm_rasgo<B, PL>(b, pal, %q5, 10:u64<wrap>, 2:u64<wrap>, t, dim, %s5)
+    yield (%q6, %s6)
+  }, else = {
+    yield (%q3, %s3)
+  })
+  (%q7g, %s7g) = gamma(%mas, then = {
+    (%q8, %s8) = call cm_rasgo<B, PL>(b, pal, %q4g, 10:u64<wrap>, 3:u64<wrap>, t, ancho, %s4g)
+    yield (%q8, %s8)
+  }, else = {
+    yield (%q4g, %s4g)
+  })
+  %s9 = call cm_cierra<B>(b, %DE, %q7g, %s7g)
+  (%PR, %s10) = call cm_abre<B, PL>(b, pal, %q7g, 502:u64<wrap>, %s9)
+  (%q11, %s11) = call cm_campo<B, PL>(b, pal, %PR, 1:u64<wrap>, 1:u64<wrap>, %s10)
+  (%MA, %s12) = call cm_abre<B, PL>(b, pal, %q11, 2:u64<wrap>, %s11)
+  (%q13, %s13) = call cm_palabra<B, PL>(b, pal, %MA, 1:u64<wrap>, 30:u64<wrap>, %s12)
+  (%FU, %s14) = call cm_abre<B, PL>(b, pal, %q13, 2:u64<wrap>, %s13)
+  (%q15, %s15) = call cm_entra<B, PL>(b, pal, %FU, 0:u64<wrap>, t, dim, %s14)
+  (%q16g, %s16g) = gamma(%hay, then = {
+    (%q17, %s17) = call cm_entra<B, PL>(b, pal, %q15, 1:u64<wrap>, t, sale, %s15)
+    yield (%q17, %s17)
+  }, else = {
+    yield (%q15, %s15)
+  })
+  (%q18, %s18) = call cm_palabra<B, PL>(b, pal, %q16g, 2:u64<wrap>, 31:u64<wrap>, %s16g)
+  (%ES, %s19) = call cm_abre<B, PL>(b, pal, %q18, 3:u64<wrap>, %s18)
+  (%q20, %s20) = call cm_palabra<B, PL>(b, pal, %ES, 1:u64<wrap>, 31:u64<wrap>, %s19)
+  (%BL, %s21) = call cm_abre<B, PL>(b, pal, %q20, 2:u64<wrap>, %s20)
+  (%q22g, %s22g) = gamma(%hay, then = {
+    (%q23, %s23) = call cm_nombre<B, PL>(b, pal, %BL, 2:u64<wrap>, 2:u64<wrap>, %s21)
+    yield (%q23, %s23)
+  }, else = {
+    yield (%BL, %s21)
+  })
+  (%q24g, %s24g) = gamma(%mas, then = {
+    (%q25, %s25) = call cm_nombre<B, PL>(b, pal, %q22g, 2:u64<wrap>, 3:u64<wrap>, %s22g)
+    yield (%q25, %s25)
+  }, else = {
+    yield (%q22g, %s22g)
+  })
+  (%q26, %s26) = call cm_gira<B, PL>(b, pal, %q24g, 0:u64<wrap>, 4:u64<wrap>, t, dim, %s24g)
+  (%q27g, %s27g) = gamma(%hay, then = {
+    (%q28, %s28) = call cm_gira<B, PL>(b, pal, %q26, 1:u64<wrap>, 5:u64<wrap>, t, sale, %s26)
+    (%q29, %s29) = call cm_producto<B, PL>(b, pal, %q28, 5:u64<wrap>, 6:u64<wrap>, dim, sale, t, %m0, %s28)
+    (%q30, %s30) = call cm_cuenta<B, PL>(b, pal, %q29, 3:u64<wrap>, 4:u64<wrap>, 7:u64<wrap>, 8:u64<wrap>, dim, t, %s29)
+    (%q31, %s31) = call cm_norma<B, PL>(b, pal, %q30, 8:u64<wrap>, 9:u64<wrap>, dim, t, eps, %m1, %s30)
+    (%q32, %s32) = call cm_producto<B, PL>(b, pal, %q31, 9:u64<wrap>, 15:u64<wrap>, ff, dim, t, %m2, %s31)
+    (%q33, %s33) = call cm_producto<B, PL>(b, pal, %q32, 9:u64<wrap>, 17:u64<wrap>, ff, dim, t, %m3, %s32)
+    (%q34, %s34) = call cm_puerta<B, PL>(b, pal, %q33, 18:u64<wrap>, 16:u64<wrap>, 19:u64<wrap>, ff, t, %s33)
+    (%q35, %s35) = call cm_producto<B, PL>(b, pal, %q34, 19:u64<wrap>, 21:u64<wrap>, dim, ff, t, %m4, %s34)
+    (%q36, %s36) = call cm_cuenta<B, PL>(b, pal, %q35, 3:u64<wrap>, 8:u64<wrap>, 22:u64<wrap>, 23:u64<wrap>, dim, t, %s35)
+    (%q37, %s37) = call cm_gira<B, PL>(b, pal, %q36, 23:u64<wrap>, 2:u64<wrap>, dim, t, %s36)
+    yield (%q37, %s37)
+  }, else = {
+    yield (%q26, %s26)
+  })
+  (%q38g, %s38g) = gamma(%mas, then = {
+    (%q39, %s39) = call cm_norma<B, PL>(b, pal, %q27g, %x9, 24:u64<wrap>, dim, t, eps, %m5, %s27g)
+    (%q40, %s40) = call cm_producto<B, PL>(b, pal, %q39, 24:u64<wrap>, 30:u64<wrap>, ancho, dim, t, %m6, %s39)
+    (%q41, %s41) = call cm_gira<B, PL>(b, pal, %q40, 31:u64<wrap>, 3:u64<wrap>, ancho, t, %s40)
+    yield (%q41, %s41)
+  }, else = {
+    yield (%q27g, %s27g)
+  })
+  %s42 = call cm_cierra<B>(b, %BL, %q38g, %s38g)
+  %s43 = call cm_cierra<B>(b, %ES, %q38g, %s42)
+  %s44 = call cm_cierra<B>(b, %FU, %q38g, %s43)
+  %s45 = call cm_cierra<B>(b, %MA, %q38g, %s44)
+  %s46 = call cm_cierra<B>(b, %PR, %q38g, %s45)
+  return (%q38g, %s46)
+}

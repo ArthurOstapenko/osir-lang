@@ -1,0 +1,15 @@
+module example.residual v1
+
+pipeline encode = graph(32) {
+    a = layernorm(x)
+    b = add(gelu(a),x)
+    y = layernorm(b)
+    output(y)
+}
+
+pipeline classify = graph(32) {
+    a = layernorm(x)
+    v = add(relu(a),x)
+    y = softmax(v)
+    output(y)
+}

@@ -1,0 +1,27 @@
+module example.params v1
+tensor linear = contract_tensor(specialize(4,4), f32)
+pipeline reference = graph(4) {
+    proj = linear(x)
+    shifted = bias(proj)
+    norm = layernorm(shifted)
+    act = gelu(norm)
+    output(act)
+}
+
+schedule use_prefix { reuse(prefix,4096,28) }
+pipeline prefix using use_prefix = graph(4) {
+    proj = linear(x)
+    shifted = bias(proj)
+    norm = layernorm(shifted)
+    act = gelu(norm)
+    output(act)
+}
+
+schedule use_edits { reuse(incremental,4096,28) }
+pipeline edits using use_edits = graph(4) {
+    proj = linear(x)
+    shifted = bias(proj)
+    norm = layernorm(shifted)
+    act = gelu(norm)
+    output(act)
+}

@@ -1,0 +1,11 @@
+module example.resources v1
+schedule local { reuse(buffers) }
+schedule pipeline_fused { reuse(scalars) }
+workload requests { rows(1,128,4096,129,1) }
+schedule small { autotune(algorithms(local,pipeline_fused),workload(requests),objective(binary_size)) }
+schedule reduced { autotune(algorithms(local,pipeline_fused),workload(requests),objective(peak_memory)) }
+strategy measured { explore(local,pipeline_fused) workload(requests) cost(energy) verify(exact) }
+stage chain(v) = mul(add(sub(mul(add(v,v),v),v),v),v)
+pipeline compact using small = graph(8) { y = chain(x) output(y) }
+pipeline memory using reduced = graph(8) { y = chain(x) output(y) }
+pipeline power using measured = graph(8) { y = chain(x) output(y) }

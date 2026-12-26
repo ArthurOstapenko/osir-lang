@@ -1,0 +1,57 @@
+{
+  "osir_package": 1,
+  "name": "osir-llm-cluster",
+  "version": "1.0.0",
+  "description": "osir-llm con Glimmer repartido entre varios equipos de una red propia, según lo rápido que va cada uno, su memoria y la latencia (osirc install ploybot-ai/osir-lang/engine/cluster)",
+  "programs": [
+    {
+      "name": "osir-llm-cluster",
+      "osir": [
+        "../../lib/texto/json.osir",
+        "../../lib/texto/unicode.osir",
+        "../../lib/texto/tokens.osir",
+        "../../lib/llm/plantilla.osir",
+        "../../lib/red/http.osir",
+        "../../lib/llm/api.osir",
+        "../../lib/llm/gemv.osir",
+        "../../lib/llm/gguf.osir",
+        "../../lib/llm/gguf_matriz.osir",
+        "../../lib/llm/decode.osir",
+        "../../lib/llm/qwen35.osir",
+        "../../lib/llm/edicion.osir",
+        "../../lib/llm/qwen4.osir",
+        "../../lib/llm/bloque.osir",
+        "../../lib/llm/gemv_e16.osir",
+        "../../lib/llm/pasada.osir",
+        "../../lib/llm/paso_qwen35.osir",
+        "../../lib/llm/paso_qwen4.osir",
+        "../../lib/llm/paso_glimmer.osir",
+        "../../lib/llm/paso_dflash.osir",
+        "../../lib/llm/borrador.osir",
+        "../../lib/llm/elige.osir",
+        "../../lib/llm/vuelta.osir",
+        "../../lib/llm/pesos.osir",
+        "../../lib/llm/gguf_lee.osir",
+        "../../lib/llm/safetensors_lee.osir",
+        "../../lib/llm/pesos_lee.osir",
+        "../../lib/llm/cuantiza.osir",
+        "../../lib/llm/calculadora.osir",
+        "../../lib/llm/parche.osir",
+        "../../lib/llm/paginas.osir",
+        "../../lib/llm/servidor.osir",
+        "../../lib/llm/servidor_qwen4.osir",
+        "../../lib/llm/onnx_lee.osir",
+        "../../lib/red/nodos.osir",
+        "../../lib/red/reparto.osir",
+        "../../lib/llm/reparte_glimmer.osir",
+        "../../lib/llm/reparte_mide.osir",
+        "../../lib/llm/modelos.osir"
+      ],
+      "overrides": [
+        "../../lib/llm/servidor_cluster.osir"
+      ],
+      "threads": "auto",
+      "target": "auto"
+    }
+  ]
+}

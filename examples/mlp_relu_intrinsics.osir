@@ -1,0 +1,26 @@
+module neural.mlp v1
+
+; Dos capas densas sin sesgo. Los dos resultados son observables.
+; W1 tiene forma [len(hidden), len(x)] y W2 [len(out), len(hidden)].
+fn mlp_relu<X, W1, H, W2, Y>(
+  x: slice<X, shr, f32<ieee754>>,
+  w1: slice<W1, shr, f32<ieee754>>,
+  hidden: slice<H, mut, f32<ieee754>>,
+  w2: slice<W2, shr, f32<ieee754>>,
+  out: slice<Y, mut, f32<ieee754>>,
+  sx: st<X>, sw1: st<W1>, sh: st<H>, sw2: st<W2>, sy: st<Y>
+) -> (sx': st<X>, sw1': st<W1>, sh': st<H>, sw2': st<W2>, sy': st<Y>)
+where
+  disjoint(X, H), disjoint(W1, H), disjoint(W2, H),
+  disjoint(H, Y), disjoint(X, Y), disjoint(W1, Y), disjoint(W2, Y)
+{
+  %d = slice.len(x)
+  %h = slice.len(hidden)
+  %n = slice.len(out)
+
+  (%sx1, %sw11, %sh1) = call osir.batch_dot_f32<X, W1, H>(x, w1, hidden, %d, %h, sx, sw1, sh)
+  %sh2 = call osir.relu_f32<H>(hidden, %sh1)
+  (%sh3, %sw21, %sy1) = call osir.batch_dot_f32<H, W2, Y>(hidden, w2, out, %h, %n, %sh2, sw2, sy)
+  %sy2 = call osir.relu_f32<Y>(out, %sy1)
+  return (%sx1, %sw11, %sh3, %sw21, %sy2)
+}

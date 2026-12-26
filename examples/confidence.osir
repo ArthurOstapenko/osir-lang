@@ -1,0 +1,12 @@
+module example.units v1
+quantities balance : f64 {
+  %boxes = quantity(boxes, box)
+  %rate = quantity(rate, likely(pen / box, 0.8, unknown, 0.2))
+  %sold = quantity(sold, pen)
+  %total = step(mul, %boxes, %rate, pen)
+  %left = step(sub, %total, %sold)
+  relation(groups, %total, %boxes, %rate, 0.8)
+  relation(remaining, %left, %total, %sold, 0.9)
+  confidence(0.75)
+  output(%left, pen)
+}

@@ -1,0 +1,53 @@
+module vision.pipeline v1
+
+; Pipeline de preprocesamiento de señal/imagen de 2 etapas escrito por IA/usuario:
+;   Etapa 1: normalización lineal  `tmp[i] = (x[i] - mean) * inv_std`
+;   Etapa 2: ajuste de contraste   `out[i] = tmp[i] * gain + bias`
+;
+; `tmp` es un parámetro `mut` visible para el llamador, que puede leerlo después de la
+; llamada: por eso `osir-opt` NO fusiona estos dos `par_map` (dejar de escribir `tmp`
+; cambiaría la semántica). La fusión solo se aplica cuando el intermedio es un buffer
+; local `region.alloc` sin otros usos; ver `fusion_through_local_buffer_is_sound_and_runs`
+; en `crates/osirc/tests/regressions.rs`.
+
+fn preprocess_2stage<R_in, R_tmp, R_out>(
+  x:       slice<R_in,  shr, f64<ieee754>>,
+  tmp:     slice<R_tmp, mut, f64<ieee754>>,
+  out:     slice<R_out, mut, f64<ieee754>>,
+  mean:    f64<ieee754>,
+  inv_std: f64<ieee754>,
+  gain:    f64<ieee754>,
+  bias:    f64<ieee754>,
+  s_in:    st<R_in>,
+  s_tmp:   st<R_tmp>,
+  s_out:   st<R_out>
+) -> (s_in': st<R_in>, s_tmp': st<R_tmp>, s_out': st<R_out>)
+where
+  disjoint(R_in, R_tmp),
+  disjoint(R_tmp, R_out),
+  disjoint(R_in, R_out),
+  len(x) == len(tmp),
+  len(tmp) == len(out)
+{
+  ; Etapa 1: normalización -> buffer intermedio `tmp`
+  (%s_in1, %s_tmp1) = par_map<R_in, R_tmp>(
+    in = (x, s_in),
+    out = (tmp, s_tmp)
+  ) |%i, %px| {
+    %centered = f64.sub<reassoc(ulp=4)>(%px, mean)
+    %normed   = f64.mul<reassoc(ulp=4)>(%centered, inv_std)
+    yield %normed
+  }
+
+  ; Etapa 2: contraste + sesgo `tmp` -> `out`
+  (%s_tmp2, %s_out1) = par_map<R_tmp, R_out>(
+    in = (tmp, %s_tmp1),
+    out = (out, s_out)
+  ) |%j, %t| {
+    %scaled = f64.mul<reassoc(ulp=4)>(%t, gain)
+    %final  = f64.add<reassoc(ulp=4)>(%scaled, bias)
+    yield %final
+  }
+
+  return (%s_in1, %s_tmp2, %s_out1)
+}

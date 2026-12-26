@@ -1,0 +1,60 @@
+module ejemplo.en_la_gpu v1
+
+; Un núcleo con valores de todas las clases, para contar dentro de la GPU:
+;
+;   OSIR_GPU_PERCENT=100 osirc observe --target=auto '--count=varios:%grande,varios:%signo,varios:%r' examples/observa/en_la_gpu.osir
+;
+; Con `--target=cpu` tienen que salir las mismas cuentas.
+fn varios<X, Y>(x: slice<X, shr, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y), len(x) == len(y)
+{
+  %sy1 = par_for<Y>(out = (y, sy)) |%i| {
+    %grande = u64.mul<wrap>(%i, 6000000007:u64<wrap>)
+    %a = cast<i64<wrap>>(%i)
+    %signo = i64.sub<wrap>(%a, 1500:i64<wrap>)
+    %tres = i64.mul<wrap>(%signo, 3000000:i64<wrap>)
+    %v = f32.mul<ieee754>(x[%i], 1.0:f32<ieee754>)
+    %r = f32.mul<ieee754>(%v, -0.75:f32<ieee754>)
+    %raiz = f32.sqrt<ieee754>(%r)
+    %inv = f32.div<ieee754>(1.0:f32<ieee754>, %v)
+    %par = u64.and(%i, 3:u64<wrap>)
+    %si = u64.eq(%par, 0:u64<wrap>)
+    %s = fold<+, f32<ieee754>>(0..%par, init = 0.0:f32<ieee754>) |%j| {
+      %w = f32.mul<ieee754>(%v, 0.5:f32<ieee754>)
+      yield %w
+    }
+    %t = select(%si, %r, %s)
+    %z = f32.add<ieee754>(%t, %inv)
+    %z2 = f32.add<ieee754>(%z, %raiz)
+    %gr = cast<f32<ieee754>>(%grande)
+    %tr = cast<f32<ieee754>>(%tres)
+    %z3 = f32.add<ieee754>(%z2, %gr)
+    %z4 = f32.add<ieee754>(%z3, %tr)
+    yield %z4
+  }
+  return (%sy1)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sa: st<A>, w: st<world>) -> (code: u32<wrap>, sa': st<A>, w': st<world>) {
+  (%x, %sx) = region.alloc<X>(5000:u64<wrap>, f32<ieee754>)
+  (%y, %sy) = region.alloc<Y>(5000:u64<wrap>, f32<ieee754>)
+  %sx0 = par_for<X>(out = (%x, %sx)) |%i| {
+    %fi = cast<f32<ieee754>>(%i)
+    %fj = f32.sub<ieee754>(%fi, 100.0:f32<ieee754>)
+    yield %fj
+  }
+  (%f, %sf) = region.freeze<X -> F>(%x, %sx0)
+  %sy1 = call varios<F, Y>(%f, %y, %sy)
+  ; Otra vez, con números más pequeños y más grandes.
+  (%v, %sv) = region.alloc<V>(5000:u64<wrap>, f32<ieee754>)
+  %sv0 = par_for<V>(out = (%v, %sv)) |%i| {
+    %d = f32.mul<ieee754>(%f[%i], 3.0:f32<ieee754>)
+    yield %d
+  }
+  (%g, %sg) = region.freeze<V -> G>(%v, %sv0)
+  %sy2 = call varios<G, Y>(%g, %y, %sy1)
+  %w1 = region.escape(F -> world, %sf, w)
+  %w2 = region.escape(G -> world, %sg, %w1)
+  %w3 = region.escape(Y -> world, %sy2, %w2)
+  return (0:u32<wrap>, sa, %w3)
+}

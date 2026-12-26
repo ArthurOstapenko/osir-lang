@@ -1,0 +1,3304 @@
+module osir.llm.paginas v1
+
+; La memoria de la GPU de las conversaciones de Glimmer, por páginas: lo mismo que engine/paginas_gpu.py y lo que hacen con él lote_gpu.py, dflash_gpu.py y sirve.py.
+; Sin páginas cada conversación ocupa en la tarjeta, desde que se abre, todo lo que podría llegar a escribir. Con ellas pide memoria según escribe, y las que
+; empiezan igual ven las mismas páginas en vez de una copia cada una. Son los mismos bits. Hace falta CUDA con memoria virtual, Glimmer y --atras; si no, o si no
+; compensa, `e[96]` es 0 y todo sigue como sin este fichero. OSIR_PAGINAS=0 las apaga.
+;
+; - Las capas sin ventana lo guardan todo, seguido. De esas, las páginas se ponen al ir a escribirlas y se comparten desde el principio; la que vaya a escribir en
+;   una compartida pide antes la suya.
+; - Las capas con ventana, y las del borrador, van en anillos: la posición p y la p + vuelta caen en el mismo sitio, y se ven dos veces seguidas, en la tarjeta y en
+;   el host, para que una tanda no se corte. Sus páginas están puestas desde el principio, y al cerrar una conversación se quedan para la siguiente.
+; - A cada conversación en marcha se le promete lo que le falta hasta su límite, así que no se queda sin memoria a mitad de una respuesta. Si no hay para una
+;   petición, se cierran guardadas, de la más antigua a la más nueva; si no basta, la petición espera a que acabe otra, y las siguientes detrás de ella.
+; - De los principios guardados, solo uno está en la tarjeta, y las conversaciones que parten de él lo ven allí. Los demás, en el host.
+; - Con `--ram MIB`, una guardada que se cierra para hacer sitio se copia antes en el host, y su turno siguiente la vuelve a subir en vez de releerla. Son sitios como los
+;   de los principios, detrás de ellos: `e[82]`. Se cuenta como si cada conversación, también las de la tarjeta, ocupara en el host el contexto entero.
+;
+; `e[128]`, los MiB de `--ram`; 129 y 130, cuántas se han dormido y despertado; 131, 1 + el sitio de la dormida de la que parte la que va a entrar, o 0, y 132 desde
+; qué posición. 82, cuántas pueden dormir.
+; `e`, de 96 en adelante (de Python, `Paginas`, `EnGPU` y lo que mide todo):
+;    96 bytes de una página; 0, sin páginas     97 páginas que hay               98 prometidas                    99 dónde empiezan en `cac` los libros
+;   100 posiciones de un anillo                101 la mayor ventana             102 zonas seguidas por conversación (claves y valores de cada capa)
+;   103 zonas en anillo                        104 páginas de esos anillos      105 las de los del borrador       106 1 + el principio que está en la tarjeta, o 0
+;   107 1 + el que se quitó por falta de sitio 108 veces seguidas que se ha partido de otro                       109 1 si ha acabado alguna conversación
+;   110 1 + la conexión de la petición que espera sitio                         111 `e[30]` sin páginas           112 a 114 dónde están `kv`, `dk` y `e`
+;   115 bytes de una posición                  116 la primera capa con ventana  118 anillos del borrador          119 bytes de cada uno
+;   120 a 123 para lo que devuelve C           124 y 125 el hueco de la que va a entrar y desde dónde sigue       127 siempre 0: un texto vacío para C
+;   126 1 si la tarjeta tiene su propia memoria: de los logits se traen solo los trozos que mira la CPU
+; `gd[15]`: las posiciones de un anillo del borrador, o 0.
+;
+; El libro de cada conversación o principio, LIBRO números en `cac` desde `e[99]`: 0 si está abierto, 1 cuántas páginas comparte de cada zona seguida, 2 cuántas tiene
+; puestas, 3 las prometidas, 4 hasta qué posición puede llegar (de un principio, las que sabe), 5 si tiene puestos sus anillos, 6 si el host tiene lo que sabe (de un
+; principio) y 7 si ya se le quitó lo prometido al guardarla. Detrás de los libros, dos por zona: dónde empieza en la memoria de cada conversación y si es un anillo.
+
+foreign "C" fn osir_rt_paginas(n: u64<wrap>, grano: u64<wrap>, libres: u64<wrap>, w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_paginas(p: u64<wrap>, n: u64<wrap>, anillo: u64<wrap>, w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_ocupa(p: u64<wrap>, n: u64<wrap>, w: st<world>) -> (i32<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_comparte(a: u64<wrap>, de: u64<wrap>, n: u64<wrap>, w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_olvida(p: u64<wrap>, w: st<world>) -> (st<world>)
+foreign "C" fn osir_rt_residentes_suben(w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn osir_rt_residente_suelta(p: u64<wrap>, w: st<world>) -> (st<world>)
+foreign "C" fn memset(x: slice<world, mut, u8<wrap>>, n: u64<wrap>, w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn mmap(d: u64<wrap>, n: u64<wrap>, prot: i32<wrap>, como: i32<wrap>, fd: i32<wrap>, de: u64<wrap>, w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn syscall(n: u64<wrap>, a: u64<wrap>, b: u64<wrap>, w: st<world>) -> (u64<wrap>, st<world>)
+foreign "C" fn ftruncate(fd: i32<wrap>, n: u64<wrap>, w: st<world>) -> (i32<wrap>, st<world>)
+
+; --- Cuentas
+; Las conversaciones, los principios y las que duermen en el host.
+fn hj_cuantas<E>(e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(e[41:u64<wrap>])
+  %n_2 = u64.add<wrap>(%n, 4:u64<wrap>)
+  %n_3 = cast<u64<wrap>>(e[82:u64<wrap>])
+  %n_4 = u64.add<wrap>(%n_2, %n_3)
+  return (%n_4)
+}
+
+; ¿Se le guarda a cada conversación toda su memoria en la tarjeta, de una vez, al abrirla?
+fn hj_fija<E>(e: slice<E, shr, u64<wrap>>) -> (si: bool)
+{
+  %si = cast<u64<wrap>>(e[8:u64<wrap>])
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  %si_5 = gamma(%si_2, then = {
+    %si_3 = cast<u64<wrap>>(e[96:u64<wrap>])
+    %si_4 = u64.eq(%si_3, 0:u64<wrap>)
+    yield %si_4
+  }, else = {
+    yield false
+  })
+  return (%si_5)
+}
+
+fn hj_resta<>(a: u64<wrap>, b: u64<wrap>) -> (r: u64<wrap>)
+{
+  %r = u64.gt(a, b)
+  %r_2 = u64.sub<wrap>(a, b)
+  %r_3 = select(%r, %r_2, 0:u64<wrap>)
+  return (%r_3)
+}
+
+; Las páginas en las que caben `pos` posiciones, y las que llenan enteras.
+fn hj_hojas<E>(pos: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(e[115:u64<wrap>])
+  %n_2 = u64.mul<wrap>(pos, %n)
+  %n_3 = cast<u64<wrap>>(e[96:u64<wrap>])
+  %n_4 = u64.add<wrap>(%n_2, %n_3)
+  %n_5 = u64.sub<wrap>(%n_4, 1:u64<wrap>)
+  %n_6 = cast<u64<wrap>>(e[96:u64<wrap>])
+  %n_7 = u64.div<wrap>(%n_5, %n_6)
+  return (%n_7)
+}
+
+fn hj_enteras<E>(pos: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(e[115:u64<wrap>])
+  %n_2 = u64.mul<wrap>(pos, %n)
+  %n_3 = cast<u64<wrap>>(e[96:u64<wrap>])
+  %n_4 = u64.div<wrap>(%n_2, %n_3)
+  return (%n_4)
+}
+
+fn hj_libro<E>(j: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (l: u64<wrap>)
+{
+  %l = cast<u64<wrap>>(e[99:u64<wrap>])
+  %l_2 = u64.mul<wrap>(16:u64<wrap>, j)
+  %l_3 = u64.add<wrap>(%l, %l_2)
+  return (%l_3)
+}
+
+; Las páginas de una conversación que llegue a la posición `hasta` y comparta `comunes` páginas de cada zona seguida.
+fn hj_pide<E>(hasta: u64<wrap>, comunes: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(e[104:u64<wrap>])
+  %n_2 = cast<u64<wrap>>(e[105:u64<wrap>])
+  %n_3 = u64.add<wrap>(%n, %n_2)
+  %n_4 = cast<u64<wrap>>(e[102:u64<wrap>])
+  %a = call hj_hojas<E>(hasta, e)
+  %n_5 = call hj_resta(%a, comunes)
+  %n_6 = u64.mul<wrap>(%n_4, %n_5)
+  %n_7 = u64.add<wrap>(%n_3, %n_6)
+  return (%n_7)
+}
+
+; La zona h de la conversación j: las claves o los valores de una capa. Dónde empieza en `kv` y si es un anillo.
+fn hj_zona<E, CAC>(j: u64<wrap>, h: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (p: u64<wrap>, anillo: bool)
+{
+  %t = cast<u64<wrap>>(e[99:u64<wrap>])
+  %t_3 = call hj_cuantas<E>(e)
+  %t_4 = u64.mul<wrap>(16:u64<wrap>, %t_3)
+  %t_5 = u64.add<wrap>(%t, %t_4)
+  %t_6 = u64.mul<wrap>(2:u64<wrap>, h)
+  %t_7 = u64.add<wrap>(%t_5, %t_6)
+  %p = cast<u64<wrap>>(e[30:u64<wrap>])
+  %p_2 = u64.mul<wrap>(j, %p)
+  %p_3 = cast<u64<wrap>>(cac[%t_7])
+  %p_4 = u64.add<wrap>(%p_2, %p_3)
+  %anillo = u64.add<wrap>(%t_7, 1:u64<wrap>)
+  %anillo_2 = cast<u64<wrap>>(cac[%anillo])
+  %anillo_3 = u64.ne(%anillo_2, 0:u64<wrap>)
+  return (%p_4, %anillo_3)
+}
+
+; Lo que hay en ella de una que ha leído `n` posiciones, si sus anillos guardan desde `desde`.
+fn hj_tramo<E, CAC>(j: u64<wrap>, h: u64<wrap>, desde: u64<wrap>, n: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (de: u64<wrap>, m: u64<wrap>, anillo: bool)
+{
+  (%p, %anillo) = call hj_zona<E, CAC>(j, h, e, cac)
+  %f = cast<u64<wrap>>(e[39:u64<wrap>])
+  %m = u64.mul<wrap>(n, %f)
+  (%de_5, %m_4) = gamma(%anillo, then = {
+    %de = cast<u64<wrap>>(e[100:u64<wrap>])
+    %de_2 = u64.rem<wrap>(desde, %de)
+    %de_3 = u64.mul<wrap>(%de_2, %f)
+    %de_4 = u64.add<wrap>(%p, %de_3)
+    %m_2 = call hj_resta(n, desde)
+    %m_3 = u64.mul<wrap>(%m_2, %f)
+    yield (%de_4, %m_3)
+  }, else = {
+    yield (%p, %m)
+  })
+  return (%de_5, %m_4, %anillo)
+}
+
+; Desde qué posición cuenta un anillo del borrador que empieza en `base`: donde empieza esa vuelta.
+fn hj_cero<GD>(base: u64<wrap>, gd: slice<GD, shr, u64<wrap>>) -> (p: u64<wrap>)
+{
+  %p = cast<u64<wrap>>(gd[15:u64<wrap>])
+  %p_2 = u64.eq(%p, 0:u64<wrap>)
+  %p_7 = gamma(%p_2, then = {
+    yield base
+  }, else = {
+    %p_3 = cast<u64<wrap>>(gd[15:u64<wrap>])
+    %p_4 = u64.div<wrap>(base, %p_3)
+    %p_5 = cast<u64<wrap>>(gd[15:u64<wrap>])
+    %p_6 = u64.mul<wrap>(%p_4, %p_5)
+    yield %p_6
+  })
+  return (%p_7)
+}
+
+; En `dk`, la posición `base` del anillo h del borrador en la conversación j.
+fn hj_suyo<E, GD>(j: u64<wrap>, h: u64<wrap>, base: u64<wrap>, e: slice<E, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>) -> (de: u64<wrap>)
+{
+  %de = cast<u64<wrap>>(e[118:u64<wrap>])
+  %de_2 = u64.mul<wrap>(j, %de)
+  %de_3 = u64.add<wrap>(%de_2, h)
+  %de_4 = cast<u64<wrap>>(e[119:u64<wrap>])
+  %de_5 = u64.mul<wrap>(%de_3, %de_4)
+  %de_6 = cast<u64<wrap>>(gd[15:u64<wrap>])
+  %de_7 = u64.rem<wrap>(base, %de_6)
+  %de_8 = cast<u64<wrap>>(gd[2:u64<wrap>])
+  %de_9 = u64.mul<wrap>(%de_7, %de_8)
+  %de_10 = u64.add<wrap>(%de_5, %de_9)
+  return (%de_10)
+}
+
+; La primera posición que guardan los anillos de la conversación j.
+fn hj_primera<E, CAC>(j: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (p: u64<wrap>)
+{
+  %p = cast<u64<wrap>>(e[103:u64<wrap>])
+  %p_2 = u64.ne(%p, 0:u64<wrap>)
+  %p_10 = gamma(%p_2, then = {
+    %p_3 = cast<u64<wrap>>(e[40:u64<wrap>])
+    %p_4 = u64.mul<wrap>(j, %p_3)
+    %p_5 = cast<u64<wrap>>(e[116:u64<wrap>])
+    %p_6 = u64.add<wrap>(%p_4, %p_5)
+    %p_7 = u64.mul<wrap>(3:u64<wrap>, %p_6)
+    %p_8 = u64.add<wrap>(%p_7, 2:u64<wrap>)
+    %p_9 = cast<u64<wrap>>(cac[%p_8])
+    yield %p_9
+  }, else = {
+    yield 0:u64<wrap>
+  })
+  return (%p_10)
+}
+
+; Dónde empieza cada caché de la conversación j, contando desde la posición 0, si en los anillos la primera de su vuelta es `cero`. `primera`, la que guardan.
+fn hj_puntos<E, CAC>(j: u64<wrap>, cero: u64<wrap>, primera: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, scac: st<CAC>) -> (scac': st<CAC>)
+where disjoint(E, CAC)
+{
+  %v = cast<u64<wrap>>(e[40:u64<wrap>])
+  %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+  %scac_6 = theta_while(max = %v_2, init = scac) |%h, %scac_2| {
+    (%p, %anillo, %scac_3) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%scac_2)
+    %o = cast<u64<wrap>>(e[40:u64<wrap>])
+    %o_2 = u64.mul<wrap>(j, %o)
+    %o_3 = u64.div<wrap>(%h, 2:u64<wrap>)
+    %o_4 = u64.add<wrap>(%o_2, %o_3)
+    %o_5 = u64.mul<wrap>(3:u64<wrap>, %o_4)
+    %i = u64.rem<wrap>(%h, 2:u64<wrap>)
+    %i_2 = u64.add<wrap>(%o_5, %i)
+    %v_6 = gamma(%anillo, then = {
+      %v_3 = cast<u64<wrap>>(e[39:u64<wrap>])
+      %v_4 = u64.mul<wrap>(cero, %v_3)
+      %v_5 = u64.sub<wrap>(%p, %v_4)
+      yield %v_5
+    }, else = {
+      yield %p
+    })
+    %scac_4 = store<CAC>(cac, %i_2, %v_6, %scac_3)
+    %i_3 = u64.add<wrap>(%o_5, 2:u64<wrap>)
+    %v_7 = select(%anillo, primera, 0:u64<wrap>)
+    %scac_5 = store<CAC>(cac, %i_3, %v_7, %scac_4)
+    yield (continue = true, next_acc = %scac_5)
+  }
+  return (%scac_6)
+}
+
+; --- Las páginas
+; Pregunta por la reserva: quedan en `e` lo que mide una página y cuántas no usa nadie. Con `n`, pide antes esos bytes. Da cuántas hay.
+fn hj_mira<E>(n: u64<wrap>, e: slice<E, mut, u64<wrap>>, se: st<E>, w: st<world>) -> (hay: u64<wrap>, se': st<E>, w': st<world>)
+{
+  (%a, %se_2) = load<E>(e, 114:u64<wrap>, se)
+  %a_2 = u64.add<wrap>(%a, 960:u64<wrap>)
+  (%a_3, %se_3) = load<E>(e, 114:u64<wrap>, %se_2)
+  %a_4 = u64.add<wrap>(%a_3, 968:u64<wrap>)
+  (%hay, %w_2) = foreign.call "C" osir_rt_paginas(n, %a_2, %a_4, w)
+  (%a_5, %se_4) = load<E>(e, 114:u64<wrap>, %se_3)
+  %a_6 = u64.add<wrap>(%a_5, 960:u64<wrap>)
+  %z = slice.sub(e, 122:u64<wrap>, 2:u64<wrap>)
+  (%se_5, %w_3) = call hj_copia64<E>(%a_6, %z, %se_4, %w_2)
+  return (%hay, %se_5, %w_3)
+}
+
+fn hj_copia64<Y>(p: u64<wrap>, y: slice<Y, mut, u64<wrap>>, sy: st<Y>, w: st<world>) -> (sy': st<Y>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%v, %srv) = region.view<Y -> RV, u8<wrap>>(y, sy)
+  (%srv_2, %w_2) = call pr_copia<RV>(p, %v, %srv, %w0)
+  %sy_2 = region.unview<RV -> Y>(%srv_2)
+  return (%sy_2, %w_2)
+}
+
+; Las que se pueden dar: las que no son de nadie ni están prometidas, y las de los anillos que esperan a otra conversación.
+fn hj_hay<E, CAC>(e: slice<E, mut, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>, se: st<E>, w: st<world>) -> (n: u64<wrap>, se': st<E>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%v, %se_2, %w_2) = call hj_mira<E>(0:u64<wrap>, e, se, w)
+  (%a, %se_3) = load<E>(e, 123:u64<wrap>, %se_2)
+  (%a_2, %se_4) = load<E>(e, 98:u64<wrap>, %se_3)
+  %n = call hj_resta(%a, %a_2)
+  (%v_2, %se_5) = load<E>(e, 41:u64<wrap>, %se_4)
+  %v_3 = u64.add<wrap>(%v_2, 4:u64<wrap>)
+  (%n_8, %se_11) = theta_while(max = %v_3, init = (%n, %se_5)) |%j, (%n_2, %se_6)| {
+    (%l, %se_7) = call hj_libro<E>(%j, e) lend(%se_6)
+    %si = cast<u64<wrap>>(cac[%l])
+    %si_2 = u64.eq(%si, 0:u64<wrap>)
+    %si_6 = gamma(%si_2, then = {
+      %si_3 = u64.add<wrap>(%l, 5:u64<wrap>)
+      %si_4 = cast<u64<wrap>>(cac[%si_3])
+      %si_5 = u64.ne(%si_4, 0:u64<wrap>)
+      yield %si_5
+    }, else = {
+      yield false
+    })
+    (%n_7, %se_10) = gamma(%si_6, then = {
+      (%n_3, %se_8) = load<E>(e, 104:u64<wrap>, %se_7)
+      %n_4 = u64.add<wrap>(%n_2, %n_3)
+      (%n_5, %se_9) = load<E>(e, 105:u64<wrap>, %se_8)
+      %n_6 = u64.add<wrap>(%n_4, %n_5)
+      yield (%n_6, %se_9)
+    }, else = {
+      yield (%n_2, %se_7)
+    })
+    yield (continue = true, next_n_2 = %n_7, next_se_6 = %se_10)
+  }
+  return (%n_8, %se_11, %w_2)
+}
+
+; Una zona, por su dirección: quita de la tarjeta lo que tenga, sin traerlo; la prepara para ir por páginas, y le pone las que tapan sus `n` primeros bytes.
+fn hj_quita_zona<>(d: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  %w_2 = foreign.call "C" osir_rt_residente_olvida(d, w)
+  %w_3 = foreign.call "C" osir_rt_residente_suelta(d, %w_2)
+  return (%w_3)
+}
+
+fn hj_pon_zona<>(d: u64<wrap>, n: u64<wrap>, anillo: u64<wrap>, w: st<world>) -> (mal: u64<wrap>, w': st<world>)
+{
+  (%mal, %w_2) = foreign.call "C" osir_rt_residente_paginas(d, n, anillo, w)
+  %v = cast<u32<wrap>>(%mal)
+  %v_2 = cast<u64<wrap>>(%v)
+  return (%v_2, %w_2)
+}
+
+fn hj_ocupa<>(d: u64<wrap>, n: u64<wrap>, w: st<world>) -> (mal: u64<wrap>, w': st<world>)
+{
+  (%mal, %w_2) = foreign.call "C" osir_rt_residente_ocupa(d, n, w)
+  %v = cast<u32<wrap>>(%mal)
+  %v_2 = cast<u64<wrap>>(%v)
+  return (%v_2, %w_2)
+}
+
+; Quita de la tarjeta los anillos del hueco j.
+fn hj_sin_anillos<E, CAC>(j: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, scac: st<CAC>, w: st<world>) -> (scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  %l = call hj_libro<E>(j, e)
+  %si = u64.add<wrap>(%l, 5:u64<wrap>)
+  (%si_2, %scac_2) = load<CAC>(cac, %si, scac)
+  %si_3 = u64.ne(%si_2, 0:u64<wrap>)
+  (%scac_7, %w_9) = gamma(%si_3, then = {
+    %v = cast<u64<wrap>>(e[40:u64<wrap>])
+    %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+    (%scac_5, %w_5) = theta_while(max = %v_2, init = (%scac_2, w)) |%h, (%scac_3, %w_2)| {
+      (%p, %anillo, %scac_4) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%scac_3)
+      %w_4 = gamma(%anillo, then = {
+        %a = cast<u64<wrap>>(e[112:u64<wrap>])
+        %a_2 = u64.mul<wrap>(2:u64<wrap>, %p)
+        %a_3 = u64.add<wrap>(%a, %a_2)
+        %w_3 = call hj_quita_zona(%a_3, %w_2)
+        yield %w_3
+      }, else = {
+        yield %w_2
+      })
+      yield (continue = true, next_scac_3 = %scac_4, next_w_2 = %w_4)
+    }
+    %v_3 = cast<u64<wrap>>(e[118:u64<wrap>])
+    %w_8 = theta_while(max = %v_3, init = %w_5) |%h_2, %w_6| {
+      %a_4 = cast<u64<wrap>>(e[113:u64<wrap>])
+      %a_5 = cast<u64<wrap>>(e[118:u64<wrap>])
+      %a_6 = u64.mul<wrap>(j, %a_5)
+      %a_7 = u64.add<wrap>(%a_6, %h_2)
+      %a_8 = u64.mul<wrap>(2:u64<wrap>, %a_7)
+      %a_9 = cast<u64<wrap>>(e[119:u64<wrap>])
+      %a_10 = u64.mul<wrap>(%a_8, %a_9)
+      %a_11 = u64.add<wrap>(%a_4, %a_10)
+      %w_7 = call hj_quita_zona(%a_11, %w_6)
+      yield (continue = true, next_acc = %w_7)
+    }
+    %i = u64.add<wrap>(%l, 5:u64<wrap>)
+    %scac_6 = store<CAC>(cac, %i, 0:u64<wrap>, %scac_5)
+    yield (%scac_6, %w_8)
+  }, else = {
+    yield (%scac_2, w)
+  })
+  return (%scac_7, %w_9)
+}
+
+; Que queden `n` libres. Si no las hay, cuántas faltan, sin haber cambiado nada.
+fn hj_aparta<E, CAC>(n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (faltan: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%hay, %se_2, %w_2, %scac_2) = call hj_hay<E, CAC>(e, cac, se, w) lend(scac)
+  %faltan = call hj_resta(n, %hay)
+  %si = u64.eq(%faltan, 0:u64<wrap>)
+  (%se_14, %scac_10, %w_8) = gamma(%si, then = {
+    (%v, %se_3) = load<E>(e, 41:u64<wrap>, %se_2)
+    %v_2 = u64.add<wrap>(%v, 4:u64<wrap>)
+    (%se_13, %scac_9, %w_7) = theta_while(max = %v_2, init = (%se_3, %scac_2, %w_2)) |%j, (%se_4, %scac_3, %w_3)| {
+      (%l, %se_5) = call hj_libro<E>(%j, e) lend(%se_4)
+      (%si_2, %scac_4) = load<CAC>(cac, %l, %scac_3)
+      %si_3 = u64.eq(%si_2, 0:u64<wrap>)
+      (%si_10, %se_9, %scac_6) = gamma(%si_3, then = {
+        %si_4 = u64.add<wrap>(%l, 5:u64<wrap>)
+        (%si_5, %scac_5) = load<CAC>(cac, %si_4, %scac_4)
+        %si_6 = u64.ne(%si_5, 0:u64<wrap>)
+        (%si_9, %se_8) = gamma(%si_6, then = {
+          (%a, %se_6) = load<E>(e, 123:u64<wrap>, %se_5)
+          (%a_2, %se_7) = load<E>(e, 98:u64<wrap>, %se_6)
+          %si_7 = call hj_resta(%a, %a_2)
+          %si_8 = u64.lt(%si_7, n)
+          yield (%si_8, %se_7)
+        }, else = {
+          yield (false, %se_5)
+        })
+        yield (%si_9, %se_8, %scac_5)
+      }, else = {
+        yield (false, %se_5, %scac_4)
+      })
+      (%se_12, %scac_8, %w_6) = gamma(%si_10, then = {
+        (%scac_7, %w_4, %se_10) = call hj_sin_anillos<E, CAC>(%j, e, cac, %scac_6, %w_3) lend(%se_9)
+        (%v_3, %se_11, %w_5) = call hj_mira<E>(0:u64<wrap>, e, %se_10, %w_4)
+        yield (%se_11, %scac_7, %w_5)
+      }, else = {
+        yield (%se_9, %scac_6, %w_3)
+      })
+      yield (continue = true, next_se_4 = %se_12, next_scac_3 = %scac_8, next_w_3 = %w_6)
+    }
+    yield (%se_13, %scac_9, %w_7)
+  }, else = {
+    yield (%se_2, %scac_2, %w_2)
+  })
+  return (%faltan, %se_14, %scac_10, %w_8)
+}
+
+; Pone los anillos del hueco j, si no los tiene de otra conversación. Lo que traen es de ella: nadie lo lee. `mal` si la tarjeta no puede.
+fn hj_con_anillos<E, CAC>(j: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, scac: st<CAC>, w: st<world>) -> (mal: u64<wrap>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  %l = call hj_libro<E>(j, e)
+  %si = u64.add<wrap>(%l, 5:u64<wrap>)
+  (%si_2, %scac_2) = load<CAC>(cac, %si, scac)
+  %si_3 = u64.eq(%si_2, 0:u64<wrap>)
+  (%mal_13, %scac_9, %w_16) = gamma(%si_3, then = {
+    %i = u64.add<wrap>(%l, 5:u64<wrap>)
+    %scac_3 = store<CAC>(cac, %i, 1:u64<wrap>, %scac_2)
+    %v = cast<u64<wrap>>(e[40:u64<wrap>])
+    %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+    (%mal_6, %scac_6, %w_7) = theta_while(max = %v_2, init = (0:u64<wrap>, %scac_3, w)) |%h, (%mal, %scac_4, %w_2)| {
+      (%p, %anillo, %scac_5) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%scac_4)
+      %si_4 = u64.eq(%mal, 0:u64<wrap>)
+      %si_5 = bool.and(%anillo, %si_4)
+      (%mal_5, %w_6) = gamma(%si_5, then = {
+        %n = cast<u64<wrap>>(e[100:u64<wrap>])
+        %n_2 = cast<u64<wrap>>(e[115:u64<wrap>])
+        %n_3 = u64.mul<wrap>(%n, %n_2)
+        %d = cast<u64<wrap>>(e[112:u64<wrap>])
+        %d_2 = u64.mul<wrap>(2:u64<wrap>, %p)
+        %d_3 = u64.add<wrap>(%d, %d_2)
+        %a = u64.mul<wrap>(2:u64<wrap>, %n_3)
+        (%mal_2, %w_3) = call hj_pon_zona(%d_3, %a, %n_3, %w_2)
+        %si_6 = u64.eq(%mal_2, 0:u64<wrap>)
+        (%mal_4, %w_5) = gamma(%si_6, then = {
+          (%mal_3, %w_4) = call hj_ocupa(%d_3, %n_3, %w_3)
+          yield (%mal_3, %w_4)
+        }, else = {
+          yield (%mal_2, %w_3)
+        })
+        yield (%mal_4, %w_5)
+      }, else = {
+        yield (%mal, %w_2)
+      })
+      yield (continue = true, next_mal = %mal_5, next_scac_4 = %scac_5, next_w_2 = %w_6)
+    }
+    %v_3 = cast<u64<wrap>>(e[118:u64<wrap>])
+    (%mal_12, %w_13) = theta_while(max = %v_3, init = (%mal_6, %w_7)) |%h_2, (%mal_7, %w_8)| {
+      %si_7 = u64.eq(%mal_7, 0:u64<wrap>)
+      (%mal_11, %w_12) = gamma(%si_7, then = {
+        %n_4 = cast<u64<wrap>>(e[119:u64<wrap>])
+        %d_4 = cast<u64<wrap>>(e[113:u64<wrap>])
+        %d_5 = cast<u64<wrap>>(e[118:u64<wrap>])
+        %d_6 = u64.mul<wrap>(j, %d_5)
+        %d_7 = u64.add<wrap>(%d_6, %h_2)
+        %d_8 = u64.mul<wrap>(2:u64<wrap>, %d_7)
+        %d_9 = u64.mul<wrap>(%d_8, %n_4)
+        %d_10 = u64.add<wrap>(%d_4, %d_9)
+        %a_2 = u64.mul<wrap>(2:u64<wrap>, %n_4)
+        (%mal_8, %w_9) = call hj_pon_zona(%d_10, %a_2, %n_4, %w_8)
+        %si_8 = u64.eq(%mal_8, 0:u64<wrap>)
+        (%mal_10, %w_11) = gamma(%si_8, then = {
+          (%mal_9, %w_10) = call hj_ocupa(%d_10, %n_4, %w_9)
+          yield (%mal_9, %w_10)
+        }, else = {
+          yield (%mal_8, %w_9)
+        })
+        yield (%mal_10, %w_11)
+      }, else = {
+        yield (%mal_7, %w_8)
+      })
+      yield (continue = true, next_mal_7 = %mal_11, next_w_8 = %w_12)
+    }
+    %si_9 = u64.ne(%mal_12, 0:u64<wrap>)
+    (%scac_8, %w_15) = gamma(%si_9, then = {
+      (%scac_7, %w_14) = call hj_sin_anillos<E, CAC>(j, e, cac, %scac_6, %w_13)
+      yield (%scac_7, %w_14)
+    }, else = {
+      yield (%scac_6, %w_13)
+    })
+    yield (%mal_12, %scac_8, %w_15)
+  }, else = {
+    yield (0:u64<wrap>, %scac_2, w)
+  })
+  return (%mal_13, %scac_9, %w_16)
+}
+
+; --- El libro de una conversación (`Libro`)
+; Las páginas que necesita para escribir desde `pos` hasta `hasta`. `comunes`, las primeras de cada zona que va a compartir.
+fn hj_falta<E, CAC>(j: u64<wrap>, pos: u64<wrap>, hasta: u64<wrap>, comunes: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %l = call hj_libro<E>(j, e)
+  %n = cast<u64<wrap>>(e[102:u64<wrap>])
+  %a = call hj_hojas<E>(hasta, e)
+  %a_2 = u64.add<wrap>(%l, 2:u64<wrap>)
+  %a_3 = cast<u64<wrap>>(cac[%a_2])
+  %a_4 = u64.max(%a_3, comunes)
+  %n_2 = call hj_resta(%a, %a_4)
+  %a_5 = u64.add<wrap>(%l, 1:u64<wrap>)
+  %a_6 = cast<u64<wrap>>(cac[%a_5])
+  %a_7 = call hj_enteras<E>(pos, e)
+  %n_3 = call hj_resta(%a_6, %a_7)
+  %n_4 = u64.add<wrap>(%n_2, %n_3)
+  %n_5 = u64.mul<wrap>(%n, %n_4)
+  return (%n_5)
+}
+
+; Le guarda las que necesita para eso, y ninguna más. Si no las hay, cuántas faltan.
+fn hj_promete<E, CAC>(j: u64<wrap>, pos: u64<wrap>, hasta: u64<wrap>, comunes: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (faltan: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%n, %se_3, %scac_2) = call hj_falta<E, CAC>(j, pos, hasta, comunes, e, cac) lend(%se_2, scac)
+  %tiene = u64.add<wrap>(%l, 3:u64<wrap>)
+  (%tiene_2, %scac_3) = load<CAC>(cac, %tiene, %scac_2)
+  %si = u64.gt(%n, %tiene_2)
+  (%faltan_2, %se_5, %scac_5, %w_3) = gamma(%si, then = {
+    %a = u64.sub<wrap>(%n, %tiene_2)
+    (%faltan, %se_4, %scac_4, %w_2) = call hj_aparta<E, CAC>(%a, e, cac, %se_3, %scac_3, w)
+    yield (%faltan, %se_4, %scac_4, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, %se_3, %scac_3, w)
+  })
+  %si_2 = u64.eq(%faltan_2, 0:u64<wrap>)
+  (%se_8, %scac_8) = gamma(%si_2, then = {
+    (%v, %se_6) = load<E>(e, 98:u64<wrap>, %se_5)
+    %v_2 = u64.add<wrap>(%v, %n)
+    %v_3 = u64.sub<wrap>(%v_2, %tiene_2)
+    %se_7 = store<E>(e, 98:u64<wrap>, %v_3, %se_6)
+    %i = u64.add<wrap>(%l, 3:u64<wrap>)
+    %scac_6 = store<CAC>(cac, %i, %n, %scac_5)
+    %i_2 = u64.add<wrap>(%l, 4:u64<wrap>)
+    %scac_7 = store<CAC>(cac, %i_2, hasta, %scac_6)
+    yield (%se_7, %scac_7)
+  }, else = {
+    yield (%se_5, %scac_5)
+  })
+  return (%faltan_2, %se_8, %scac_8, %w_3)
+}
+
+; La cierra. Lo que la tarjeta haya escrito ya no lo lee nadie; los anillos se quedan puestos para la siguiente.
+fn hj_cierra<E, CAC>(j: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%si, %scac_2) = load<CAC>(cac, %l, scac)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_16, %scac_9, %w_10) = gamma(%si_2, then = {
+    (%v, %se_3) = load<E>(e, 40:u64<wrap>, %se_2)
+    %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+    (%se_7, %scac_5, %w_6) = theta_while(max = %v_2, init = (%se_3, %scac_2, w)) |%h, (%se_4, %scac_3, %w_2)| {
+      (%p, %anillo, %se_5, %scac_4) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%se_4, %scac_3)
+      (%d, %se_6) = load<E>(e, 112:u64<wrap>, %se_5)
+      %d_2 = u64.mul<wrap>(2:u64<wrap>, %p)
+      %d_3 = u64.add<wrap>(%d, %d_2)
+      %w_3 = foreign.call "C" osir_rt_residente_olvida(%d_3, %w_2)
+      %si_3 = bool.not(%anillo)
+      %w_5 = gamma(%si_3, then = {
+        %w_4 = foreign.call "C" osir_rt_residente_suelta(%d_3, %w_3)
+        yield %w_4
+      }, else = {
+        yield %w_3
+      })
+      yield (continue = true, next_se_4 = %se_6, next_scac_3 = %scac_4, next_w_2 = %w_5)
+    }
+    (%v_3, %se_8) = load<E>(e, 118:u64<wrap>, %se_7)
+    (%se_13, %w_9) = theta_while(max = %v_3, init = (%se_8, %w_6)) |%h_2, (%se_9, %w_7)| {
+      (%a, %se_10) = load<E>(e, 113:u64<wrap>, %se_9)
+      (%a_2, %se_11) = load<E>(e, 118:u64<wrap>, %se_10)
+      %a_3 = u64.mul<wrap>(j, %a_2)
+      %a_4 = u64.add<wrap>(%a_3, %h_2)
+      %a_5 = u64.mul<wrap>(2:u64<wrap>, %a_4)
+      (%a_6, %se_12) = load<E>(e, 119:u64<wrap>, %se_11)
+      %a_7 = u64.mul<wrap>(%a_5, %a_6)
+      %a_8 = u64.add<wrap>(%a, %a_7)
+      %w_8 = foreign.call "C" osir_rt_residente_olvida(%a_8, %w_7)
+      yield (continue = true, next_se_9 = %se_12, next_w_7 = %w_8)
+    }
+    (%v_4, %se_14) = load<E>(e, 98:u64<wrap>, %se_13)
+    %v_5 = u64.add<wrap>(%l, 3:u64<wrap>)
+    (%v_6, %scac_6) = load<CAC>(cac, %v_5, %scac_5)
+    %v_7 = u64.sub<wrap>(%v_4, %v_6)
+    %se_15 = store<E>(e, 98:u64<wrap>, %v_7, %se_14)
+    %scac_7 = store<CAC>(cac, %l, 0:u64<wrap>, %scac_6)
+    %i = u64.add<wrap>(%l, 3:u64<wrap>)
+    %scac_8 = store<CAC>(cac, %i, 0:u64<wrap>, %scac_7)
+    yield (%se_15, %scac_8, %w_9)
+  }, else = {
+    yield (%se_2, %scac_2, w)
+  })
+  return (%se_16, %scac_9, %w_10)
+}
+
+; La abre para llegar a la posición `hasta` compartiendo `comunes` páginas de cada zona seguida. Si no hay sitio, cuántas faltan.
+fn hj_abre<E, CAC>(j: u64<wrap>, hasta: u64<wrap>, comunes: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (faltan: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%n, %se_3) = load<E>(e, 102:u64<wrap>, %se_2)
+  (%a, %se_4) = call hj_hojas<E>(hasta, e) lend(%se_3)
+  %n_2 = call hj_resta(%a, comunes)
+  %n_3 = u64.mul<wrap>(%n, %n_2)
+  %suyos = u64.add<wrap>(%l, 5:u64<wrap>)
+  (%suyos_2, %scac_2) = load<CAC>(cac, %suyos, scac)
+  %suyos_3 = u64.eq(%suyos_2, 0:u64<wrap>)
+  (%suyos_7, %se_7) = gamma(%suyos_3, then = {
+    (%suyos_4, %se_5) = load<E>(e, 104:u64<wrap>, %se_4)
+    (%suyos_5, %se_6) = load<E>(e, 105:u64<wrap>, %se_5)
+    %suyos_6 = u64.add<wrap>(%suyos_4, %suyos_5)
+    yield (%suyos_6, %se_6)
+  }, else = {
+    yield (0:u64<wrap>, %se_4)
+  })
+  %scac_3 = store<CAC>(cac, %l, 1:u64<wrap>, %scac_2)
+  %i = u64.add<wrap>(%l, 1:u64<wrap>)
+  %scac_4 = store<CAC>(cac, %i, 0:u64<wrap>, %scac_3)
+  %i_2 = u64.add<wrap>(%l, 2:u64<wrap>)
+  %scac_5 = store<CAC>(cac, %i_2, 0:u64<wrap>, %scac_4)
+  %i_3 = u64.add<wrap>(%l, 3:u64<wrap>)
+  %scac_6 = store<CAC>(cac, %i_3, 0:u64<wrap>, %scac_5)
+  %i_4 = u64.add<wrap>(%l, 7:u64<wrap>)
+  %scac_7 = store<CAC>(cac, %i_4, 0:u64<wrap>, %scac_6)
+  %a_2 = u64.add<wrap>(%n_3, %suyos_7)
+  (%faltan, %se_8, %scac_8, %w_2) = call hj_aparta<E, CAC>(%a_2, e, cac, %se_7, %scac_7, w)
+  %si = u64.eq(%faltan, 0:u64<wrap>)
+  (%faltan_3, %se_22, %scac_18, %w_10) = gamma(%si, then = {
+    (%mal, %scac_9, %w_3, %se_9) = call hj_con_anillos<E, CAC>(j, e, cac, %scac_8, %w_2) lend(%se_8)
+    (%v, %se_10) = load<E>(e, 40:u64<wrap>, %se_9)
+    %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+    (%mal_5, %se_17, %scac_12, %w_7) = theta_while(max = %v_2, init = (%mal, %se_10, %scac_9, %w_3)) |%h, (%mal_2, %se_11, %scac_10, %w_4)| {
+      (%p, %anillo, %se_12, %scac_11) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%se_11, %scac_10)
+      %si_2 = bool.not(%anillo)
+      %si_3 = u64.eq(%mal_2, 0:u64<wrap>)
+      %si_4 = bool.and(%si_2, %si_3)
+      (%mal_4, %se_16, %w_6) = gamma(%si_4, then = {
+        (%a_3, %se_13) = load<E>(e, 112:u64<wrap>, %se_12)
+        %a_4 = u64.mul<wrap>(2:u64<wrap>, %p)
+        %a_5 = u64.add<wrap>(%a_3, %a_4)
+        (%a_6, %se_14) = load<E>(e, 3:u64<wrap>, %se_13)
+        (%a_7, %se_15) = load<E>(e, 115:u64<wrap>, %se_14)
+        %a_8 = u64.mul<wrap>(%a_6, %a_7)
+        (%mal_3, %w_5) = call hj_pon_zona(%a_5, %a_8, 0:u64<wrap>, %w_4)
+        yield (%mal_3, %se_15, %w_5)
+      }, else = {
+        yield (%mal_2, %se_12, %w_4)
+      })
+      yield (continue = true, next_mal_2 = %mal_4, next_se_11 = %se_16, next_scac_10 = %scac_11, next_w_4 = %w_6)
+    }
+    %si_5 = u64.ne(%mal_5, 0:u64<wrap>)
+    (%faltan_2, %se_21, %scac_16, %w_9) = gamma(%si_5, then = {
+      (%se_18, %scac_13, %w_8) = call hj_cierra<E, CAC>(j, e, cac, %se_17, %scac_12, %w_7)
+      yield (1:u64<wrap>, %se_18, %scac_13, %w_8)
+    }, else = {
+      (%v_3, %se_19) = load<E>(e, 98:u64<wrap>, %se_17)
+      %v_4 = u64.add<wrap>(%v_3, %n_3)
+      %se_20 = store<E>(e, 98:u64<wrap>, %v_4, %se_19)
+      %i_5 = u64.add<wrap>(%l, 3:u64<wrap>)
+      %scac_14 = store<CAC>(cac, %i_5, %n_3, %scac_12)
+      %i_6 = u64.add<wrap>(%l, 4:u64<wrap>)
+      %scac_15 = store<CAC>(cac, %i_6, hasta, %scac_14)
+      yield (%faltan, %se_20, %scac_15, %w_7)
+    })
+    yield (%faltan_2, %se_21, %scac_16, %w_9)
+  }, else = {
+    %scac_17 = store<CAC>(cac, %l, 0:u64<wrap>, %scac_8)
+    yield (%faltan, %se_8, %scac_17, %w_2)
+  })
+  return (%faltan_3, %se_22, %scac_18, %w_10)
+}
+
+; Pone las páginas [desde, hasta) de cada zona seguida.
+fn hj_gasta<E, CAC>(j: u64<wrap>, desde: u64<wrap>, hasta: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%g, %se_3) = load<E>(e, 96:u64<wrap>, %se_2)
+  (%n, %se_4) = load<E>(e, 102:u64<wrap>, %se_3)
+  %n_2 = u64.sub<wrap>(hasta, desde)
+  %n_3 = u64.mul<wrap>(%n, %n_2)
+  %tiene = u64.add<wrap>(%l, 3:u64<wrap>)
+  (%tiene_2, %scac_2) = load<CAC>(cac, %tiene, scac)
+  %si = u64.gt(%n_3, %tiene_2)
+  (%mal_2, %se_6, %scac_4, %w_3) = gamma(%si, then = {
+    %a = u64.sub<wrap>(%n_3, %tiene_2)
+    (%mal, %se_5, %scac_3, %w_2) = call hj_aparta<E, CAC>(%a, e, cac, %se_4, %scac_2, w)
+    yield (%mal, %se_5, %scac_3, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, %se_4, %scac_2, w)
+  })
+  (%v, %se_7) = load<E>(e, 40:u64<wrap>, %se_6)
+  %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+  (%mal_6, %se_14, %scac_7, %w_7) = theta_while(max = %v_2, init = (%mal_2, %se_7, %scac_4, %w_3)) |%h, (%mal_3, %se_8, %scac_5, %w_4)| {
+    (%p, %anillo, %se_9, %scac_6) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%se_8, %scac_5)
+    %si_2 = bool.not(%anillo)
+    %si_3 = u64.eq(%mal_3, 0:u64<wrap>)
+    %si_4 = bool.and(%si_2, %si_3)
+    (%mal_5, %se_13, %w_6) = gamma(%si_4, then = {
+      (%a_2, %se_10) = load<E>(e, 112:u64<wrap>, %se_9)
+      %a_3 = u64.mul<wrap>(2:u64<wrap>, %p)
+      %a_4 = u64.add<wrap>(%a_2, %a_3)
+      %a_5 = u64.mul<wrap>(desde, %g)
+      %a_6 = u64.add<wrap>(%a_4, %a_5)
+      %a_7 = u64.mul<wrap>(hasta, %g)
+      (%a_8, %se_11) = load<E>(e, 3:u64<wrap>, %se_10)
+      (%a_9, %se_12) = load<E>(e, 115:u64<wrap>, %se_11)
+      %a_10 = u64.mul<wrap>(%a_8, %a_9)
+      %a_11 = u64.min(%a_7, %a_10)
+      %a_12 = u64.mul<wrap>(desde, %g)
+      %a_13 = u64.sub<wrap>(%a_11, %a_12)
+      (%mal_4, %w_5) = call hj_ocupa(%a_6, %a_13, %w_4)
+      yield (%mal_4, %se_12, %w_5)
+    }, else = {
+      yield (%mal_3, %se_9, %w_4)
+    })
+    yield (continue = true, next_mal_3 = %mal_5, next_se_8 = %se_13, next_scac_5 = %scac_6, next_w_4 = %w_6)
+  }
+  %gasta = u64.min(%n_3, %tiene_2)
+  %i = u64.add<wrap>(%l, 3:u64<wrap>)
+  %v_3 = u64.sub<wrap>(%tiene_2, %gasta)
+  %scac_8 = store<CAC>(cac, %i, %v_3, %scac_7)
+  (%v_4, %se_15) = load<E>(e, 98:u64<wrap>, %se_14)
+  %v_5 = u64.sub<wrap>(%v_4, %gasta)
+  %se_16 = store<E>(e, 98:u64<wrap>, %v_5, %se_15)
+  return (%mal_6, %se_16, %scac_8, %w_7)
+}
+
+; Que haya sitio para las primeras `pos`.
+fn hj_llega<E, CAC>(j: u64<wrap>, pos: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%hojas, %se_3) = call hj_hojas<E>(pos, e) lend(%se_2)
+  %si = u64.add<wrap>(%l, 2:u64<wrap>)
+  (%si_2, %scac_2) = load<CAC>(cac, %si, scac)
+  %si_3 = u64.gt(%hojas, %si_2)
+  (%mal_2, %se_5, %scac_6, %w_3) = gamma(%si_3, then = {
+    %a = u64.add<wrap>(%l, 2:u64<wrap>)
+    (%a_2, %scac_3) = load<CAC>(cac, %a, %scac_2)
+    (%mal, %se_4, %scac_4, %w_2) = call hj_gasta<E, CAC>(j, %a_2, %hojas, e, cac, %se_3, %scac_3, w)
+    %i = u64.add<wrap>(%l, 2:u64<wrap>)
+    %scac_5 = store<CAC>(cac, %i, %hojas, %scac_4)
+    yield (%mal, %se_4, %scac_5, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, %se_3, %scac_2, w)
+  })
+  return (%mal_2, %se_5, %scac_6, %w_3)
+}
+
+; Antes de escribir las posiciones [pos, pos + n).
+fn hj_escribe<E, CAC>(j: u64<wrap>, pos: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  %si = u64.add<wrap>(pos, n)
+  %si_2 = u64.add<wrap>(%l, 4:u64<wrap>)
+  (%si_3, %scac_2) = load<CAC>(cac, %si_2, scac)
+  %si_4 = u64.gt(%si, %si_3)
+  (%mal_2, %se_4, %scac_4, %w_3) = gamma(%si_4, then = {
+    %a = u64.add<wrap>(pos, n)
+    (%mal, %se_3, %scac_3, %w_2) = call hj_promete<E, CAC>(j, pos, %a, 0:u64<wrap>, e, cac, %se_2, %scac_2, w)
+    yield (%mal, %se_3, %scac_3, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, %se_2, %scac_2, w)
+  })
+  (%de, %se_5) = call hj_enteras<E>(pos, e) lend(%se_4)
+  %si_5 = u64.eq(%mal_2, 0:u64<wrap>)
+  (%si_9, %scac_6) = gamma(%si_5, then = {
+    %si_6 = u64.add<wrap>(%l, 1:u64<wrap>)
+    (%si_7, %scac_5) = load<CAC>(cac, %si_6, %scac_4)
+    %si_8 = u64.lt(%de, %si_7)
+    yield (%si_8, %scac_5)
+  }, else = {
+    yield (false, %scac_4)
+  })
+  (%mal_4, %se_7, %scac_10, %w_5) = gamma(%si_9, then = {
+    %a_2 = u64.add<wrap>(%l, 1:u64<wrap>)
+    (%a_3, %scac_7) = load<CAC>(cac, %a_2, %scac_6)
+    (%mal_3, %se_6, %scac_8, %w_4) = call hj_gasta<E, CAC>(j, %de, %a_3, e, cac, %se_5, %scac_7, %w_3)
+    %i = u64.add<wrap>(%l, 1:u64<wrap>)
+    %scac_9 = store<CAC>(cac, %i, %de, %scac_8)
+    yield (%mal_3, %se_6, %scac_9, %w_4)
+  }, else = {
+    yield (%mal_2, %se_5, %scac_6, %w_3)
+  })
+  %si_10 = u64.eq(%mal_4, 0:u64<wrap>)
+  (%mal_6, %se_9, %scac_12, %w_7) = gamma(%si_10, then = {
+    %a_4 = u64.add<wrap>(pos, n)
+    (%mal_5, %se_8, %scac_11, %w_6) = call hj_llega<E, CAC>(j, %a_4, e, cac, %se_7, %scac_10, %w_5)
+    yield (%mal_5, %se_8, %scac_11, %w_6)
+  }, else = {
+    yield (%mal_4, %se_7, %scac_10, %w_5)
+  })
+  return (%mal_6, %se_9, %scac_12, %w_7)
+}
+
+; La conversación j pasa a ver las páginas de la k con sus primeras `n` posiciones. El resto hay que copiarlo, y ya tiene dónde.
+fn hj_comparte<E, CAC>(j: u64<wrap>, k: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC)
+{
+  (%hojas, %se_2) = call hj_enteras<E>(n, e) lend(se)
+  (%b, %se_3) = load<E>(e, 96:u64<wrap>, %se_2)
+  %b_2 = u64.mul<wrap>(%hojas, %b)
+  (%v, %se_4) = load<E>(e, 40:u64<wrap>, %se_3)
+  %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+  (%mal_4, %se_11, %scac_5, %w_5) = theta_while(max = %v_2, init = (0:u64<wrap>, %se_4, scac, w)) |%h, (%mal, %se_5, %scac_2, %w_2)| {
+    (%p, %anillo, %se_6, %scac_3) = call hj_zona<E, CAC>(j, %h, e, cac) lend(%se_5, %scac_2)
+    (%q, %igual, %se_7, %scac_4) = call hj_zona<E, CAC>(k, %h, e, cac) lend(%se_6, %scac_3)
+    %si = bool.not(%anillo)
+    %si_2 = u64.ne(%hojas, 0:u64<wrap>)
+    %si_3 = bool.and(%si, %si_2)
+    %si_4 = u64.eq(%mal, 0:u64<wrap>)
+    %si_5 = bool.and(%si_3, %si_4)
+    (%mal_3, %se_10, %w_4) = gamma(%si_5, then = {
+      (%a, %se_8) = load<E>(e, 112:u64<wrap>, %se_7)
+      %a_2 = u64.mul<wrap>(2:u64<wrap>, %p)
+      %a_3 = u64.add<wrap>(%a, %a_2)
+      (%a_4, %se_9) = load<E>(e, 112:u64<wrap>, %se_8)
+      %a_5 = u64.mul<wrap>(2:u64<wrap>, %q)
+      %a_6 = u64.add<wrap>(%a_4, %a_5)
+      (%si_6, %w_3) = foreign.call "C" osir_rt_residente_comparte(%a_3, %a_6, %b_2, %w_2)
+      %si_7 = u64.ne(%si_6, %b_2)
+      %mal_2 = gamma(%si_7, then = {
+        yield 1:u64<wrap>
+      }, else = {
+        yield %mal
+      })
+      yield (%mal_2, %se_9, %w_3)
+    }, else = {
+      yield (%mal, %se_7, %w_2)
+    })
+    yield (continue = true, next_mal = %mal_3, next_se_5 = %se_10, next_scac_2 = %scac_4, next_w_2 = %w_4)
+  }
+  %si_8 = u64.eq(%mal_4, 0:u64<wrap>)
+  (%mal_8, %se_17, %scac_16, %w_9) = gamma(%si_8, then = {
+    (%l, %se_12) = call hj_libro<E>(j, e) lend(%se_11)
+    (%o, %se_13) = call hj_libro<E>(k, e) lend(%se_12)
+    %i = u64.add<wrap>(%l, 1:u64<wrap>)
+    %v_3 = u64.add<wrap>(%l, 1:u64<wrap>)
+    (%v_4, %scac_6) = load<CAC>(cac, %v_3, %scac_5)
+    %v_5 = u64.max(%v_4, %hojas)
+    %scac_7 = store<CAC>(cac, %i, %v_5, %scac_6)
+    %i_2 = u64.add<wrap>(%l, 2:u64<wrap>)
+    %v_6 = u64.add<wrap>(%l, 2:u64<wrap>)
+    (%v_7, %scac_8) = load<CAC>(cac, %v_6, %scac_7)
+    %v_8 = u64.max(%v_7, %hojas)
+    %scac_9 = store<CAC>(cac, %i_2, %v_8, %scac_8)
+    %i_3 = u64.add<wrap>(%o, 1:u64<wrap>)
+    %v_9 = u64.add<wrap>(%o, 1:u64<wrap>)
+    (%v_10, %scac_10) = load<CAC>(cac, %v_9, %scac_9)
+    %v_11 = u64.max(%v_10, %hojas)
+    %scac_11 = store<CAC>(cac, %i_3, %v_11, %scac_10)
+    %a_7 = u64.add<wrap>(%l, 4:u64<wrap>)
+    (%a_8, %scac_12) = load<CAC>(cac, %a_7, %scac_11)
+    %a_9 = u64.max(%a_8, n)
+    (%mal_5, %se_14, %scac_13, %w_6) = call hj_promete<E, CAC>(j, n, %a_9, 0:u64<wrap>, e, cac, %se_13, %scac_12, %w_5)
+    %si_9 = u64.eq(%mal_5, 0:u64<wrap>)
+    (%mal_7, %se_16, %scac_15, %w_8) = gamma(%si_9, then = {
+      (%mal_6, %se_15, %scac_14, %w_7) = call hj_llega<E, CAC>(j, n, e, cac, %se_14, %scac_13, %w_6)
+      yield (%mal_6, %se_15, %scac_14, %w_7)
+    }, else = {
+      yield (%mal_5, %se_14, %scac_13, %w_6)
+    })
+    yield (%mal_7, %se_16, %scac_15, %w_8)
+  }, else = {
+    yield (%mal_4, %se_11, %scac_5, %w_5)
+  })
+  return (%mal_8, %se_17, %scac_16, %w_9)
+}
+
+; --- Lo que se mueve
+fn hj_copia16<Y>(p: u64<wrap>, y: slice<Y, mut, f16<ieee754>>, sy: st<Y>, w: st<world>) -> (sy': st<Y>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%v, %srv) = region.view<Y -> RV, u8<wrap>>(y, sy)
+  (%srv_2, %w_2) = call pr_copia<RV>(p, %v, %srv, %w0)
+  %sy_2 = region.unview<RV -> Y>(%srv_2)
+  return (%sy_2, %w_2)
+}
+
+; Copia por el host `m` elementos de `x`, que empieza en la dirección `dir`. `trae`, si el origen está en la tarjeta; `sube`, si allí va el destino.
+fn hj_lleva<X>(de: u64<wrap>, a: u64<wrap>, m: u64<wrap>, trae: bool, sube: bool, dir: u64<wrap>, x: slice<X, mut, f16<ieee754>>, sx: st<X>, w: st<world>) -> (sx': st<X>, w': st<world>)
+{
+  %si = u64.ne(m, 0:u64<wrap>)
+  (%sx_7, %w_7) = gamma(%si, then = {
+    (%sx_3, %w_3) = gamma(trae, then = {
+      %z = slice.sub(x, de, m)
+      (%sx_2, %w_2) = call sv_trae16<X>(%z, sx, w)
+      yield (%sx_2, %w_2)
+    }, else = {
+      yield (sx, w)
+    })
+    %a_2 = u64.mul<wrap>(2:u64<wrap>, de)
+    %a_3 = u64.add<wrap>(dir, %a_2)
+    %z_2 = slice.sub(x, a, m)
+    (%sx_4, %w_4) = call hj_copia16<X>(%a_3, %z_2, %sx_3, %w_3)
+    (%sx_6, %w_6) = gamma(sube, then = {
+      %z_3 = slice.sub(x, a, m)
+      (%sx_5, %w_5) = call sv_cambia16<X>(%z_3, %sx_4, %w_4)
+      yield (%sx_5, %w_5)
+    }, else = {
+      yield (%sx_4, %w_4)
+    })
+    yield (%sx_6, %w_6)
+  }, else = {
+    yield (sx, w)
+  })
+  return (%sx_7, %w_7)
+}
+
+; `sg_como` por páginas: la conversación o el principio j sabe lo que el k tras leer `n` tokens. Lo que caiga en páginas enteras, si los dos están en la tarjeta, no se
+; copia. `mal` si a ese ya le falta algo.
+fn hj_pasa<E, CAC, MOV, KV>(j: u64<wrap>, k: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, se: st<E>, scac: st<CAC>, smov: st<MOV>, skv: st<KV>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, smov': st<MOV>, skv': st<KV>, w': st<world>)
+where disjoint(E, CAC, MOV, KV)
+{
+  (%l, %se_2) = call hj_libro<E>(j, e) lend(se)
+  (%aqui, %scac_2) = load<CAC>(cac, %l, scac)
+  %aqui_2 = u64.ne(%aqui, 0:u64<wrap>)
+  (%alli, %se_3) = call hj_libro<E>(k, e) lend(%se_2)
+  (%alli_2, %scac_3) = load<CAC>(cac, %alli, %scac_2)
+  %alli_3 = u64.ne(%alli_2, 0:u64<wrap>)
+  (%desde, %se_4) = load<E>(e, 103:u64<wrap>, %se_3)
+  %desde_2 = u64.ne(%desde, 0:u64<wrap>)
+  (%desde_7, %se_7, %scac_5) = gamma(%desde_2, then = {
+    (%desde_3, %se_5, %scac_4) = call hj_primera<E, CAC>(k, e, cac) lend(%se_4, %scac_3)
+    %desde_4 = u64.min(%desde_3, n)
+    (%a, %se_6) = load<E>(e, 100:u64<wrap>, %se_5)
+    %desde_5 = call hj_resta(n, %a)
+    %desde_6 = u64.max(%desde_4, %desde_5)
+    yield (%desde_6, %se_6, %scac_4)
+  }, else = {
+    yield (0:u64<wrap>, %se_4, %scac_3)
+  })
+  %a_2 = u64.add<wrap>(n, 1:u64<wrap>)
+  (%a_3, %se_8) = load<E>(e, 101:u64<wrap>, %se_7)
+  %mal = call hj_resta(%a_2, %a_3)
+  %mal_2 = u64.gt(%desde_7, %mal)
+  %mal_3 = select(%mal_2, 1:u64<wrap>, 0:u64<wrap>)
+  %si = u64.eq(%mal_3, 0:u64<wrap>)
+  (%c_12, %mal_8, %se_16, %scac_13, %w_6) = gamma(%si, then = {
+    %si_2 = bool.and(%aqui_2, %alli_3)
+    (%c_11, %mal_7, %se_15, %scac_12, %w_5) = gamma(%si_2, then = {
+      (%mal_4, %se_9, %scac_6, %w_2) = call hj_comparte<E, CAC>(j, k, n, e, cac, %se_8, %scac_5, w)
+      (%c, %se_10) = call hj_enteras<E>(n, e) lend(%se_9)
+      (%c_2, %se_11) = load<E>(e, 96:u64<wrap>, %se_10)
+      %c_3 = u64.mul<wrap>(%c, %c_2)
+      %c_4 = u64.div<wrap>(%c_3, 2:u64<wrap>)
+      yield (%c_4, %mal_4, %se_11, %scac_6, %w_2)
+    }, else = {
+      (%c_10, %mal_6, %se_14, %scac_11, %w_4) = gamma(%aqui_2, then = {
+        (%mal_5, %se_12, %scac_7, %w_3) = call hj_llega<E, CAC>(j, n, e, cac, %se_8, %scac_5, w)
+        %c_5 = u64.add<wrap>(%l, 1:u64<wrap>)
+        (%c_6, %scac_8) = load<CAC>(cac, %c_5, %scac_7)
+        (%c_7, %se_13) = load<E>(e, 96:u64<wrap>, %se_12)
+        %c_8 = u64.mul<wrap>(%c_6, %c_7)
+        %c_9 = u64.div<wrap>(%c_8, 2:u64<wrap>)
+        yield (%c_9, %mal_5, %se_13, %scac_8, %w_3)
+      }, else = {
+        %i = u64.add<wrap>(%l, 4:u64<wrap>)
+        %scac_9 = store<CAC>(cac, %i, n, %scac_5)
+        %i_2 = u64.add<wrap>(%l, 6:u64<wrap>)
+        %scac_10 = store<CAC>(cac, %i_2, 1:u64<wrap>, %scac_9)
+        yield (0:u64<wrap>, %mal_3, %se_8, %scac_10, w)
+      })
+      yield (%c_10, %mal_6, %se_14, %scac_11, %w_4)
+    })
+    yield (%c_11, %mal_7, %se_15, %scac_12, %w_5)
+  }, else = {
+    yield (0:u64<wrap>, %mal_3, %se_8, %scac_5, w)
+  })
+  %si_3 = u64.eq(%mal_8, 0:u64<wrap>)
+  (%se_27, %scac_19, %smov_9, %skv_8, %w_13) = gamma(%si_3, then = {
+    (%v, %se_17) = load<E>(e, 40:u64<wrap>, %se_16)
+    %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+    (%van_5, %se_23, %scac_17, %smov_6, %skv_5, %w_10) = theta_while(max = %v_2, init = (0:u64<wrap>, %se_17, %scac_13, smov, skv, %w_6)) |%h, (%van, %se_18, %scac_14, %smov_2, %skv_2, %w_7)| {
+      (%de, %m, %anillo, %se_19, %scac_15) = call hj_tramo<E, CAC>(k, %h, %desde_7, n, e, cac) lend(%se_18, %scac_14)
+      (%a_4, %igual, %tambien, %se_20, %scac_16) = call hj_tramo<E, CAC>(j, %h, %desde_7, n, e, cac) lend(%se_19, %scac_15)
+      %hay = u64.min(%c_12, %m)
+      %hay_2 = select(%anillo, 0:u64<wrap>, %hay)
+      %si_4 = bool.and(%aqui_2, %alli_3)
+      (%van_4, %se_22, %smov_5, %skv_4, %w_9) = gamma(%si_4, then = {
+        %si_5 = u64.gt(%m, %hay_2)
+        (%van_3, %smov_4) = gamma(%si_5, then = {
+          %a_5 = u64.add<wrap>(%de, %hay_2)
+          %a_6 = u64.add<wrap>(%a_4, %hay_2)
+          %a_7 = u64.sub<wrap>(%m, %hay_2)
+          %smov_3 = call vu_apunta<MOV>(mov, %van, %a_5, %a_6, %a_7, %smov_2)
+          %van_2 = u64.add<wrap>(%van, 1:u64<wrap>)
+          yield (%van_2, %smov_3)
+        }, else = {
+          yield (%van, %smov_2)
+        })
+        yield (%van_3, %se_20, %smov_4, %skv_2, %w_7)
+      }, else = {
+        %a_8 = u64.add<wrap>(%de, %hay_2)
+        %a_9 = u64.add<wrap>(%a_4, %hay_2)
+        %a_10 = u64.sub<wrap>(%m, %hay_2)
+        (%a_11, %se_21) = load<E>(e, 112:u64<wrap>, %se_20)
+        (%skv_3, %w_8) = call hj_lleva<KV>(%a_8, %a_9, %a_10, %alli_3, %aqui_2, %a_11, kv, %skv_2, %w_7)
+        yield (%van, %se_21, %smov_2, %skv_3, %w_8)
+      })
+      yield (continue = true, next_van = %van_4, next_se_18 = %se_22, next_scac_14 = %scac_16, next_smov_2 = %smov_5, next_skv_2 = %skv_4, next_w_7 = %w_9)
+    }
+    %si_6 = u64.ne(%van_5, 0:u64<wrap>)
+    (%smov_8, %skv_7, %w_12) = gamma(%si_6, then = {
+      (%skv_6, %w_11, %smov_7) = call sg_mueve<MOV, KV>(%van_5, true, mov, kv, %skv_5, %w_10) lend(%smov_6)
+      yield (%smov_7, %skv_6, %w_11)
+    }, else = {
+      yield (%smov_6, %skv_5, %w_10)
+    })
+    (%a_12, %se_24) = load<E>(e, 100:u64<wrap>, %se_23)
+    %a_13 = u64.div<wrap>(%desde_7, %a_12)
+    (%a_14, %se_25) = load<E>(e, 100:u64<wrap>, %se_24)
+    %a_15 = u64.mul<wrap>(%a_13, %a_14)
+    (%scac_18, %se_26) = call hj_puntos<E, CAC>(j, %a_15, %desde_7, e, cac, %scac_17) lend(%se_25)
+    yield (%se_26, %scac_18, %smov_8, %skv_7, %w_12)
+  }, else = {
+    yield (%se_16, %scac_13, smov, skv, %w_6)
+  })
+  return (%mal_8, %se_27, %scac_19, %smov_9, %skv_8, %w_13)
+}
+
+; Igual que `sg_como`, con páginas o sin ellas.
+fn hj_como<E, CAC, CAB, VEN, MOV, CAD, KV>(j: u64<wrap>, k: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, cad: slice<CAD, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, se: st<E>, scac: st<CAC>, smov: st<MOV>, scad: st<CAD>, skv: st<KV>, w: st<world>) -> (mal: u64<wrap>, se': st<E>, scac': st<CAC>, smov': st<MOV>, scad': st<CAD>, skv': st<KV>, w': st<world>)
+where disjoint(E, CAC, CAB, VEN, MOV, CAD, KV)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%mal_3, %se_5, %scac_4, %smov_4, %scad_3, %skv_4, %w_4) = gamma(%si_2, then = {
+    (%mal, %se_3, %scac_2, %smov_2, %scad_2, %skv_2, %w_2) = call sg_como<E, CAC, CAB, VEN, MOV, CAD, KV>(j, k, n, e, cac, cabe, ven, mov, cad, kv, %se_2, scac, smov, scad, skv, w)
+    yield (%mal, %se_3, %scac_2, %smov_2, %scad_2, %skv_2, %w_2)
+  }, else = {
+    (%mal_2, %se_4, %scac_3, %smov_3, %skv_3, %w_3) = call hj_pasa<E, CAC, MOV, KV>(j, k, n, e, cac, mov, kv, %se_2, scac, smov, skv, w)
+    yield (%mal_2, %se_4, %scac_3, %smov_3, scad, %skv_3, %w_3)
+  })
+  return (%mal_3, %se_5, %scac_4, %smov_4, %scad_3, %skv_4, %w_4)
+}
+
+; Igual que `sb_como`: lo que sabe el borrador, que va entero en anillos.
+fn hj_sb_como<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(j: u64<wrap>, k: u64<wrap>, n: u64<wrap>, e: slice<E, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, smov: st<MOV>, sdk: st<DK>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (smov': st<MOV>, sdk': st<DK>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(E, GD, VM, DCA, MOV, DK, DC, DPO, DCV)
+{
+  %si = cast<u64<wrap>>(gd[15:u64<wrap>])
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%smov_9, %sdk_9, %sdc_5, %sdpo_6, %sdcv_3, %w_9) = gamma(%si_2, then = {
+    (%smov_2, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_2) = call sb_como<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(j, k, n, e, gd, vm, dca, mov, dk, dc, dpo, dcv, smov, sdk, sdc, sdpo, sdcv, w)
+    yield (%smov_2, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_2)
+  }, else = {
+    (%pos, %sdpo_3) = load<DPO>(dpo, k, sdpo)
+    %base = u64.mul<wrap>(3:u64<wrap>, k)
+    %base_2 = cast<u64<wrap>>(gd[1:u64<wrap>])
+    %base_3 = u64.mul<wrap>(%base, %base_2)
+    %base_4 = u64.add<wrap>(%base_3, 2:u64<wrap>)
+    (%base_5, %sdc_3) = load<DC>(dc, %base_4, sdc)
+    %a = cast<u64<wrap>>(gd[15:u64<wrap>])
+    %base_6 = call hj_resta(%pos, %a)
+    %base_7 = u64.max(%base_5, %base_6)
+    %m = call hj_resta(%pos, %base_7)
+    %m_2 = cast<u64<wrap>>(gd[2:u64<wrap>])
+    %m_3 = u64.mul<wrap>(%m, %m_2)
+    %aqui = cast<u64<wrap>>(e[41:u64<wrap>])
+    %aqui_2 = u64.lt(j, %aqui)
+    %aqui_8 = gamma(%aqui_2, then = {
+      yield true
+    }, else = {
+      %aqui_3 = cast<u64<wrap>>(e[106:u64<wrap>])
+      %aqui_4 = cast<u64<wrap>>(e[41:u64<wrap>])
+      %aqui_5 = u64.sub<wrap>(j, %aqui_4)
+      %aqui_6 = u64.add<wrap>(%aqui_5, 1:u64<wrap>)
+      %aqui_7 = u64.eq(%aqui_3, %aqui_6)
+      yield %aqui_7
+    })
+    %alli = cast<u64<wrap>>(e[41:u64<wrap>])
+    %alli_2 = u64.lt(k, %alli)
+    %alli_8 = gamma(%alli_2, then = {
+      yield true
+    }, else = {
+      %alli_3 = cast<u64<wrap>>(e[106:u64<wrap>])
+      %alli_4 = cast<u64<wrap>>(e[41:u64<wrap>])
+      %alli_5 = u64.sub<wrap>(k, %alli_4)
+      %alli_6 = u64.add<wrap>(%alli_5, 1:u64<wrap>)
+      %alli_7 = u64.eq(%alli_3, %alli_6)
+      yield %alli_7
+    })
+    (%sdc_4, %sdpo_4) = call sb_salta<GD, DC, DPO>(j, %base_7, %pos, gd, dc, dpo, %sdc_3, %sdpo_3)
+    %v = cast<u64<wrap>>(e[118:u64<wrap>])
+    (%smov_6, %sdk_6, %w_6) = theta_while(max = %v, init = (smov, sdk, w)) |%h, (%smov_3, %sdk_3, %w_3)| {
+      %de = call hj_suyo<E, GD>(k, %h, %base_7, e, gd)
+      %a_2 = call hj_suyo<E, GD>(j, %h, %base_7, e, gd)
+      %si_3 = bool.and(%aqui_8, %alli_8)
+      (%smov_5, %sdk_5, %w_5) = gamma(%si_3, then = {
+        %smov_4 = call vu_apunta<MOV>(mov, %h, %de, %a_2, %m_3, %smov_3)
+        yield (%smov_4, %sdk_3, %w_3)
+      }, else = {
+        %a_3 = cast<u64<wrap>>(e[113:u64<wrap>])
+        (%sdk_4, %w_4) = call hj_lleva<DK>(%de, %a_2, %m_3, %alli_8, %aqui_8, %a_3, dk, %sdk_3, %w_3)
+        yield (%smov_3, %sdk_4, %w_4)
+      })
+      yield (continue = true, next_smov_3 = %smov_5, next_sdk_3 = %sdk_5, next_w_3 = %w_5)
+    }
+    %si_4 = bool.and(%aqui_8, %alli_8)
+    %si_5 = u64.ne(%m_3, 0:u64<wrap>)
+    %si_6 = bool.and(%si_4, %si_5)
+    (%smov_8, %sdk_8, %w_8) = gamma(%si_6, then = {
+      %a_4 = cast<u64<wrap>>(e[118:u64<wrap>])
+      (%sdk_7, %w_7, %smov_7) = call sg_mueve<MOV, DK>(%a_4, true, mov, dk, %sdk_6, %w_6) lend(%smov_6)
+      yield (%smov_7, %sdk_7, %w_7)
+    }, else = {
+      yield (%smov_6, %sdk_6, %w_6)
+    })
+    %v_2 = u64.min(%pos, n)
+    %v_3 = u64.max(%base_7, %v_2)
+    %sdpo_5 = store<DPO>(dpo, j, %v_3, %sdpo_4)
+    yield (%smov_8, %sdk_8, %sdc_4, %sdpo_5, sdcv, %w_8)
+  })
+  return (%smov_9, %sdk_9, %sdc_5, %sdpo_6, %sdcv_3, %w_9)
+}
+
+; Igual que `sb_haz_sitio`: en un anillo siempre cabe, y lo que hace falta es que lo que ve el borrador quede seguido.
+fn hj_haz_sitio<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(j: u64<wrap>, n: u64<wrap>, e: slice<E, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, smov: st<MOV>, sdk: st<DK>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (smov': st<MOV>, sdk': st<DK>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(E, GD, VM, DCA, MOV, DK, DC, DPO, DCV)
+{
+  %v = cast<u64<wrap>>(gd[15:u64<wrap>])
+  %si = u64.eq(%v, 0:u64<wrap>)
+  (%smov_3, %sdk_3, %sdc_8, %sdpo_5, %sdcv_3, %w_3) = gamma(%si, then = {
+    (%smov_2, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_2) = call sb_haz_sitio<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(j, n, e, gd, vm, dca, mov, dk, dc, dpo, dcv, smov, sdk, sdc, sdpo, sdcv, w)
+    yield (%smov_2, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_2)
+  }, else = {
+    %nl = cast<u64<wrap>>(gd[1:u64<wrap>])
+    (%pos, %sdpo_3) = load<DPO>(dpo, j, sdpo)
+    ; Lo que sabe empieza siempre donde empieza un trozo de su atención.
+    %base = u64.mul<wrap>(3:u64<wrap>, j)
+    %base_2 = u64.mul<wrap>(%base, %nl)
+    %base_3 = u64.add<wrap>(%base_2, 2:u64<wrap>)
+    (%base_4, %sdc_3) = load<DC>(dc, %base_3, sdc)
+    %a = u64.add<wrap>(%pos, n)
+    %base_5 = call hj_resta(%a, %v)
+    %base_6 = u64.add<wrap>(%base_5, 511:u64<wrap>)
+    %base_7 = u64.div<wrap>(%base_6, 512:u64<wrap>)
+    %base_8 = u64.mul<wrap>(%base_7, 512:u64<wrap>)
+    %base_9 = u64.max(%base_4, %base_8)
+    %a_2 = call sb_desde<GD>(%pos, gd)
+    %a_3 = u64.max(%base_9, %a_2)
+    %a_4 = u64.div<wrap>(%a_3, %v)
+    %a_5 = u64.mul<wrap>(%a_4, %v)
+    (%sdc_4, %sdpo_4) = call sb_salta<GD, DC, DPO>(j, %a_5, %pos, gd, dc, dpo, %sdc_3, %sdpo_3)
+    %sdc_7 = theta_while(max = %nl, init = %sdc_4) |%i, %sdc_5| {
+      %i_2 = u64.mul<wrap>(j, %nl)
+      %i_3 = u64.add<wrap>(%i_2, %i)
+      %i_4 = u64.mul<wrap>(3:u64<wrap>, %i_3)
+      %i_5 = u64.add<wrap>(%i_4, 2:u64<wrap>)
+      %sdc_6 = store<DC>(dc, %i_5, %base_9, %sdc_5)
+      yield (continue = true, next_acc = %sdc_6)
+    }
+    yield (smov, sdk, %sdc_7, %sdpo_4, sdcv, w)
+  })
+  return (%smov_3, %sdk_3, %sdc_8, %sdpo_5, %sdcv_3, %w_3)
+}
+
+; Igual que `vu_cabe` en una vuelta del modelo: que cada conversación tenga dónde escribir sus filas, y dónde están sus cachés.
+fn hj_cabe<E, FIC, LIN, VEN, CAB, CAC, CAD, MOV, RES>(n: u64<wrap>, nl: u64<wrap>, vuelve: u64<wrap>, fila: u64<wrap>, e: slice<E, mut, u64<wrap>>, fic: slice<FIC, shr, u64<wrap>>, lin: slice<LIN, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, cad: slice<CAD, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, res: slice<RES, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, scad: st<CAD>, smov: st<MOV>, sres: st<RES>, w: st<world>) -> (se': st<E>, scac': st<CAC>, scad': st<CAD>, smov': st<MOV>, sres': st<RES>, w': st<world>)
+where disjoint(E, FIC, LIN, VEN, CAB, CAC, CAD, MOV, RES)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%se_20, %scac_13, %scad_10, %smov_3, %sres_5, %w_7) = gamma(%si_2, then = {
+    (%scad_2, %smov_2, %sres_2) = call vu_cabe<LIN, VEN, CAB, CAD, MOV, RES>(n, nl, vuelve, 1:u64<wrap>, fila, true, lin, ven, cabe, cad, mov, res, scad, smov, sres)
+    yield (%se_2, scac, %scad_2, %smov_2, %sres_2, w)
+  }, else = {
+    (%mal_5, %se_19, %scac_12, %scad_9, %w_6) = theta_while(max = n, init = (0:u64<wrap>, %se_2, scac, scad, w)) |%c, (%mal, %se_3, %scac_2, %scad_3, %w_2)| {
+      %j = u64.mul<wrap>(16:u64<wrap>, %c)
+      %j_2 = u64.add<wrap>(%j, 10:u64<wrap>)
+      %j_3 = cast<u64<wrap>>(fic[%j_2])
+      %pos = u64.mul<wrap>(2:u64<wrap>, %c)
+      %pos_2 = cast<u64<wrap>>(lin[%pos])
+      %m = u64.mul<wrap>(2:u64<wrap>, %c)
+      %m_2 = u64.add<wrap>(%m, 1:u64<wrap>)
+      %m_3 = cast<u64<wrap>>(lin[%m_2])
+      %si_3 = u64.ne(%m_3, 0:u64<wrap>)
+      %si_4 = u64.eq(%mal, 0:u64<wrap>)
+      %si_5 = bool.and(%si_3, %si_4)
+      (%mal_4, %se_18, %scac_11, %scad_8, %w_5) = gamma(%si_5, then = {
+        %a = u64.add<wrap>(%pos_2, 1:u64<wrap>)
+        (%a_2, %se_4) = load<E>(e, 101:u64<wrap>, %se_3)
+        %ve = call hj_resta(%a, %a_2)
+        (%primera, %se_5, %scac_3) = call hj_primera<E, CAC>(%j_3, e, cac) lend(%se_4, %scac_2)
+        %si_6 = u64.gt(%primera, %ve)
+        (%si_15, %se_10) = gamma(%si_6, then = {
+          yield (true, %se_5)
+        }, else = {
+          (%si_7, %se_6) = load<E>(e, 103:u64<wrap>, %se_5)
+          %si_8 = u64.ne(%si_7, 0:u64<wrap>)
+          (%si_14, %se_9) = gamma(%si_8, then = {
+            (%si_9, %se_7) = load<E>(e, 101:u64<wrap>, %se_6)
+            %si_10 = u64.add<wrap>(%si_9, %m_3)
+            (%si_11, %se_8) = load<E>(e, 100:u64<wrap>, %se_7)
+            %si_12 = u64.add<wrap>(%si_11, 1:u64<wrap>)
+            %si_13 = u64.gt(%si_10, %si_12)
+            yield (%si_13, %se_8)
+          }, else = {
+            yield (false, %se_6)
+          })
+          yield (%si_14, %se_9)
+        })
+        (%mal_3, %se_12, %scac_5, %w_4) = gamma(%si_15, then = {
+          yield (1:u64<wrap>, %se_10, %scac_3, %w_2)
+        }, else = {
+          (%mal_2, %se_11, %scac_4, %w_3) = call hj_escribe<E, CAC>(%j_3, %pos_2, %m_3, e, cac, %se_10, %scac_3, %w_2)
+          yield (%mal_2, %se_11, %scac_4, %w_3)
+        })
+        %si_16 = u64.eq(%mal_3, 0:u64<wrap>)
+        (%se_17, %scac_10, %scad_7) = gamma(%si_16, then = {
+          (%a_3, %se_13) = load<E>(e, 100:u64<wrap>, %se_12)
+          %a_4 = u64.div<wrap>(%ve, %a_3)
+          (%a_5, %se_14) = load<E>(e, 100:u64<wrap>, %se_13)
+          %a_6 = u64.mul<wrap>(%a_4, %a_5)
+          %a_7 = u64.add<wrap>(%pos_2, %m_3)
+          (%a_8, %se_15) = load<E>(e, 100:u64<wrap>, %se_14)
+          %a_9 = call hj_resta(%a_7, %a_8)
+          %a_10 = u64.max(%primera, %a_9)
+          (%scac_6, %se_16) = call hj_puntos<E, CAC>(%j_3, %a_6, %a_10, e, cac, %scac_5) lend(%se_15)
+          %v = u64.mul<wrap>(3:u64<wrap>, nl)
+          (%scac_9, %scad_6) = theta_while(max = %v, init = (%scac_6, %scad_3)) |%t, (%scac_7, %scad_4)| {
+            %i = u64.mul<wrap>(3:u64<wrap>, nl)
+            %i_2 = u64.mul<wrap>(%i, %c)
+            %i_3 = u64.add<wrap>(%i_2, %t)
+            %v_2 = u64.mul<wrap>(3:u64<wrap>, nl)
+            %v_3 = u64.mul<wrap>(%v_2, %j_3)
+            %v_4 = u64.add<wrap>(%v_3, %t)
+            (%v_5, %scac_8) = load<CAC>(cac, %v_4, %scac_7)
+            %scad_5 = store<CAD>(cad, %i_3, %v_5, %scad_4)
+            yield (continue = true, next_scac_7 = %scac_8, next_scad_4 = %scad_5)
+          }
+          yield (%se_16, %scac_9, %scad_6)
+        }, else = {
+          yield (%se_12, %scac_5, %scad_3)
+        })
+        yield (%mal_3, %se_17, %scac_10, %scad_7, %w_4)
+      }, else = {
+        yield (%mal, %se_3, %scac_2, %scad_3, %w_2)
+      })
+      yield (continue = true, next_mal = %mal_4, next_se_3 = %se_18, next_scac_2 = %scac_11, next_scad_3 = %scad_8, next_w_2 = %w_5)
+    }
+    %sres_3 = store<RES>(res, 0:u64<wrap>, 0:u64<wrap>, sres)
+    %sres_4 = store<RES>(res, 1:u64<wrap>, %mal_5, %sres_3)
+    yield (%se_19, %scac_12, %scad_9, smov, %sres_4, %w_6)
+  })
+  return (%se_20, %scac_13, %scad_10, %smov_3, %sres_5, %w_7)
+}
+
+; --- El principio que está en la tarjeta (`EnGPU`)
+fn hj_avisa<>(w: st<world>) -> (w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("[osir-llm] lo que comparten las conversaciones no cabe en la tarjeta: cada una lo subirá al empezar. Con menos --paralelo o menos --contexto cabría\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 150:u64<wrap>)
+  (%v, %w_2) = call sv_dice<PAL>(%pal_2, %w0)
+  return (%w_2)
+}
+
+; Lo quita. Si se copió allí de una conversación, hasta ahora no hacía falta en el host.
+fn hj_quita<E, GD, CAC, KV, DK, DC, DPO>(e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%si, %se_2) = load<E>(e, 106:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_21, %scac_11, %skv_7, %sdk_8, %w_13) = gamma(%si_2, then = {
+    (%j, %se_3) = load<E>(e, 41:u64<wrap>, %se_2)
+    (%j_2, %se_4) = load<E>(e, 106:u64<wrap>, %se_3)
+    %j_3 = u64.add<wrap>(%j, %j_2)
+    %j_4 = u64.sub<wrap>(%j_3, 1:u64<wrap>)
+    (%l, %se_5) = call hj_libro<E>(%j_4, e) lend(%se_4)
+    %si_3 = u64.add<wrap>(%l, 6:u64<wrap>)
+    (%si_4, %scac_2) = load<CAC>(cac, %si_3, scac)
+    %si_5 = u64.eq(%si_4, 0:u64<wrap>)
+    (%se_18, %scac_9, %skv_6, %sdk_7, %w_11) = gamma(%si_5, then = {
+      %n = u64.add<wrap>(%l, 4:u64<wrap>)
+      (%n_2, %scac_3) = load<CAC>(cac, %n, %scac_2)
+      (%desde, %se_6, %scac_4) = call hj_primera<E, CAC>(%j_4, e, cac) lend(%se_5, %scac_3)
+      (%v, %se_7) = load<E>(e, 40:u64<wrap>, %se_6)
+      %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+      (%se_10, %scac_7, %skv_5, %w_5) = theta_while(max = %v_2, init = (%se_7, %scac_4, skv, w)) |%h, (%se_8, %scac_5, %skv_2, %w_2)| {
+        (%de, %m, %anillo, %se_9, %scac_6) = call hj_tramo<E, CAC>(%j_4, %h, %desde, %n_2, e, cac) lend(%se_8, %scac_5)
+        %si_6 = u64.ne(%m, 0:u64<wrap>)
+        (%skv_4, %w_4) = gamma(%si_6, then = {
+          %z = slice.sub(kv, %de, %m)
+          (%skv_3, %w_3) = call sv_trae16<KV>(%z, %skv_2, %w_2)
+          yield (%skv_3, %w_3)
+        }, else = {
+          yield (%skv_2, %w_2)
+        })
+        yield (continue = true, next_se_8 = %se_9, next_scac_5 = %scac_6, next_skv_2 = %skv_4, next_w_2 = %w_4)
+      }
+      (%si_7, %se_11) = load<E>(e, 118:u64<wrap>, %se_10)
+      %si_8 = u64.ne(%si_7, 0:u64<wrap>)
+      (%se_17, %sdk_6, %w_10) = gamma(%si_8, then = {
+        %base = u64.mul<wrap>(3:u64<wrap>, %j_4)
+        %base_2 = cast<u64<wrap>>(gd[1:u64<wrap>])
+        %base_3 = u64.mul<wrap>(%base, %base_2)
+        %base_4 = u64.add<wrap>(%base_3, 2:u64<wrap>)
+        %base_5 = cast<u64<wrap>>(dc[%base_4])
+        %a = cast<u64<wrap>>(dpo[%j_4])
+        %m_2 = call hj_resta(%a, %base_5)
+        %m_3 = cast<u64<wrap>>(gd[2:u64<wrap>])
+        %m_4 = u64.mul<wrap>(%m_2, %m_3)
+        (%v_3, %se_12) = load<E>(e, 118:u64<wrap>, %se_11)
+        (%se_16, %sdk_5, %w_9) = theta_while(max = %v_3, init = (%se_12, sdk, %w_5)) |%h_2, (%se_13, %sdk_2, %w_6)| {
+          %si_9 = u64.ne(%m_4, 0:u64<wrap>)
+          (%se_15, %sdk_4, %w_8) = gamma(%si_9, then = {
+            (%v_4, %se_14) = call hj_suyo<E, GD>(%j_4, %h_2, %base_5, e, gd) lend(%se_13)
+            %z_2 = slice.sub(dk, %v_4, %m_4)
+            (%sdk_3, %w_7) = call sv_trae16<DK>(%z_2, %sdk_2, %w_6)
+            yield (%se_14, %sdk_3, %w_7)
+          }, else = {
+            yield (%se_13, %sdk_2, %w_6)
+          })
+          yield (continue = true, next_se_13 = %se_15, next_sdk_2 = %sdk_4, next_w_6 = %w_8)
+        }
+        yield (%se_16, %sdk_5, %w_9)
+      }, else = {
+        yield (%se_11, sdk, %w_5)
+      })
+      %i = u64.add<wrap>(%l, 6:u64<wrap>)
+      %scac_8 = store<CAC>(cac, %i, 1:u64<wrap>, %scac_7)
+      yield (%se_17, %scac_8, %skv_5, %sdk_6, %w_10)
+    }, else = {
+      yield (%se_5, %scac_2, skv, sdk, w)
+    })
+    (%se_19, %scac_10, %w_12) = call hj_cierra<E, CAC>(%j_4, e, cac, %se_18, %scac_9, %w_11)
+    %se_20 = store<E>(e, 106:u64<wrap>, 0:u64<wrap>, %se_19)
+    yield (%se_20, %scac_10, %skv_6, %sdk_7, %w_12)
+  }, else = {
+    yield (%se_2, scac, skv, sdk, w)
+  })
+  return (%se_21, %scac_11, %skv_7, %sdk_8, %w_13)
+}
+
+; Lo quita para hacer sitio: volverá cuando no quede ninguna conversación.
+fn hj_quita_por_sitio<E, GD, CAC, KV, DK, DC, DPO>(e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%v, %se_2) = load<E>(e, 106:u64<wrap>, se)
+  %se_3 = store<E>(e, 107:u64<wrap>, %v, %se_2)
+  %w_2 = call hj_avisa(w)
+  (%se_4, %scac_2, %skv_2, %sdk_2, %w_3) = call hj_quita<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_3, scac, skv, sdk, %w_2)
+  return (%se_4, %scac_2, %skv_2, %sdk_2, %w_3)
+}
+
+; El principio b, de `n` tokens, va a ser el de la tarjeta, si cabe: `hj_como` lo copiará allí de una conversación. `nuevo`: lo que supiera antes ya no vale.
+fn hj_principio<E, GD, CAC, KV, DK, DC, DPO>(b: u64<wrap>, n: u64<wrap>, nuevo: bool, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_18, %scac_8, %skv_3, %sdk_3, %w_8) = gamma(%si_2, then = {
+    (%j, %se_3) = load<E>(e, 41:u64<wrap>, %se_2)
+    %j_2 = u64.add<wrap>(%j, b)
+    (%si_6, %se_5) = gamma(nuevo, then = {
+      (%si_3, %se_4) = load<E>(e, 106:u64<wrap>, %se_3)
+      %si_4 = u64.add<wrap>(b, 1:u64<wrap>)
+      %si_5 = u64.eq(%si_3, %si_4)
+      yield (%si_5, %se_4)
+    }, else = {
+      yield (false, %se_3)
+    })
+    (%se_8, %scac_3, %w_3) = gamma(%si_6, then = {
+      (%se_6, %scac_2, %w_2) = call hj_cierra<E, CAC>(%j_2, e, cac, %se_5, scac, w)
+      %se_7 = store<E>(e, 106:u64<wrap>, 0:u64<wrap>, %se_6)
+      yield (%se_7, %scac_2, %w_2)
+    }, else = {
+      yield (%se_5, scac, w)
+    })
+    (%se_9, %scac_4, %skv_2, %sdk_2, %w_4) = call hj_quita<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_8, %scac_3, skv, sdk, %w_3)
+    %se_10 = store<E>(e, 107:u64<wrap>, 0:u64<wrap>, %se_9)
+    %se_11 = store<E>(e, 108:u64<wrap>, 0:u64<wrap>, %se_10)
+    (%se_13, %scac_6) = gamma(nuevo, then = {
+      (%i, %se_12) = call hj_libro<E>(%j_2, e) lend(%se_11)
+      %i_2 = u64.add<wrap>(%i, 6:u64<wrap>)
+      %scac_5 = store<CAC>(cac, %i_2, 0:u64<wrap>, %scac_4)
+      yield (%se_12, %scac_5)
+    }, else = {
+      yield (%se_11, %scac_4)
+    })
+    (%a, %se_14) = call hj_enteras<E>(n, e) lend(%se_13)
+    (%si_7, %se_15, %scac_7, %w_5) = call hj_abre<E, CAC>(%j_2, n, %a, e, cac, %se_14, %scac_6, %w_4)
+    %si_8 = u64.eq(%si_7, 0:u64<wrap>)
+    (%se_17, %w_7) = gamma(%si_8, then = {
+      %v = u64.add<wrap>(b, 1:u64<wrap>)
+      %se_16 = store<E>(e, 106:u64<wrap>, %v, %se_15)
+      yield (%se_16, %w_5)
+    }, else = {
+      %w_6 = call hj_avisa(%w_5)
+      yield (%se_15, %w_6)
+    })
+    yield (%se_17, %scac_7, %skv_2, %sdk_2, %w_7)
+  }, else = {
+    yield (%se_2, scac, skv, sdk, w)
+  })
+  return (%se_18, %scac_8, %skv_3, %sdk_3, %w_8)
+}
+
+; La conversación i acaba de partir del principio b. Si es la segunda seguida que parte de uno que no está en la tarjeta, el sitio es para él.
+fn hj_tras_partir<E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(mal: u64<wrap>, i: u64<wrap>, b: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, smov: st<MOV>, skv: st<KV>, sdk: st<DK>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (se': st<E>, scac': st<CAC>, smov': st<MOV>, skv': st<KV>, sdk': st<DK>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  %si_3 = u64.eq(mal, 0:u64<wrap>)
+  %si_3a = u64.lt(b, 4:u64<wrap>)
+  %si_3b = bool.and(%si_3, %si_3a)
+  %si_4 = bool.and(%si_2, %si_3b)
+  (%se_22, %scac_9, %smov_9, %skv_7, %sdk_9, %sdc_9, %sdpo_9, %sdcv_8, %w_11) = gamma(%si_4, then = {
+    (%si_5, %se_3) = load<E>(e, 106:u64<wrap>, %se_2)
+    %si_6 = u64.add<wrap>(b, 1:u64<wrap>)
+    %si_7 = u64.eq(%si_5, %si_6)
+    (%se_21, %scac_8, %smov_8, %skv_6, %sdk_8, %sdc_8, %sdpo_8, %sdcv_7, %w_10) = gamma(%si_7, then = {
+      %se_4 = store<E>(e, 108:u64<wrap>, 0:u64<wrap>, %se_3)
+      yield (%se_4, scac, smov, skv, sdk, sdc, sdpo, sdcv, w)
+    }, else = {
+      (%v, %se_5) = load<E>(e, 108:u64<wrap>, %se_3)
+      %v_2 = u64.add<wrap>(%v, 1:u64<wrap>)
+      %se_6 = store<E>(e, 108:u64<wrap>, %v_2, %se_5)
+      (%si_8, %se_7) = load<E>(e, 106:u64<wrap>, %se_6)
+      %si_9 = u64.ne(%si_8, 0:u64<wrap>)
+      (%si_12, %se_9) = gamma(%si_9, then = {
+        (%si_10, %se_8) = load<E>(e, 108:u64<wrap>, %se_7)
+        %si_11 = u64.gt(%si_10, 1:u64<wrap>)
+        yield (%si_11, %se_8)
+      }, else = {
+        yield (false, %se_7)
+      })
+      (%se_20, %scac_7, %smov_7, %skv_5, %sdk_7, %sdc_7, %sdpo_7, %sdcv_6, %w_9) = gamma(%si_12, then = {
+        (%se_10, %scac_2, %skv_2, %sdk_2, %w_2, %sdc_2, %sdpo_2) = call hj_principio<E, GD, CAC, KV, DK, DC, DPO>(b, n, false, e, gd, cac, kv, dk, dc, dpo, %se_9, scac, skv, sdk, w) lend(sdc, sdpo)
+        (%si_13, %se_11) = load<E>(e, 106:u64<wrap>, %se_10)
+        %si_14 = u64.ne(%si_13, 0:u64<wrap>)
+        (%se_19, %scac_6, %smov_6, %skv_4, %sdk_6, %sdc_6, %sdpo_6, %sdcv_5, %w_8) = gamma(%si_14, then = {
+          (%j, %se_12) = load<E>(e, 41:u64<wrap>, %se_11)
+          %j_2 = u64.add<wrap>(%j, b)
+          (%si_15, %se_13, %scac_3, %smov_2, %skv_3, %w_3) = call hj_pasa<E, CAC, MOV, KV>(%j_2, i, n, e, cac, mov, kv, %se_12, %scac_2, smov, %skv_2, %w_2)
+          %si_16 = u64.ne(%si_15, 0:u64<wrap>)
+          (%se_18, %scac_5, %smov_5, %sdk_5, %sdc_5, %sdpo_5, %sdcv_4, %w_7) = gamma(%si_16, then = {
+            (%se_14, %scac_4, %w_4) = call hj_cierra<E, CAC>(%j_2, e, cac, %se_13, %scac_3, %w_3)
+            %se_15 = store<E>(e, 106:u64<wrap>, 0:u64<wrap>, %se_14)
+            yield (%se_15, %scac_4, %smov_2, %sdk_2, %sdc_2, %sdpo_2, sdcv, %w_4)
+          }, else = {
+            %si_17 = cast<u64<wrap>>(gd[15:u64<wrap>])
+            %si_18 = u64.ne(%si_17, 0:u64<wrap>)
+            (%se_17, %smov_4, %sdk_4, %sdc_4, %sdpo_4, %sdcv_3, %w_6) = gamma(%si_18, then = {
+              (%smov_3, %sdk_3, %sdc_3, %sdpo_3, %sdcv_2, %w_5, %se_16) = call hj_sb_como<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(%j_2, i, n, e, gd, vm, dca, mov, dk, dc, dpo, dcv, %smov_2, %sdk_2, %sdc_2, %sdpo_2, sdcv, %w_3) lend(%se_13)
+              yield (%se_16, %smov_3, %sdk_3, %sdc_3, %sdpo_3, %sdcv_2, %w_5)
+            }, else = {
+              yield (%se_13, %smov_2, %sdk_2, %sdc_2, %sdpo_2, sdcv, %w_3)
+            })
+            yield (%se_17, %scac_3, %smov_4, %sdk_4, %sdc_4, %sdpo_4, %sdcv_3, %w_6)
+          })
+          yield (%se_18, %scac_5, %smov_5, %skv_3, %sdk_5, %sdc_5, %sdpo_5, %sdcv_4, %w_7)
+        }, else = {
+          yield (%se_11, %scac_2, smov, %skv_2, %sdk_2, %sdc_2, %sdpo_2, sdcv, %w_2)
+        })
+        yield (%se_19, %scac_6, %smov_6, %skv_4, %sdk_6, %sdc_6, %sdpo_6, %sdcv_5, %w_8)
+      }, else = {
+        yield (%se_9, scac, smov, skv, sdk, sdc, sdpo, sdcv, w)
+      })
+      yield (%se_20, %scac_7, %smov_7, %skv_5, %sdk_7, %sdc_7, %sdpo_7, %sdcv_6, %w_9)
+    })
+    yield (%se_21, %scac_8, %smov_8, %skv_6, %sdk_8, %sdc_8, %sdpo_8, %sdcv_7, %w_10)
+  }, else = {
+    yield (%se_2, scac, smov, skv, sdk, sdc, sdpo, sdcv, w)
+  })
+  return (%se_22, %scac_9, %smov_9, %skv_7, %sdk_9, %sdc_9, %sdpo_9, %sdcv_8, %w_11)
+}
+
+; Sin ninguna conversación abierta: vuelve a la tarjeta el que se quitó para hacer sitio, o el que se acaba de cargar del disco.
+fn hj_vuelve<E, GD, CAC, KV, DK, DC, DPO>(e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%b, %se_2) = load<E>(e, 107:u64<wrap>, se)
+  %b_2 = u64.sub<wrap>(%b, 1:u64<wrap>)
+  %se_3 = store<E>(e, 107:u64<wrap>, 0:u64<wrap>, %se_2)
+  (%j, %se_4) = load<E>(e, 41:u64<wrap>, %se_3)
+  %j_2 = u64.add<wrap>(%j, %b_2)
+  (%n, %se_5) = call hj_libro<E>(%j_2, e) lend(%se_4)
+  %n_2 = u64.add<wrap>(%n, 4:u64<wrap>)
+  (%n_3, %scac_2) = load<CAC>(cac, %n_2, scac)
+  (%desde, %se_6, %scac_3) = call hj_primera<E, CAC>(%j_2, e, cac) lend(%se_5, %scac_2)
+  (%se_7, %scac_4, %skv_2, %sdk_2, %w_2) = call hj_quita<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_6, %scac_3, skv, sdk, w)
+  (%si, %se_8, %scac_5, %w_3) = call hj_abre<E, CAC>(%j_2, %n_3, 0:u64<wrap>, e, cac, %se_7, %scac_4, %w_2)
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%se_24, %scac_12, %skv_8, %sdk_9, %w_16) = gamma(%si_2, then = {
+    (%si_3, %se_9, %scac_6, %w_4) = call hj_llega<E, CAC>(%j_2, %n_3, e, cac, %se_8, %scac_5, %w_3)
+    %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+    (%se_23, %scac_11, %skv_7, %sdk_8, %w_15) = gamma(%si_4, then = {
+      (%se_10, %scac_7, %w_5) = call hj_cierra<E, CAC>(%j_2, e, cac, %se_9, %scac_6, %w_4)
+      yield (%se_10, %scac_7, %skv_2, %sdk_2, %w_5)
+    }, else = {
+      (%v, %se_11) = load<E>(e, 40:u64<wrap>, %se_9)
+      %v_2 = u64.mul<wrap>(2:u64<wrap>, %v)
+      (%se_14, %scac_10, %skv_6, %w_9) = theta_while(max = %v_2, init = (%se_11, %scac_6, %skv_2, %w_4)) |%h, (%se_12, %scac_8, %skv_3, %w_6)| {
+        (%de, %m, %anillo, %se_13, %scac_9) = call hj_tramo<E, CAC>(%j_2, %h, %desde, %n_3, e, cac) lend(%se_12, %scac_8)
+        %si_5 = u64.ne(%m, 0:u64<wrap>)
+        (%skv_5, %w_8) = gamma(%si_5, then = {
+          %z = slice.sub(kv, %de, %m)
+          (%skv_4, %w_7) = call sv_cambia16<KV>(%z, %skv_3, %w_6)
+          yield (%skv_4, %w_7)
+        }, else = {
+          yield (%skv_3, %w_6)
+        })
+        yield (continue = true, next_se_12 = %se_13, next_scac_8 = %scac_9, next_skv_3 = %skv_5, next_w_6 = %w_8)
+      }
+      (%si_6, %se_15) = load<E>(e, 118:u64<wrap>, %se_14)
+      %si_7 = u64.ne(%si_6, 0:u64<wrap>)
+      (%se_21, %sdk_7, %w_14) = gamma(%si_7, then = {
+        %base = u64.mul<wrap>(3:u64<wrap>, %j_2)
+        %base_2 = cast<u64<wrap>>(gd[1:u64<wrap>])
+        %base_3 = u64.mul<wrap>(%base, %base_2)
+        %base_4 = u64.add<wrap>(%base_3, 2:u64<wrap>)
+        %base_5 = cast<u64<wrap>>(dc[%base_4])
+        %a = cast<u64<wrap>>(dpo[%j_2])
+        %m_2 = call hj_resta(%a, %base_5)
+        %m_3 = cast<u64<wrap>>(gd[2:u64<wrap>])
+        %m_4 = u64.mul<wrap>(%m_2, %m_3)
+        (%v_3, %se_16) = load<E>(e, 118:u64<wrap>, %se_15)
+        (%se_20, %sdk_6, %w_13) = theta_while(max = %v_3, init = (%se_16, %sdk_2, %w_9)) |%h_2, (%se_17, %sdk_3, %w_10)| {
+          %si_8 = u64.ne(%m_4, 0:u64<wrap>)
+          (%se_19, %sdk_5, %w_12) = gamma(%si_8, then = {
+            (%v_4, %se_18) = call hj_suyo<E, GD>(%j_2, %h_2, %base_5, e, gd) lend(%se_17)
+            %z_2 = slice.sub(dk, %v_4, %m_4)
+            (%sdk_4, %w_11) = call sv_cambia16<DK>(%z_2, %sdk_3, %w_10)
+            yield (%se_18, %sdk_4, %w_11)
+          }, else = {
+            yield (%se_17, %sdk_3, %w_10)
+          })
+          yield (continue = true, next_se_17 = %se_19, next_sdk_3 = %sdk_5, next_w_10 = %w_12)
+        }
+        yield (%se_20, %sdk_6, %w_13)
+      }, else = {
+        yield (%se_15, %sdk_2, %w_9)
+      })
+      %v_5 = u64.add<wrap>(%b_2, 1:u64<wrap>)
+      %se_22 = store<E>(e, 106:u64<wrap>, %v_5, %se_21)
+      yield (%se_22, %scac_10, %skv_6, %sdk_7, %w_14)
+    })
+    yield (%se_23, %scac_11, %skv_7, %sdk_8, %w_15)
+  }, else = {
+    yield (%se_8, %scac_5, %skv_2, %sdk_2, %w_3)
+  })
+  return (%se_24, %scac_12, %skv_8, %sdk_9, %w_16)
+}
+
+; --- Quién entra (`Motor`)
+; Al acabar una vuelta, y antes de que entre nadie: devuelve las páginas de las que se han cerrado y lo que tenían prometido las que se han quedado guardadas.
+fn hj_repasa<S, E, GD, CAC, KV, DK, DC, DPO>(s: slice<S, shr, u64<wrap>>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(S, E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_18, %scac_15, %skv_4, %sdk_4, %w_11) = gamma(%si_2, then = {
+    (%v, %se_3) = load<E>(e, 41:u64<wrap>, %se_2)
+    (%abiertas_5, %se_13, %scac_12, %w_8) = theta_while(max = %v, init = (0:u64<wrap>, %se_3, scac, w)) |%i, (%abiertas, %se_4, %scac_2, %w_2)| {
+      (%l, %se_5) = call hj_libro<E>(%i, e) lend(%se_4)
+      (%si_3, %scac_3) = load<CAC>(cac, %l, %scac_2)
+      %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+      (%abiertas_4, %se_12, %scac_11, %w_7) = gamma(%si_4, then = {
+        %si_5 = u64.mul<wrap>(32:u64<wrap>, %i)
+        %si_6 = cast<u64<wrap>>(s[%si_5])
+        %si_7 = u64.eq(%si_6, 0:u64<wrap>)
+        (%abiertas_3, %se_11, %scac_10, %w_6) = gamma(%si_7, then = {
+          (%se_6, %scac_4, %w_3) = call hj_cierra<E, CAC>(%i, e, cac, %se_5, %scac_3, %w_2)
+          %se_7 = store<E>(e, 109:u64<wrap>, 1:u64<wrap>, %se_6)
+          yield (%abiertas, %se_7, %scac_4, %w_3)
+        }, else = {
+          %abiertas_2 = u64.add<wrap>(%abiertas, 1:u64<wrap>)
+          %si_8 = u64.mul<wrap>(32:u64<wrap>, %i)
+          %si_9 = cast<u64<wrap>>(s[%si_8])
+          %si_10 = u64.eq(%si_9, 3:u64<wrap>)
+          (%si_14, %scac_6) = gamma(%si_10, then = {
+            %si_11 = u64.add<wrap>(%l, 7:u64<wrap>)
+            (%si_12, %scac_5) = load<CAC>(cac, %si_11, %scac_3)
+            %si_13 = u64.eq(%si_12, 0:u64<wrap>)
+            yield (%si_13, %scac_5)
+          }, else = {
+            yield (false, %scac_3)
+          })
+          (%se_10, %scac_9, %w_5) = gamma(%si_14, then = {
+            %a = u64.mul<wrap>(32:u64<wrap>, %i)
+            %a_2 = u64.add<wrap>(%a, 4:u64<wrap>)
+            %a_3 = cast<u64<wrap>>(s[%a_2])
+            %a_4 = u64.mul<wrap>(32:u64<wrap>, %i)
+            %a_5 = u64.add<wrap>(%a_4, 4:u64<wrap>)
+            %a_6 = cast<u64<wrap>>(s[%a_5])
+            (%v_2, %se_8, %scac_7, %w_4) = call hj_promete<E, CAC>(%i, %a_3, %a_6, 0:u64<wrap>, e, cac, %se_5, %scac_6, %w_2)
+            %i_2 = u64.add<wrap>(%l, 7:u64<wrap>)
+            %scac_8 = store<CAC>(cac, %i_2, 1:u64<wrap>, %scac_7)
+            %se_9 = store<E>(e, 109:u64<wrap>, 1:u64<wrap>, %se_8)
+            yield (%se_9, %scac_8, %w_4)
+          }, else = {
+            yield (%se_5, %scac_6, %w_2)
+          })
+          yield (%abiertas_2, %se_10, %scac_9, %w_5)
+        })
+        yield (%abiertas_3, %se_11, %scac_10, %w_6)
+      }, else = {
+        yield (%abiertas, %se_5, %scac_3, %w_2)
+      })
+      yield (continue = true, next_abiertas = %abiertas_4, next_se_4 = %se_12, next_scac_2 = %scac_11, next_w_2 = %w_7)
+    }
+    %si_15 = u64.eq(%abiertas_5, 0:u64<wrap>)
+    (%si_18, %se_15) = gamma(%si_15, then = {
+      (%si_16, %se_14) = load<E>(e, 107:u64<wrap>, %se_13)
+      %si_17 = u64.ne(%si_16, 0:u64<wrap>)
+      yield (%si_17, %se_14)
+    }, else = {
+      yield (false, %se_13)
+    })
+    (%se_17, %scac_14, %skv_3, %sdk_3, %w_10) = gamma(%si_18, then = {
+      (%se_16, %scac_13, %skv_2, %sdk_2, %w_9) = call hj_vuelve<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_15, %scac_12, skv, sdk, %w_8)
+      yield (%se_16, %scac_13, %skv_2, %sdk_2, %w_9)
+    }, else = {
+      yield (%se_15, %scac_12, skv, sdk, %w_8)
+    })
+    yield (%se_17, %scac_14, %skv_3, %sdk_3, %w_10)
+  }, else = {
+    yield (%se_2, scac, skv, sdk, w)
+  })
+  return (%se_18, %scac_15, %skv_4, %sdk_4, %w_11)
+}
+
+; Las páginas que comparte con el de la tarjeta una que parte del principio b, que sabe `sabe` tokens.
+fn hj_comunes<E>(b: u64<wrap>, sabe: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = u64.ne(b, 18446744073709551615:u64<wrap>)
+  %n_5 = gamma(%n, then = {
+    %n_2 = cast<u64<wrap>>(e[106:u64<wrap>])
+    %n_3 = u64.add<wrap>(b, 1:u64<wrap>)
+    %n_4 = u64.eq(%n_2, %n_3)
+    yield %n_4
+  }, else = {
+    yield false
+  })
+  %n_7 = gamma(%n_5, then = {
+    %n_6 = call hj_enteras<E>(sabe, e)
+    yield %n_6
+  }, else = {
+    yield 0:u64<wrap>
+  })
+  return (%n_7)
+}
+
+; La guardada más antigua, sin contar `menos`. -1 si no hay.
+fn hj_vieja<E, S>(menos: u64<wrap>, e: slice<E, shr, u64<wrap>>, s: slice<S, shr, u64<wrap>>) -> (k: u64<wrap>)
+{
+  %v = cast<u64<wrap>>(e[41:u64<wrap>])
+  %k_5 = theta_while(max = %v, init = 18446744073709551615:u64<wrap>) |%i, %k| {
+    %si = u64.mul<wrap>(32:u64<wrap>, %i)
+    %si_2 = cast<u64<wrap>>(s[%si])
+    %si_3 = u64.eq(%si_2, 3:u64<wrap>)
+    %si_4 = u64.ne(%i, menos)
+    %si_5 = bool.and(%si_3, %si_4)
+    %k_4 = gamma(%si_5, then = {
+      %si_6 = u64.eq(%k, 18446744073709551615:u64<wrap>)
+      %k_3 = gamma(%si_6, then = {
+        yield %i
+      }, else = {
+        %si_7 = u64.mul<wrap>(32:u64<wrap>, %i)
+        %si_8 = u64.add<wrap>(%si_7, 21:u64<wrap>)
+        %si_9 = cast<u64<wrap>>(s[%si_8])
+        %si_10 = u64.mul<wrap>(32:u64<wrap>, %k)
+        %si_11 = u64.add<wrap>(%si_10, 21:u64<wrap>)
+        %si_12 = cast<u64<wrap>>(s[%si_11])
+        %si_13 = u64.lt(%si_9, %si_12)
+        %k_2 = gamma(%si_13, then = {
+          yield %i
+        }, else = {
+          yield %k
+        })
+        yield %k_2
+      })
+      yield %k_3
+    }, else = {
+      yield %k
+    })
+    yield (continue = true, next_acc = %k_4)
+  }
+  return (%k_5)
+}
+
+; Un hueco libre, mejor si ya tiene anillos. -1 si no hay.
+fn hj_libre<E, S, CAC>(e: slice<E, shr, u64<wrap>>, s: slice<S, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (k: u64<wrap>)
+{
+  %v = cast<u64<wrap>>(e[41:u64<wrap>])
+  (%k_6, %con_3) = theta_while(max = %v, init = (18446744073709551615:u64<wrap>, false)) |%i, (%k, %con)| {
+    %si = u64.mul<wrap>(32:u64<wrap>, %i)
+    %si_2 = cast<u64<wrap>>(s[%si])
+    %si_3 = u64.eq(%si_2, 0:u64<wrap>)
+    %si_4 = bool.not(%con)
+    %si_5 = bool.and(%si_3, %si_4)
+    (%k_5, %con_2) = gamma(%si_5, then = {
+      %suyos = call hj_libro<E>(%i, e)
+      %suyos_2 = u64.add<wrap>(%suyos, 5:u64<wrap>)
+      %suyos_3 = cast<u64<wrap>>(cac[%suyos_2])
+      %suyos_4 = u64.ne(%suyos_3, 0:u64<wrap>)
+      %k_2 = u64.eq(%k, 18446744073709551615:u64<wrap>)
+      %k_3 = bool.or(%suyos_4, %k_2)
+      %k_4 = select(%k_3, %i, %k)
+      yield (%k_4, %suyos_4)
+    }, else = {
+      yield (%k, %con)
+    })
+    yield (continue = true, next_k = %k_5, next_con = %con_2)
+  }
+  return (%k_6)
+}
+
+; La dormida que más comparte con esa entrada, si es más que los `sabe` tokens del principio b, y cuánto. Si no, b y `sabe`. Puede no ser entera: la plantilla cambia el final de
+; una respuesta al meterla en el historial, y se vuelve atrás como en una guardada. Queda al menos un token por leer.
+fn hj_dormida<SUY, BI, BL, VEN, E, CAC>(b: u64<wrap>, sabe: u64<wrap>, n: u64<wrap>, ctx: u64<wrap>, suya: slice<SUY, shr, u32<wrap>>, bi: slice<BI, shr, u32<wrap>>, bl: slice<BL, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (b': u64<wrap>, sabe': u64<wrap>)
+where disjoint(SUY, BI, BL, VEN, E, CAC)
+{
+  %cuantas = cast<u64<wrap>>(e[82:u64<wrap>])
+  %sit = cast<u64<wrap>>(e[41:u64<wrap>])
+  %queda = u64.sub<wrap>(n, 1:u64<wrap>)
+  (%b_9, %sabe_9) = theta_while(max = %cuantas, init = (b, sabe)) |%k, (%b_2, %sabe_2)| {
+    %d = u64.add<wrap>(%k, 4:u64<wrap>)
+    %l = u64.mul<wrap>(2:u64<wrap>, %d)
+    %l_2 = cast<u64<wrap>>(bl[%l])
+    %a = u64.min(%l_2, %queda)
+    %si = u64.gt(%a, %sabe_2)
+    (%b_8, %sabe_8) = gamma(%si, then = {
+      %v = u64.mul<wrap>(%d, ctx)
+      %z = slice.sub(bi, %v, %a)
+      %x = call sv_comun<SUY, BI>(suya, %z, %a)
+      %si_2 = u64.gt(%x, %sabe_2)
+      %si_4 = gamma(%si_2, then = {
+        %j = u64.add<wrap>(%sit, %d)
+        %si_3 = call sg_puede<E, CAC, VEN>(%j, %x, e, cac, ven)
+        yield %si_3
+      }, else = {
+        yield false
+      })
+      %b_3 = select(%si_4, %d, %b_2)
+      %sabe_3 = select(%si_4, %x, %sabe_2)
+      yield (%b_3, %sabe_3)
+    }, else = {
+      yield (%b_2, %sabe_2)
+    })
+    yield (continue = true, next_b_2 = %b_8, next_sabe_2 = %sabe_8)
+  }
+  return (%b_9, %sabe_9)
+}
+
+; Antes de cerrar la guardada k para hacer sitio, la deja en el host: en un sitio libre o en el de la que lleva más tiempo dormida, sin tocar el sitio `menos`.
+fn hj_duerme<E, S, GD, VM, DCA, CAC, MOV, KV, TOK, BI, BL, DK, DC, DPO, DCV>(k: u64<wrap>, menos: u64<wrap>, ctx: u64<wrap>, e: slice<E, mut, u64<wrap>>, s: slice<S, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, tok: slice<TOK, shr, u32<wrap>>, bi: slice<BI, mut, u32<wrap>>, bl: slice<BL, mut, u64<wrap>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, se: st<E>, scac: st<CAC>, smov: st<MOV>, skv: st<KV>, sbi: st<BI>, sbl: st<BL>, sdk: st<DK>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (se': st<E>, scac': st<CAC>, smov': st<MOV>, skv': st<KV>, sbi': st<BI>, sbl': st<BL>, sdk': st<DK>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(E, S, GD, VM, DCA, CAC, MOV, KV, TOK, BI, BL, DK, DC, DPO, DCV)
+{
+  (%cuantas, %se_2) = load<E>(e, 82:u64<wrap>, se)
+  (%d_9, %cuando_9, %sbl_2) = theta_while(max = %cuantas, init = (0:u64<wrap>, 18446744073709551615:u64<wrap>, sbl)) |%i, (%d, %cuando, %sbl_3)| {
+    %d_2 = u64.add<wrap>(%i, 4:u64<wrap>)
+    %l = u64.mul<wrap>(2:u64<wrap>, %d_2)
+    %l_2 = u64.add<wrap>(%l, 1:u64<wrap>)
+    (%u, %sbl_4) = load<BL>(bl, %l_2, %sbl_3)
+    %si = u64.lt(%u, %cuando)
+    %si_2 = u64.ne(%d_2, menos)
+    %si_3 = bool.and(%si, %si_2)
+    %d_3 = select(%si_3, %d_2, %d)
+    %cuando_2 = select(%si_3, %u, %cuando)
+    yield (continue = true, next_d = %d_3, next_cuando = %cuando_2, next_sbl_3 = %sbl_4)
+  }
+  %o = u64.mul<wrap>(32:u64<wrap>, k)
+  %o_2 = u64.add<wrap>(%o, 4:u64<wrap>)
+  %n = cast<u64<wrap>>(s[%o_2])
+  %vale = u64.ne(%d_9, 0:u64<wrap>)
+  %vale_2 = u64.ne(%n, 0:u64<wrap>)
+  %vale_3 = bool.and(%vale, %vale_2)
+  (%se_9, %scac_9, %smov_9, %skv_9, %sbi_9, %sbl_9, %sdk_9, %sdc_9, %sdpo_9, %sdcv_9, %w_9) = gamma(%vale_3, then = {
+    (%sit, %se_3) = load<E>(e, 41:u64<wrap>, %se_2)
+    %j = u64.add<wrap>(%sit, %d_9)
+    (%mal, %se_4, %scac_2, %smov_2, %skv_2, %w_2) = call hj_pasa<E, CAC, MOV, KV>(%j, k, %n, e, cac, mov, kv, %se_3, scac, smov, skv, w)
+    %h = cast<u64<wrap>>(gd[0:u64<wrap>])
+    %h_2 = u64.ne(%h, 0:u64<wrap>)
+    %bien = u64.eq(%mal, 0:u64<wrap>)
+    %h_3 = bool.and(%h_2, %bien)
+    (%se_5, %smov_4, %sdk_3, %sdc_3, %sdpo_3, %sdcv_3, %w_4) = gamma(%h_3, then = {
+      (%smov_3, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_3, %se_6) = call hj_sb_como<E, GD, VM, DCA, MOV, DK, DC, DPO, DCV>(%j, k, %n, e, gd, vm, dca, mov, dk, dc, dpo, dcv, %smov_2, sdk, sdc, sdpo, sdcv, %w_2) lend(%se_4)
+      yield (%se_6, %smov_3, %sdk_2, %sdc_2, %sdpo_2, %sdcv_2, %w_3)
+    }, else = {
+      yield (%se_4, %smov_2, sdk, sdc, sdpo, sdcv, %w_2)
+    })
+    %a = u64.mul<wrap>(k, ctx)
+    %z = slice.sub(tok, %a, %n)
+    %b = u64.mul<wrap>(%d_9, ctx)
+    %z_2 = slice.sub(bi, %b, %n)
+    %sbi_4 = theta_while(max = %n, init = sbi) |%i, %sbi_2| {
+      %x = cast<u32<wrap>>(%z[%i])
+      %sbi_3 = store<BI>(%z_2, %i, %x, %sbi_2)
+      yield (continue = true, next_acc = %sbi_3)
+    }
+    (%v, %se_7) = load<E>(e, 34:u64<wrap>, %se_5)
+    %v_2 = u64.add<wrap>(%v, 1:u64<wrap>)
+    %se_8 = store<E>(e, 34:u64<wrap>, %v_2, %se_7)
+    (%v_3, %se_10) = load<E>(e, 129:u64<wrap>, %se_8)
+    %v_4 = u64.add<wrap>(%v_3, 1:u64<wrap>)
+    %se_11 = store<E>(e, 129:u64<wrap>, %v_4, %se_10)
+    %l = u64.mul<wrap>(2:u64<wrap>, %d_9)
+    %l_2 = u64.add<wrap>(%l, 1:u64<wrap>)
+    %sabe = select(%bien, %n, 0:u64<wrap>)
+    %usada = select(%bien, %v_2, 0:u64<wrap>)
+    %sbl_3 = store<BL>(bl, %l, %sabe, %sbl_2)
+    %sbl_4 = store<BL>(bl, %l_2, %usada, %sbl_3)
+    yield (%se_11, %scac_2, %smov_4, %skv_2, %sbi_4, %sbl_4, %sdk_3, %sdc_3, %sdpo_3, %sdcv_3, %w_4)
+  }, else = {
+    yield (%se_2, scac, smov, skv, sbi, %sbl_2, sdk, sdc, sdpo, sdcv, w)
+  })
+  return (%se_9, %scac_9, %smov_9, %skv_9, %sbi_9, %sbl_9, %sdk_9, %sdc_9, %sdpo_9, %sdcv_9, %w_9)
+}
+
+; Que la guardada j pueda seguir desde `pos` hasta `hasta` o, si j es -1, que quepa una nueva que parta del principio b. Si no hay sitio, cierra las demás guardadas, de
+; la más antigua a la más nueva, y si no queda nadie en marcha quita también lo que comparten. Mientras haya alguien en marcha no cierra ninguna en balde: si con todas
+; no basta, da cuántas páginas faltan.
+fn hj_con_sitio<S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(j: u64<wrap>, pos: u64<wrap>, hasta: u64<wrap>, b: u64<wrap>, sabe: u64<wrap>, ctx: u64<wrap>, s: slice<S, mut, u64<wrap>>, tok: slice<TOK, shr, u32<wrap>>, bi: slice<BI, mut, u32<wrap>>, bl: slice<BL, mut, u64<wrap>>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, ss: st<S>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, sbi: st<BI>, sbl: st<BL>, smov: st<MOV>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (faltan: u64<wrap>, ss': st<S>, se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, sbi': st<BI>, sbl': st<BL>, smov': st<MOV>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV)
+{
+  (%max, %se_2) = load<E>(e, 41:u64<wrap>, se)
+  %max_2 = u64.add<wrap>(%max, 2:u64<wrap>)
+  (%faltan_6, %otra_7, %ss_12, %se_29, %scac_19, %skv_9, %sdk_9, %sbi_r9, %sbl_r9, %smov_r9, %sdc_r9, %sdpo_r9, %sdcv_r9, %w_13) = theta_while(max = %max_2, init = (1:u64<wrap>, true, ss, %se_2, scac, skv, sdk, sbi, sbl, smov, sdc, sdpo, sdcv, w)) |%i, (%faltan, %otra, %ss_2, %se_3, %scac_2, %skv_2, %sdk_2, %sbi_r0, %sbl_r0, %smov_r0, %sdc_r0, %sdpo_r0, %sdcv_r0, %w_2)| {
+    (%faltan_5, %otra_6, %ss_11, %se_28, %scac_18, %skv_8, %sdk_8, %sbi_r6, %sbl_r6, %smov_r6, %sdc_r6, %sdpo_r6, %sdcv_r6, %w_12) = gamma(%otra, then = {
+      %si = u64.ne(j, 18446744073709551615:u64<wrap>)
+      (%faltan_4, %se_8, %scac_5, %w_5) = gamma(%si, then = {
+        (%faltan_2, %se_4, %scac_3, %w_3) = call hj_promete<E, CAC>(j, pos, hasta, 0:u64<wrap>, e, cac, %se_3, %scac_2, %w_2)
+        yield (%faltan_2, %se_4, %scac_3, %w_3)
+      }, else = {
+        (%hay, %se_5, %w_4, %scac_4) = call hj_hay<E, CAC>(e, cac, %se_3, %w_2) lend(%scac_2)
+        (%a, %se_6) = call hj_comunes<E>(b, sabe, e) lend(%se_5)
+        (%a_2, %se_7) = call hj_pide<E>(hasta, %a, e) lend(%se_6)
+        %faltan_3 = call hj_resta(%a_2, %hay)
+        yield (%faltan_3, %se_7, %scac_4, %w_4)
+      })
+      %si_2 = u64.ne(%faltan_4, 0:u64<wrap>)
+      (%otra_5, %ss_10, %se_27, %scac_17, %skv_7, %sdk_7, %sbi_r5, %sbl_r5, %smov_r5, %sdc_r5, %sdpo_r5, %sdcv_r5, %w_11) = gamma(%si_2, then = {
+        (%v, %se_9) = load<E>(e, 41:u64<wrap>, %se_8)
+        (%suman_18, %ss_5, %se_16, %scac_11) = theta_while(max = %v, init = (0:u64<wrap>, %ss_2, %se_9, %scac_5)) |%i_2, (%suman, %ss_3, %se_10, %scac_6)| {
+          (%l, %se_11) = call hj_libro<E>(%i_2, e) lend(%se_10)
+          %si_3 = u64.mul<wrap>(32:u64<wrap>, %i_2)
+          (%si_4, %ss_4) = load<S>(s, %si_3, %ss_3)
+          %si_5 = u64.eq(%si_4, 3:u64<wrap>)
+          %si_6 = u64.ne(%i_2, j)
+          %si_7 = bool.and(%si_5, %si_6)
+          (%suman_17, %se_15, %scac_10) = gamma(%si_7, then = {
+            %suman_2 = u64.add<wrap>(%l, 3:u64<wrap>)
+            (%suman_3, %scac_7) = load<CAC>(cac, %suman_2, %scac_6)
+            %suman_4 = u64.add<wrap>(%suman, %suman_3)
+            (%suman_5, %se_12) = load<E>(e, 102:u64<wrap>, %se_11)
+            %suman_6 = u64.add<wrap>(%l, 2:u64<wrap>)
+            (%suman_7, %scac_8) = load<CAC>(cac, %suman_6, %scac_7)
+            %suman_8 = u64.add<wrap>(%l, 1:u64<wrap>)
+            (%suman_9, %scac_9) = load<CAC>(cac, %suman_8, %scac_8)
+            %suman_10 = u64.sub<wrap>(%suman_7, %suman_9)
+            %suman_11 = u64.mul<wrap>(%suman_5, %suman_10)
+            %suman_12 = u64.add<wrap>(%suman_4, %suman_11)
+            (%suman_13, %se_13) = load<E>(e, 104:u64<wrap>, %se_12)
+            %suman_14 = u64.add<wrap>(%suman_12, %suman_13)
+            (%suman_15, %se_14) = load<E>(e, 105:u64<wrap>, %se_13)
+            %suman_16 = u64.add<wrap>(%suman_14, %suman_15)
+            yield (%suman_16, %se_14, %scac_9)
+          }, else = {
+            yield (%suman, %se_11, %scac_6)
+          })
+          yield (continue = true, next_suman = %suman_17, next_ss_3 = %ss_4, next_se_10 = %se_15, next_scac_6 = %scac_10)
+        }
+        (%k, %se_17, %ss_6) = call hj_vieja<E, S>(j, e, s) lend(%se_16, %ss_5)
+        (%si_8, %se_18) = load<E>(e, 16:u64<wrap>, %se_17)
+        %si_9 = u64.eq(%si_8, 0:u64<wrap>)
+        %si_10 = u64.ge(%suman_18, %faltan_4)
+        %si_11 = bool.or(%si_9, %si_10)
+        (%otra_4, %ss_9, %se_26, %scac_16, %skv_6, %sdk_6, %sbi_r4, %sbl_r4, %smov_r4, %sdc_r4, %sdpo_r4, %sdcv_r4, %w_10) = gamma(%si_11, then = {
+          %si_12 = u64.ne(%k, 18446744073709551615:u64<wrap>)
+          (%otra_3, %ss_8, %se_25, %scac_15, %skv_5, %sdk_5, %sbi_r3, %sbl_r3, %smov_r3, %sdc_r3, %sdpo_r3, %sdcv_r3, %w_9) = gamma(%si_12, then = {
+            (%se_d, %scac_d, %smov_d, %skv_d, %sbi_d, %sbl_d, %sdk_d, %sdc_d, %sdpo_d, %sdcv_d, %w_d, %ss_d) = call hj_duerme<E, S, GD, VM, DCA, CAC, MOV, KV, TOK, BI, BL, DK, DC, DPO, DCV>(%k, b, ctx, e, s, gd, vm, dca, cac, mov, kv, tok, bi, bl, dk, dc, dpo, dcv, %se_18, %scac_11, %smov_r0, %skv_2, %sbi_r0, %sbl_r0, %sdk_2, %sdc_r0, %sdpo_r0, %sdcv_r0, %w_5) lend(%ss_6)
+            %i_3 = u64.mul<wrap>(32:u64<wrap>, %k)
+            %ss_7 = store<S>(s, %i_3, 0:u64<wrap>, %ss_d)
+            (%se_19, %scac_12, %w_6) = call hj_cierra<E, CAC>(%k, e, cac, %se_d, %scac_d, %w_d)
+            yield (true, %ss_7, %se_19, %scac_12, %skv_d, %sdk_d, %sbi_d, %sbl_d, %smov_d, %sdc_d, %sdpo_d, %sdcv_d, %w_6)
+          }, else = {
+            (%si_13, %se_20) = load<E>(e, 16:u64<wrap>, %se_18)
+            %si_14 = u64.eq(%si_13, 0:u64<wrap>)
+            (%si_17, %se_22) = gamma(%si_14, then = {
+              (%si_15, %se_21) = load<E>(e, 106:u64<wrap>, %se_20)
+              %si_16 = u64.ne(%si_15, 0:u64<wrap>)
+              yield (%si_16, %se_21)
+            }, else = {
+              yield (false, %se_20)
+            })
+            (%otra_2, %se_24, %scac_14, %skv_4, %sdk_4, %sdc_q, %sdpo_q, %w_8) = gamma(%si_17, then = {
+              (%se_23, %scac_13, %skv_3, %sdk_3, %w_7, %sdc_p, %sdpo_p) = call hj_quita_por_sitio<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_22, %scac_11, %skv_2, %sdk_2, %w_5) lend(%sdc_r0, %sdpo_r0)
+              yield (true, %se_23, %scac_13, %skv_3, %sdk_3, %sdc_p, %sdpo_p, %w_7)
+            }, else = {
+              yield (false, %se_22, %scac_11, %skv_2, %sdk_2, %sdc_r0, %sdpo_r0, %w_5)
+            })
+            yield (%otra_2, %ss_6, %se_24, %scac_14, %skv_4, %sdk_4, %sbi_r0, %sbl_r0, %smov_r0, %sdc_q, %sdpo_q, %sdcv_r0, %w_8)
+          })
+          yield (%otra_3, %ss_8, %se_25, %scac_15, %skv_5, %sdk_5, %sbi_r3, %sbl_r3, %smov_r3, %sdc_r3, %sdpo_r3, %sdcv_r3, %w_9)
+        }, else = {
+          yield (false, %ss_6, %se_18, %scac_11, %skv_2, %sdk_2, %sbi_r0, %sbl_r0, %smov_r0, %sdc_r0, %sdpo_r0, %sdcv_r0, %w_5)
+        })
+        yield (%otra_4, %ss_9, %se_26, %scac_16, %skv_6, %sdk_6, %sbi_r4, %sbl_r4, %smov_r4, %sdc_r4, %sdpo_r4, %sdcv_r4, %w_10)
+      }, else = {
+        yield (false, %ss_2, %se_8, %scac_5, %skv_2, %sdk_2, %sbi_r0, %sbl_r0, %smov_r0, %sdc_r0, %sdpo_r0, %sdcv_r0, %w_5)
+      })
+      yield (%faltan_4, %otra_5, %ss_10, %se_27, %scac_17, %skv_7, %sdk_7, %sbi_r5, %sbl_r5, %smov_r5, %sdc_r5, %sdpo_r5, %sdcv_r5, %w_11)
+    }, else = {
+      yield (%faltan, %otra, %ss_2, %se_3, %scac_2, %skv_2, %sdk_2, %sbi_r0, %sbl_r0, %smov_r0, %sdc_r0, %sdpo_r0, %sdcv_r0, %w_2)
+    })
+    yield (continue = %otra, next_faltan = %faltan_5, next_otra = %otra_6, next_ss_2 = %ss_11, next_se_3 = %se_28, next_scac_2 = %scac_18, next_skv_2 = %skv_8, next_sdk_2 = %sdk_8, next_sbi_r0 = %sbi_r6, next_sbl_r0 = %sbl_r6, next_smov_r0 = %smov_r6, next_sdc_r0 = %sdc_r6, next_sdpo_r0 = %sdpo_r6, next_sdcv_r0 = %sdcv_r6, next_w_2 = %w_12)
+  }
+  return (%faltan_6, %ss_12, %se_29, %scac_19, %skv_9, %sdk_9, %sbi_r9, %sbl_r9, %smov_r9, %sdc_r9, %sdpo_r9, %sdcv_r9, %w_13)
+}
+
+; Abre una nueva para llegar a `hasta`, que va a partir del principio b. `i`, en qué hueco.
+fn hj_una<S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(hasta: u64<wrap>, b: u64<wrap>, sabe: u64<wrap>, ctx: u64<wrap>, s: slice<S, mut, u64<wrap>>, tok: slice<TOK, shr, u32<wrap>>, bi: slice<BI, mut, u32<wrap>>, bl: slice<BL, mut, u64<wrap>>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, ss: st<S>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, sbi: st<BI>, sbl: st<BL>, smov: st<MOV>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (i: u64<wrap>, faltan: u64<wrap>, ss': st<S>, se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, sbi': st<BI>, sbl': st<BL>, smov': st<MOV>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV)
+{
+  (%i, %se_2, %ss_2, %scac_2) = call hj_libre<E, S, CAC>(e, s, cac) lend(se, ss, scac)
+  %si = u64.eq(%i, 18446744073709551615:u64<wrap>)
+  (%ss_6, %se_6, %scac_5, %skv_u3, %sdk_u3, %sbi_u3, %sbl_u3, %smov_u3, %sdc_u3, %sdpo_u3, %sdcv_u3, %w_4) = gamma(%si, then = {
+    (%k, %se_3, %ss_3) = call hj_vieja<E, S>(18446744073709551615:u64<wrap>, e, s) lend(%se_2, %ss_2)
+    %si_2 = u64.ne(%k, 18446744073709551615:u64<wrap>)
+    (%ss_5, %se_5, %scac_4, %skv_u2, %sdk_u2, %sbi_u2, %sbl_u2, %smov_u2, %sdc_u2, %sdpo_u2, %sdcv_u2, %w_3) = gamma(%si_2, then = {
+      (%se_d, %scac_d, %smov_d, %skv_d, %sbi_d, %sbl_d, %sdk_d, %sdc_d, %sdpo_d, %sdcv_d, %w_d, %ss_d) = call hj_duerme<E, S, GD, VM, DCA, CAC, MOV, KV, TOK, BI, BL, DK, DC, DPO, DCV>(%k, b, ctx, e, s, gd, vm, dca, cac, mov, kv, tok, bi, bl, dk, dc, dpo, dcv, %se_3, %scac_2, smov, skv, sbi, sbl, sdk, sdc, sdpo, sdcv, w) lend(%ss_3)
+      %i_2 = u64.mul<wrap>(32:u64<wrap>, %k)
+      %ss_4 = store<S>(s, %i_2, 0:u64<wrap>, %ss_d)
+      (%se_4, %scac_3, %w_2) = call hj_cierra<E, CAC>(%k, e, cac, %se_d, %scac_d, %w_d)
+      yield (%ss_4, %se_4, %scac_3, %skv_d, %sdk_d, %sbi_d, %sbl_d, %smov_d, %sdc_d, %sdpo_d, %sdcv_d, %w_2)
+    }, else = {
+      yield (%ss_3, %se_3, %scac_2, skv, sdk, sbi, sbl, smov, sdc, sdpo, sdcv, w)
+    })
+    yield (%ss_5, %se_5, %scac_4, %skv_u2, %sdk_u2, %sbi_u2, %sbl_u2, %smov_u2, %sdc_u2, %sdpo_u2, %sdcv_u2, %w_3)
+  }, else = {
+    yield (%ss_2, %se_2, %scac_2, skv, sdk, sbi, sbl, smov, sdc, sdpo, sdcv, w)
+  })
+  (%faltan, %ss_7, %se_7, %scac_6, %skv_2, %sdk_2, %sbi_u4, %sbl_u4, %smov_u4, %sdc_u4, %sdpo_u4, %sdcv_u4, %w_5) = call hj_con_sitio<S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(18446744073709551615:u64<wrap>, 0:u64<wrap>, hasta, b, sabe, ctx, s, tok, bi, bl, e, gd, vm, dca, cac, mov, kv, dk, dc, dpo, dcv, %ss_6, %se_6, %scac_5, %skv_u3, %sdk_u3, %sbi_u3, %sbl_u3, %smov_u3, %sdc_u3, %sdpo_u3, %sdcv_u3, %w_4)
+  (%i_3, %se_8, %ss_8, %scac_7) = call hj_libre<E, S, CAC>(e, s, cac) lend(%se_7, %ss_7, %scac_6)
+  %si_3 = u64.eq(%i_3, 18446744073709551615:u64<wrap>)
+  %faltan_3 = gamma(%si_3, then = {
+    %faltan_2 = u64.max(%faltan, 1:u64<wrap>)
+    yield %faltan_2
+  }, else = {
+    yield %faltan
+  })
+  %si_4 = u64.eq(%faltan_3, 0:u64<wrap>)
+  (%faltan_5, %se_11, %scac_9, %w_7) = gamma(%si_4, then = {
+    (%a, %se_9) = call hj_comunes<E>(b, sabe, e) lend(%se_8)
+    (%faltan_4, %se_10, %scac_8, %w_6) = call hj_abre<E, CAC>(%i_3, hasta, %a, e, cac, %se_9, %scac_7, %w_5)
+    yield (%faltan_4, %se_10, %scac_8, %w_6)
+  }, else = {
+    yield (%faltan_3, %se_8, %scac_7, %w_5)
+  })
+  return (%i_3, %faltan_5, %ss_8, %se_11, %scac_9, %skv_2, %sdk_2, %sbi_u4, %sbl_u4, %smov_u4, %sdc_u4, %sdpo_u4, %sdcv_u4, %w_7)
+}
+
+; ¿Entra ya la primera de la cola? Sin páginas, si `quiere`. Con ellas, si hay memoria hasta su límite: queda abierta y prometida, y en `e`, en qué hueco y desde
+; dónde sigue. Si no la hay, espera a que acabe otra, y las que llegaron después, detrás de ella.
+fn hj_entra<Z, IDS, S, QU, TOK, BI, BL, VEN, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(quiere: bool, ctx: u64<wrap>, z: slice<Z, shr, u64<wrap>>, ids: slice<IDS, shr, u32<wrap>>, s: slice<S, mut, u64<wrap>>, qu: slice<QU, shr, u64<wrap>>, tok: slice<TOK, shr, u32<wrap>>, bi: slice<BI, mut, u32<wrap>>, bl: slice<BL, mut, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, vm: slice<VM, shr, u64<wrap>>, dca: slice<DCA, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, mov: slice<MOV, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, dcv: slice<DCV, mut, u64<wrap>>, ss: st<S>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, sbi: st<BI>, sbl: st<BL>, smov: st<MOV>, sdc: st<DC>, sdpo: st<DPO>, sdcv: st<DCV>, w: st<world>) -> (entra: bool, ss': st<S>, se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, sbi': st<BI>, sbl': st<BL>, smov': st<MOV>, sdc': st<DC>, sdpo': st<DPO>, sdcv': st<DCV>, w': st<world>)
+where disjoint(Z, IDS, S, QU, TOK, BI, BL, VEN, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV)
+{
+  (%si_3, %se_3) = gamma(quiere, then = {
+    (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+    %si_2 = u64.ne(%si, 0:u64<wrap>)
+    yield (%si_2, %se_2)
+  }, else = {
+    yield (false, se)
+  })
+  (%entra_3, %ss_32, %se_45, %scac_21, %skv_8, %sdk_8, %sbi_e9, %sbl_e9, %smov_e9, %sdc_e9, %sdpo_e9, %sdcv_e9, %w_16) = gamma(%si_3, then = {
+    (%se_4, %scac_2, %skv_2, %sdk_2, %w_2, %ss_2, %sdc_e0, %sdpo_e0) = call hj_repasa<S, E, GD, CAC, KV, DK, DC, DPO>(s, e, gd, cac, kv, dk, dc, dpo, %se_3, scac, skv, sdk, w) lend(ss, sdc, sdpo)
+    (%c, %se_5) = load<E>(e, 17:u64<wrap>, %se_4)
+    %c_2 = cast<u64<wrap>>(qu[%c])
+    (%si_4, %se_6) = load<E>(e, 110:u64<wrap>, %se_5)
+    %si_5 = u64.add<wrap>(%c_2, 1:u64<wrap>)
+    %si_6 = u64.eq(%si_4, %si_5)
+    (%si_9, %se_8) = gamma(%si_6, then = {
+      (%si_7, %se_7) = load<E>(e, 109:u64<wrap>, %se_6)
+      %si_8 = u64.eq(%si_7, 0:u64<wrap>)
+      yield (%si_8, %se_7)
+    }, else = {
+      yield (false, %se_6)
+    })
+    (%entra_2, %ss_31, %se_44, %scac_20, %skv_7, %sdk_7, %sbi_e8, %sbl_e8, %smov_e8, %sdc_e8, %sdpo_e8, %sdcv_e8, %w_15) = gamma(%si_9, then = {
+      yield (false, %ss_2, %se_8, %scac_2, %skv_2, %sdk_2, sbi, sbl, smov, %sdc_e0, %sdpo_e0, sdcv, %w_2)
+    }, else = {
+      %n = u64.mul<wrap>(32:u64<wrap>, %c_2)
+      %n_2 = u64.add<wrap>(%n, 9:u64<wrap>)
+      %n_3 = cast<u64<wrap>>(z[%n_2])
+      %hasta = u64.mul<wrap>(32:u64<wrap>, %c_2)
+      %hasta_2 = u64.add<wrap>(%hasta, 20:u64<wrap>)
+      %hasta_3 = cast<u64<wrap>>(z[%hasta_2])
+      %hasta_4 = u64.add<wrap>(%n_3, %hasta_3)
+      %hasta_5 = u64.min(%hasta_4, ctx)
+      %v = u64.mul<wrap>(%c_2, ctx)
+      %z_2 = slice.sub(ids, %v, %n_3)
+      %comunes = slice.sub(bl, 0:u64<wrap>, 8:u64<wrap>)
+      (%b_c, %sabe_c, %sbi_e1, %sbl_e1) = call sv_base_de<IDS, BI, BL>(%z_2, %n_3, ctx, bi, %comunes) lend(sbi, sbl)
+      (%b, %sabe, %sbi_e2, %sbl_e2, %se_8d, %scac_2d) = call hj_dormida<IDS, BI, BL, VEN, E, CAC>(%b_c, %sabe_c, %n_3, ctx, %z_2, bi, bl, ven, e, cac) lend(%sbi_e1, %sbl_e1, %se_8, %scac_2)
+      ; La guardada que más comparte con ella y, entre iguales, la más antigua.
+      (%v_2, %se_9) = load<E>(e, 41:u64<wrap>, %se_8d)
+      (%mejor_6, %cual_6, %ss_13, %se_14, %scac_7) = theta_while(max = %v_2, init = (0:u64<wrap>, 18446744073709551615:u64<wrap>, %ss_2, %se_9, %scac_2d)) |%k, (%mejor, %cual, %ss_3, %se_10, %scac_3)| {
+        %o = u64.mul<wrap>(32:u64<wrap>, %k)
+        (%si_10, %ss_4) = load<S>(s, %o, %ss_3)
+        %si_11 = u64.eq(%si_10, 3:u64<wrap>)
+        (%mejor_5, %cual_5, %ss_12, %se_13, %scac_6) = gamma(%si_11, then = {
+          %v_3 = u64.mul<wrap>(%k, ctx)
+          %v_4 = u64.add<wrap>(%o, 4:u64<wrap>)
+          (%v_5, %ss_5) = load<S>(s, %v_4, %ss_4)
+          %z_3 = slice.sub(tok, %v_3, %v_5)
+          %a = u64.add<wrap>(%o, 4:u64<wrap>)
+          (%a_2, %ss_6) = load<S>(s, %a, %ss_5)
+          %a_3 = u64.min(%n_3, %a_2)
+          %x = call sv_comun<IDS, TOK>(%z_2, %z_3, %a_3)
+          %si_12 = u64.gt(%x, 0:u64<wrap>)
+          %si_13 = u64.ge(%x, %mejor)
+          %si_14 = bool.and(%si_12, %si_13)
+          (%si_16, %se_12, %scac_5) = gamma(%si_14, then = {
+            %a_4 = u64.sub<wrap>(%n_3, 1:u64<wrap>)
+            %a_5 = u64.min(%x, %a_4)
+            (%si_15, %se_11, %scac_4) = call sg_puede<E, CAC, VEN>(%k, %a_5, e, cac, ven) lend(%se_10, %scac_3)
+            yield (%si_15, %se_11, %scac_4)
+          }, else = {
+            yield (false, %se_10, %scac_3)
+          })
+          (%mejor_4, %cual_4, %ss_11) = gamma(%si_16, then = {
+            %si_17 = u64.eq(%cual, 18446744073709551615:u64<wrap>)
+            (%mejor_3, %cual_3, %ss_10) = gamma(%si_17, then = {
+              yield (%x, %k, %ss_6)
+            }, else = {
+              %si_18 = u64.gt(%x, %mejor)
+              (%si_25, %ss_9) = gamma(%si_18, then = {
+                yield (true, %ss_6)
+              }, else = {
+                %si_19 = u64.add<wrap>(%o, 21:u64<wrap>)
+                (%si_20, %ss_7) = load<S>(s, %si_19, %ss_6)
+                %si_21 = u64.mul<wrap>(32:u64<wrap>, %cual)
+                %si_22 = u64.add<wrap>(%si_21, 21:u64<wrap>)
+                (%si_23, %ss_8) = load<S>(s, %si_22, %ss_7)
+                %si_24 = u64.lt(%si_20, %si_23)
+                yield (%si_24, %ss_8)
+              })
+              (%mejor_2, %cual_2) = gamma(%si_25, then = {
+                yield (%x, %k)
+              }, else = {
+                yield (%mejor, %cual)
+              })
+              yield (%mejor_2, %cual_2, %ss_9)
+            })
+            yield (%mejor_3, %cual_3, %ss_10)
+          }, else = {
+            yield (%mejor, %cual, %ss_6)
+          })
+          yield (%mejor_4, %cual_4, %ss_11, %se_12, %scac_5)
+        }, else = {
+          yield (%mejor, %cual, %ss_4, %se_10, %scac_3)
+        })
+        yield (continue = true, next_mejor = %mejor_5, next_cual = %cual_5, next_ss_3 = %ss_12, next_se_10 = %se_13, next_scac_3 = %scac_6)
+      }
+      %sigue = u64.ne(%cual_6, 18446744073709551615:u64<wrap>)
+      %sigue_2 = u64.ge(%mejor_6, %sabe)
+      %sigue_3 = bool.and(%sigue, %sigue_2)
+      (%si_28, %ss_15, %se_16, %scac_9) = gamma(%sigue_3, then = {
+        (%si_26, %se_15, %ss_14, %scac_8) = call hj_libre<E, S, CAC>(e, s, cac) lend(%se_14, %ss_13, %scac_7)
+        %si_27 = u64.ne(%si_26, 18446744073709551615:u64<wrap>)
+        yield (%si_27, %ss_14, %se_15, %scac_8)
+      }, else = {
+        yield (false, %ss_13, %se_14, %scac_7)
+      })
+      (%sigue_9, %ss_18, %se_20, %scac_11, %w_4) = gamma(%si_28, then = {
+        ; Seguir en una guardada borra el resto. Si cabe otra sin cerrar ninguna, o si la que se cierre puede dormir, solo si es su turno anterior: comparte casi toda su entrada.
+        (%hay, %se_17, %w_3, %scac_10) = call hj_hay<E, CAC>(e, cac, %se_16, %w_2) lend(%scac_9)
+        (%a_6, %se_18) = call hj_comunes<E>(%b, %sabe, e) lend(%se_17)
+        (%si_29, %se_19) = call hj_pide<E>(%hasta_5, %a_6, e) lend(%se_18)
+        %si_30a = u64.le(%si_29, %hay)
+        (%duermen, %se_19d) = load<E>(e, 82:u64<wrap>, %se_19)
+        %si_30b = u64.ne(%duermen, 0:u64<wrap>)
+        %si_30 = bool.or(%si_30a, %si_30b)
+        (%sigue_8, %ss_17) = gamma(%si_30, then = {
+          %sigue_4 = cast<f64<ieee754>>(%mejor_6)
+          %v_6 = u64.mul<wrap>(32:u64<wrap>, %cual_6)
+          %v_7 = u64.add<wrap>(%v_6, 22:u64<wrap>)
+          (%v_8, %ss_16) = load<S>(s, %v_7, %ss_15)
+          %sigue_5 = cast<f64<ieee754>>(%v_8)
+          %sigue_6 = f64.mul<ieee754>(0.900000:f64<ieee754>, %sigue_5)
+          %sigue_7 = f64.ge(%sigue_4, %sigue_6)
+          yield (%sigue_7, %ss_16)
+        }, else = {
+          yield (%sigue_3, %ss_15)
+        })
+        yield (%sigue_8, %ss_17, %se_19d, %scac_10, %w_3)
+      }, else = {
+        yield (%sigue_3, %ss_15, %se_16, %scac_9, %w_2)
+      })
+      (%sigue_12, %desde_3, %faltan_2, %ss_23, %se_27, %scac_17, %skv_4, %sdk_4, %sbi_e4, %sbl_e4, %smov_e4, %sdc_e4, %sdpo_e4, %sdcv_e4, %w_9) = gamma(%sigue_9, then = {
+        %desde = u64.sub<wrap>(%n_3, 1:u64<wrap>)
+        %desde_2 = u64.min(%mejor_6, %desde)
+        (%faltan, %ss_19, %se_21, %scac_12, %skv_3, %sdk_3, %sbi_e3, %sbl_e3, %smov_e3, %sdc_e3, %sdpo_e3, %sdcv_e3, %w_5) = call hj_con_sitio<S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(%cual_6, %desde_2, %hasta_5, %b, %sabe, ctx, s, tok, bi, bl, e, gd, vm, dca, cac, mov, kv, dk, dc, dpo, dcv, %ss_18, %se_20, %scac_11, %skv_2, %sdk_2, %sbi_e2, %sbl_e2, smov, %sdc_e0, %sdpo_e0, sdcv, %w_4)
+        %si_31 = u64.eq(%faltan, 0:u64<wrap>)
+        (%sigue_11, %ss_22, %se_26, %scac_16, %w_8) = gamma(%si_31, then = {
+          (%i, %se_22) = call hj_libro<E>(%cual_6, e) lend(%se_21)
+          %i_2 = u64.add<wrap>(%i, 7:u64<wrap>)
+          %scac_13 = store<CAC>(cac, %i_2, 0:u64<wrap>, %scac_12)
+          yield (%sigue_9, %ss_19, %se_22, %scac_13, %w_5)
+        }, else = {
+          (%si_32, %se_23) = load<E>(e, 16:u64<wrap>, %se_21)
+          %si_33 = u64.eq(%si_32, 0:u64<wrap>)
+          (%sigue_10, %ss_21, %se_25, %scac_15, %w_7) = gamma(%si_33, then = {
+            ; Solo queda esa, y volver atrás podría pedir más que empezar de nuevo.
+            %i_3 = u64.mul<wrap>(32:u64<wrap>, %cual_6)
+            %ss_20 = store<S>(s, %i_3, 0:u64<wrap>, %ss_19)
+            (%se_24, %scac_14, %w_6) = call hj_cierra<E, CAC>(%cual_6, e, cac, %se_23, %scac_12, %w_5)
+            yield (false, %ss_20, %se_24, %scac_14, %w_6)
+          }, else = {
+            yield (%sigue_9, %ss_19, %se_23, %scac_12, %w_5)
+          })
+          yield (%sigue_10, %ss_21, %se_25, %scac_15, %w_7)
+        })
+        yield (%sigue_11, %desde_2, %faltan, %ss_22, %se_26, %scac_16, %skv_3, %sdk_3, %sbi_e3, %sbl_e3, %smov_e3, %sdc_e3, %sdpo_e3, %sdcv_e3, %w_8)
+      }, else = {
+        yield (%sigue_9, 0:u64<wrap>, 1:u64<wrap>, %ss_18, %se_20, %scac_11, %skv_2, %sdk_2, %sbi_e2, %sbl_e2, smov, %sdc_e0, %sdpo_e0, sdcv, %w_4)
+      })
+      %si_34 = bool.not(%sigue_12)
+      (%i_5, %desde_4, %faltan_4, %ss_25, %se_29, %scac_19, %skv_6, %sdk_6, %sbi_e6, %sbl_e6, %smov_e6, %sdc_e6, %sdpo_e6, %sdcv_e6, %w_11) = gamma(%si_34, then = {
+        (%i_4, %faltan_3, %ss_24, %se_28, %scac_18, %skv_5, %sdk_5, %sbi_e5, %sbl_e5, %smov_e5, %sdc_e5, %sdpo_e5, %sdcv_e5, %w_10) = call hj_una<S, TOK, BI, BL, E, GD, VM, DCA, CAC, MOV, KV, DK, DC, DPO, DCV>(%hasta_5, %b, %sabe, ctx, s, tok, bi, bl, e, gd, vm, dca, cac, mov, kv, dk, dc, dpo, dcv, %ss_23, %se_27, %scac_17, %skv_4, %sdk_4, %sbi_e4, %sbl_e4, %smov_e4, %sdc_e4, %sdpo_e4, %sdcv_e4, %w_9)
+        yield (%i_4, 0:u64<wrap>, %faltan_3, %ss_24, %se_28, %scac_18, %skv_5, %sdk_5, %sbi_e5, %sbl_e5, %smov_e5, %sdc_e5, %sdpo_e5, %sdcv_e5, %w_10)
+      }, else = {
+        yield (%cual_6, %desde_3, %faltan_2, %ss_23, %se_27, %scac_17, %skv_4, %sdk_4, %sbi_e4, %sbl_e4, %smov_e4, %sdc_e4, %sdpo_e4, %sdcv_e4, %w_9)
+      })
+      %entra = u64.eq(%faltan_4, 0:u64<wrap>)
+      (%ss_30, %se_43, %w_14) = gamma(%entra, then = {
+        %se_30 = store<E>(e, 110:u64<wrap>, 0:u64<wrap>, %se_29)
+        %se_31 = store<E>(e, 124:u64<wrap>, %i_5, %se_30)
+        %se_32 = store<E>(e, 125:u64<wrap>, %desde_4, %se_31)
+        ; Los sitios de las dormidas pueden haber cambiado: de dónde parte queda dicho aquí (`sv_de_donde`).
+        %dormia = u64.lt(%b, 18446744073709551615:u64<wrap>)
+        %dormia_2 = u64.ge(%b, 4:u64<wrap>)
+        %dormia_3 = bool.and(%dormia, %dormia_2)
+        %dormia_4 = bool.and(%dormia_3, %si_34)
+        %dormia_5 = u64.add<wrap>(%b, 1:u64<wrap>)
+        %dormia_6 = select(%dormia_4, %dormia_5, 0:u64<wrap>)
+        %se_32a = store<E>(e, 131:u64<wrap>, %dormia_6, %se_32)
+        %se_32b = store<E>(e, 132:u64<wrap>, %sabe, %se_32a)
+        yield (%ss_25, %se_32b, %w_11)
+      }, else = {
+        (%si_35, %se_33) = load<E>(e, 16:u64<wrap>, %se_29)
+        %si_36 = u64.ne(%si_35, 0:u64<wrap>)
+        (%ss_29, %se_42, %w_13) = gamma(%si_36, then = {
+          %v_9 = u64.add<wrap>(%c_2, 1:u64<wrap>)
+          %se_34 = store<E>(e, 110:u64<wrap>, %v_9, %se_33)
+          %se_35 = store<E>(e, 109:u64<wrap>, 0:u64<wrap>, %se_34)
+          yield (%ss_25, %se_35, %w_11)
+        }, else = {
+          ; Con nadie en marcha cabe una entera: solo pasa si falla la tarjeta. Esa petición acaba con un error, y las demás siguen.
+          %w_12 = call hj_dice_faltan(%faltan_4, %w_11)
+          %si_37 = u64.ne(%i_5, 18446744073709551615:u64<wrap>)
+          (%ss_28, %se_41) = gamma(%si_37, then = {
+            (%v_10, %se_36) = load<E>(e, 17:u64<wrap>, %se_33)
+            %v_11 = u64.add<wrap>(%v_10, 1:u64<wrap>)
+            %v_12 = slice.len(qu)
+            %v_13 = u64.rem<wrap>(%v_11, %v_12)
+            %se_37 = store<E>(e, 17:u64<wrap>, %v_13, %se_36)
+            (%v_14, %se_38) = load<E>(e, 18:u64<wrap>, %se_37)
+            %v_15 = u64.sub<wrap>(%v_14, 1:u64<wrap>)
+            %se_39 = store<E>(e, 18:u64<wrap>, %v_15, %se_38)
+            %se_40 = store<E>(e, 16:u64<wrap>, 1:u64<wrap>, %se_39)
+            %i_6 = u64.mul<wrap>(32:u64<wrap>, %i_5)
+            %ss_26 = store<S>(s, %i_6, 2:u64<wrap>, %ss_25)
+            %i_7 = u64.mul<wrap>(32:u64<wrap>, %i_5)
+            %i_8 = u64.add<wrap>(%i_7, 1:u64<wrap>)
+            %ss_27 = store<S>(s, %i_8, %c_2, %ss_26)
+            yield (%ss_27, %se_40)
+          }, else = {
+            yield (%ss_25, %se_33)
+          })
+          yield (%ss_28, %se_41, %w_12)
+        })
+        yield (%ss_29, %se_42, %w_13)
+      })
+      yield (%entra, %ss_30, %se_43, %scac_19, %skv_6, %sdk_6, %sbi_e6, %sbl_e6, %smov_e6, %sdc_e6, %sdpo_e6, %sdcv_e6, %w_14)
+    })
+    yield (%entra_2, %ss_31, %se_44, %scac_20, %skv_7, %sdk_7, %sbi_e8, %sbl_e8, %smov_e8, %sdc_e8, %sdpo_e8, %sdcv_e8, %w_15)
+  }, else = {
+    yield (quiere, ss, %se_3, scac, skv, sdk, sbi, sbl, smov, sdc, sdpo, sdcv, w)
+  })
+  return (%entra_3, %ss_32, %se_45, %scac_21, %skv_8, %sdk_8, %sbi_e9, %sbl_e9, %smov_e9, %sdc_e9, %sdpo_e9, %sdcv_e9, %w_16)
+}
+
+fn hj_dice_faltan<>(n: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("[osir-llm] no se pudo abrir la conversación: no cabe en la GPU: faltan  páginas\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sry) = region.alloc<RY>(256:u64<wrap>, u8<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 72:u64<wrap>)
+  (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %pal_2, %sry)
+  (%q_2, %sry_3) = call ht_num<RY>(%y, %q, n, %sry_2)
+  %pal_3 = slice.sub(%pal, 72:u64<wrap>, 10:u64<wrap>)
+  (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %pal_3, %sry_3)
+  %z = slice.sub(%y, 0:u64<wrap>, %q_3)
+  (%v, %w_2, %sry_5) = call sv_dice<RY>(%z, %w0) lend(%sry_4)
+  %w_3 = region.escape(RY -> world, %sry_5, %w_2)
+  return (%w_3)
+}
+
+; Igual que `sg_sitio`: con páginas ya lo ha decidido `hj_entra`.
+fn hj_sitio<SUY, E, S, TOK, CAC, VEN>(suya: slice<SUY, shr, u32<wrap>>, n: u64<wrap>, sabe: u64<wrap>, ctx: u64<wrap>, e: slice<E, shr, u64<wrap>>, s: slice<S, shr, u64<wrap>>, tok: slice<TOK, shr, u32<wrap>>, cac: slice<CAC, shr, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>) -> (i: u64<wrap>, desde: u64<wrap>)
+where disjoint(SUY, E, S, TOK, CAC, VEN)
+{
+  %i = cast<u64<wrap>>(e[124:u64<wrap>])
+  %desde = cast<u64<wrap>>(e[125:u64<wrap>])
+  %si = cast<u64<wrap>>(e[96:u64<wrap>])
+  %si_2 = u64.eq(%si, 0:u64<wrap>)
+  (%i_3, %desde_3) = gamma(%si_2, then = {
+    (%i_2, %desde_2) = call sg_sitio<SUY, E, S, TOK, CAC, VEN>(suya, n, sabe, ctx, e, s, tok, cac, ven)
+    yield (%i_2, %desde_2)
+  }, else = {
+    yield (%i, %desde)
+  })
+  return (%i_3, %desde_3)
+}
+
+; La conversación i va a leer desde `desde`, o desde el principio b, hasta como mucho `hasta`. Si no la ha abierto ya `hj_entra`, se abre aquí.
+fn hj_lista<E, GD, CAC, KV, DK, DC, DPO>(i: u64<wrap>, desde: u64<wrap>, hasta: u64<wrap>, b: u64<wrap>, sabe: u64<wrap>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, dc: slice<DC, shr, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, GD, CAC, KV, DK, DC, DPO)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_15, %scac_9, %skv_5, %sdk_5, %w_8) = gamma(%si_2, then = {
+    (%tope_, %se_3) = load<E>(e, 3:u64<wrap>, %se_2)
+    %tope__2 = u64.min(hasta, %tope_)
+    (%si_3, %se_4) = call hj_libro<E>(i, e) lend(%se_3)
+    (%si_4, %scac_2) = load<CAC>(cac, %si_3, scac)
+    %si_5 = u64.ne(%si_4, 0:u64<wrap>)
+    (%se_14, %scac_8, %skv_4, %sdk_4, %w_7) = gamma(%si_5, then = {
+      (%a, %se_5) = call hj_comunes<E>(b, sabe, e) lend(%se_4)
+      (%v, %se_6, %scac_3, %w_2) = call hj_promete<E, CAC>(i, desde, %tope__2, %a, e, cac, %se_5, %scac_2, w)
+      yield (%se_6, %scac_3, skv, sdk, %w_2)
+    }, else = {
+      (%a_2, %se_7) = call hj_comunes<E>(b, sabe, e) lend(%se_4)
+      (%si_6, %se_8, %scac_4, %w_3) = call hj_abre<E, CAC>(i, %tope__2, %a_2, e, cac, %se_7, %scac_2, w)
+      %si_7 = u64.ne(%si_6, 0:u64<wrap>)
+      (%si_10, %se_10) = gamma(%si_7, then = {
+        (%si_8, %se_9) = load<E>(e, 106:u64<wrap>, %se_8)
+        %si_9 = u64.ne(%si_8, 0:u64<wrap>)
+        yield (%si_9, %se_9)
+      }, else = {
+        yield (false, %se_8)
+      })
+      (%se_13, %scac_7, %skv_3, %sdk_3, %w_6) = gamma(%si_10, then = {
+        (%se_11, %scac_5, %skv_2, %sdk_2, %w_4) = call hj_quita_por_sitio<E, GD, CAC, KV, DK, DC, DPO>(e, gd, cac, kv, dk, dc, dpo, %se_10, %scac_4, skv, sdk, %w_3)
+        (%v_2, %se_12, %scac_6, %w_5) = call hj_abre<E, CAC>(i, %tope__2, 0:u64<wrap>, e, cac, %se_11, %scac_5, %w_4)
+        yield (%se_12, %scac_6, %skv_2, %sdk_2, %w_5)
+      }, else = {
+        yield (%se_10, %scac_4, skv, sdk, %w_3)
+      })
+      yield (%se_13, %scac_7, %skv_3, %sdk_3, %w_6)
+    })
+    yield (%se_14, %scac_8, %skv_4, %sdk_4, %w_7)
+  }, else = {
+    yield (%se_2, scac, skv, sdk, w)
+  })
+  return (%se_15, %scac_9, %skv_5, %sdk_5, %w_8)
+}
+
+; ¿Puede la conversación k volver a la posición `pos`, donde acaba el principio b, y llegar desde ahí a `hasta`? Volver a unas páginas que ven otras pide una copia.
+fn hj_puede<E, CAC, VEN>(k: u64<wrap>, pos: u64<wrap>, hasta: u64<wrap>, b: u64<wrap>, e: slice<E, mut, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, w: st<world>) -> (si: bool, se': st<E>, scac': st<CAC>, w': st<world>)
+where disjoint(E, CAC, VEN)
+{
+  (%si, %se_2, %scac_2) = call sg_puede<E, CAC, VEN>(k, pos, e, cac, ven) lend(se, scac)
+  (%si_4, %se_4) = gamma(%si, then = {
+    (%si_2, %se_3) = load<E>(e, 96:u64<wrap>, %se_2)
+    %si_3 = u64.ne(%si_2, 0:u64<wrap>)
+    yield (%si_3, %se_3)
+  }, else = {
+    yield (false, %se_2)
+  })
+  (%si_7, %se_12, %scac_4, %w_3) = gamma(%si_4, then = {
+    (%a, %se_5) = load<E>(e, 3:u64<wrap>, %se_4)
+    %a_2 = u64.min(hasta, %a)
+    (%si_5, %se_6, %scac_3, %w_2) = call hj_promete<E, CAC>(k, pos, %a_2, 0:u64<wrap>, e, cac, %se_5, %scac_2, w)
+    %si_6 = u64.eq(%si_5, 0:u64<wrap>)
+    %se_11 = gamma(%si_6, then = {
+      (%v, %se_7) = load<E>(e, 106:u64<wrap>, %se_6)
+      %v_2 = u64.add<wrap>(b, 1:u64<wrap>)
+      %v_3 = u64.eq(%v, %v_2)
+      (%v_6, %se_9) = gamma(%v_3, then = {
+        yield (0:u64<wrap>, %se_7)
+      }, else = {
+        (%v_4, %se_8) = load<E>(e, 108:u64<wrap>, %se_7)
+        %v_5 = u64.add<wrap>(%v_4, 1:u64<wrap>)
+        yield (%v_5, %se_8)
+      })
+      %se_10 = store<E>(e, 108:u64<wrap>, %v_6, %se_9)
+      yield %se_10
+    }, else = {
+      yield %se_6
+    })
+    yield (%si_6, %se_11, %scac_3, %w_2)
+  }, else = {
+    yield (%si, %se_4, %scac_2, w)
+  })
+  return (%si_7, %se_12, %scac_4, %w_3)
+}
+
+; --- Un principio guardado en disco, que se calcula siempre sin páginas
+; De la zona h, desde qué posición se trae: un anillo solo guarda las últimas. `d`, desde cuál tiene el fichero; `n`, cuántas se han leído.
+fn hj_desde<E, CAC>(j: u64<wrap>, h: u64<wrap>, d: u64<wrap>, n: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, shr, u64<wrap>>) -> (de: u64<wrap>)
+{
+  %si = cast<u64<wrap>>(e[96:u64<wrap>])
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  %de_4 = gamma(%si_2, then = {
+    (%p, %anillo) = call hj_zona<E, CAC>(j, h, e, cac)
+    %de_3 = gamma(%anillo, then = {
+      %a = cast<u64<wrap>>(e[100:u64<wrap>])
+      %de = call hj_resta(n, %a)
+      %de_2 = u64.max(d, %de)
+      yield %de_2
+    }, else = {
+      yield d
+    })
+    yield %de_3
+  }, else = {
+    yield d
+  })
+  return (%de_4)
+}
+
+; Lo mismo con las del borrador: `v`, lo que cabe en uno de sus anillos, o 0.
+fn hj_suya_desde<>(d: u64<wrap>, n: u64<wrap>, v: u64<wrap>) -> (de: u64<wrap>)
+{
+  %de = u64.eq(v, 0:u64<wrap>)
+  %de_4 = gamma(%de, then = {
+    yield d
+  }, else = {
+    %de_2 = call hj_resta(n, v)
+    %de_3 = u64.max(d, %de_2)
+    yield %de_3
+  })
+  return (%de_4)
+}
+
+fn hj_clave<E>(e: slice<E, shr, u64<wrap>>) -> (x: u64<wrap>)
+{
+  %x = cast<u64<wrap>>(e[96:u64<wrap>])
+  %x_2 = u64.eq(%x, 0:u64<wrap>)
+  %x_5 = gamma(%x_2, then = {
+    %x_3 = cast<u64<wrap>>(e[30:u64<wrap>])
+    yield %x_3
+  }, else = {
+    %x_4 = cast<u64<wrap>>(e[111:u64<wrap>])
+    yield %x_4
+  })
+  return (%x_5)
+}
+
+; Igual que `pr_sitios`; con páginas, al cargarlo cada caché va a donde le toca aquí.
+fn hj_sitios<E, CAC, CAB, GD, DC, DPO, Q>(b: u64<wrap>, n: u64<wrap>, escribe: bool, natt: u64<wrap>, fila: u64<wrap>, e: slice<E, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, mut, u64<wrap>>, q: slice<Q, mut, u64<wrap>>, scac: st<CAC>, sdc: st<DC>, sdpo: st<DPO>, sq: st<Q>) -> (bien: bool, scac': st<CAC>, sdc': st<DC>, sdpo': st<DPO>, sq': st<Q>)
+where disjoint(E, CAC, CAB, GD, DC, DPO, Q)
+{
+  (%bien, %scac_2, %sdc_2, %sdpo_2, %sq_2) = call pr_sitios<E, CAC, CAB, GD, DC, DPO, Q>(b, n, escribe, natt, fila, e, cac, cabe, gd, dc, dpo, q, scac, sdc, sdpo, sq)
+  %si_5 = gamma(%bien, then = {
+    %si = cast<u64<wrap>>(e[96:u64<wrap>])
+    %si_2 = u64.ne(%si, 0:u64<wrap>)
+    %si_3 = bool.not(escribe)
+    %si_4 = bool.and(%si_2, %si_3)
+    yield %si_4
+  }, else = {
+    yield false
+  })
+  (%bien_5, %scac_10, %sdc_7, %sdpo_6) = gamma(%si_5, then = {
+    %j = cast<u64<wrap>>(e[41:u64<wrap>])
+    %j_2 = u64.add<wrap>(%j, b)
+    %v = u64.mul<wrap>(2:u64<wrap>, natt)
+    (%bien_4, %scac_9) = theta_while(max = %v, init = (%bien, %scac_2)) |%h, (%bien_2, %scac_3)| {
+      (%p, %anillo, %scac_4) = call hj_zona<E, CAC>(%j_2, %h, e, cac) lend(%scac_3)
+      %o = u64.mul<wrap>(%j_2, natt)
+      %o_2 = u64.div<wrap>(%h, 2:u64<wrap>)
+      %o_3 = u64.add<wrap>(%o, %o_2)
+      %o_4 = u64.mul<wrap>(3:u64<wrap>, %o_3)
+      %d = u64.add<wrap>(%o_4, 2:u64<wrap>)
+      (%d_2, %scac_5) = load<CAC>(cac, %d, %scac_4)
+      %i = u64.rem<wrap>(%h, 2:u64<wrap>)
+      %i_2 = u64.add<wrap>(%o_4, %i)
+      (%v_9, %scac_7) = gamma(%anillo, then = {
+        (%v_2, %scac_6) = call hj_desde<E, CAC>(%j_2, %h, %d_2, n, e, cac) lend(%scac_5)
+        %v_3 = cast<u64<wrap>>(e[100:u64<wrap>])
+        %v_4 = u64.div<wrap>(%v_2, %v_3)
+        %v_5 = cast<u64<wrap>>(e[100:u64<wrap>])
+        %v_6 = u64.mul<wrap>(%v_4, %v_5)
+        %v_7 = u64.mul<wrap>(%v_6, fila)
+        %v_8 = u64.sub<wrap>(%p, %v_7)
+        yield (%v_8, %scac_6)
+      }, else = {
+        yield (%p, %scac_5)
+      })
+      %scac_8 = store<CAC>(cac, %i_2, %v_9, %scac_7)
+      %si_6 = u64.ne(%d_2, 0:u64<wrap>)
+      %si_7 = bool.not(%anillo)
+      %si_8 = bool.and(%si_6, %si_7)
+      %bien_3 = gamma(%si_8, then = {
+        yield false
+      }, else = {
+        yield %bien_2
+      })
+      yield (continue = true, next_bien_2 = %bien_3, next_scac_3 = %scac_8)
+    }
+    %v_10 = cast<u64<wrap>>(e[118:u64<wrap>])
+    (%sdc_6, %sdpo_5) = theta_while(max = %v_10, init = (%sdc_2, %sdpo_2)) |%h_2, (%sdc_3, %sdpo_3)| {
+      %o_5 = cast<u64<wrap>>(gd[1:u64<wrap>])
+      %o_6 = u64.mul<wrap>(%j_2, %o_5)
+      %o_7 = u64.div<wrap>(%h_2, 2:u64<wrap>)
+      %o_8 = u64.add<wrap>(%o_6, %o_7)
+      %o_9 = u64.mul<wrap>(3:u64<wrap>, %o_8)
+      %v_11 = cast<u64<wrap>>(gd[15:u64<wrap>])
+      %i_3 = u64.rem<wrap>(%h_2, 2:u64<wrap>)
+      %i_4 = u64.add<wrap>(%o_9, %i_3)
+      %v_12 = cast<u64<wrap>>(e[118:u64<wrap>])
+      %v_13 = u64.mul<wrap>(%j_2, %v_12)
+      %v_14 = u64.add<wrap>(%v_13, %h_2)
+      %v_15 = cast<u64<wrap>>(e[119:u64<wrap>])
+      %v_16 = u64.mul<wrap>(%v_14, %v_15)
+      %a = u64.add<wrap>(%o_9, 2:u64<wrap>)
+      (%a_2, %sdc_4) = load<DC>(dc, %a, %sdc_3)
+      (%a_3, %sdpo_4) = load<DPO>(dpo, %j_2, %sdpo_3)
+      %v_17 = call hj_suya_desde(%a_2, %a_3, %v_11)
+      %v_18 = u64.div<wrap>(%v_17, %v_11)
+      %v_19 = u64.mul<wrap>(%v_18, %v_11)
+      %v_20 = cast<u64<wrap>>(gd[2:u64<wrap>])
+      %v_21 = u64.mul<wrap>(%v_19, %v_20)
+      %v_22 = u64.sub<wrap>(%v_16, %v_21)
+      %sdc_5 = store<DC>(dc, %i_4, %v_22, %sdc_4)
+      yield (continue = true, next_sdc_3 = %sdc_5, next_sdpo_3 = %sdpo_4)
+    }
+    yield (%bien_4, %scac_9, %sdc_6, %sdpo_5)
+  }, else = {
+    yield (%bien, %scac_2, %sdc_2, %sdpo_2)
+  })
+  return (%bien_5, %scac_10, %sdc_7, %sdpo_6, %sq_2)
+}
+
+; El principio b ya está en el host, con `n` tokens. Irá a la tarjeta cuando no haya ninguna conversación abierta. Las que haya son las de probar el que se
+; cargó antes, y comparten páginas con él: se cierran, o al probar este se darían por buenas.
+fn hj_cargado<E, GD, CAC, DC, DPO>(b: u64<wrap>, n: u64<wrap>, e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, dc: slice<DC, mut, u64<wrap>>, dpo: slice<DPO, shr, u64<wrap>>, se: st<E>, scac: st<CAC>, sdc: st<DC>, w: st<world>) -> (se': st<E>, scac': st<CAC>, sdc': st<DC>, w': st<world>)
+where disjoint(E, GD, CAC, DC, DPO)
+{
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%se_11, %scac_9, %sdc_7, %w_4) = gamma(%si_2, then = {
+    (%v_0, %se_c) = load<E>(e, 41:u64<wrap>, %se_2)
+    (%se_d, %scac_c, %w_3) = theta_while(max = %v_0, init = (%se_c, scac, w)) |%i_0, (%se_a, %scac_a, %w_1)| {
+      (%se_b, %scac_b, %w_2) = call hj_cierra<E, CAC>(%i_0, e, cac, %se_a, %scac_a, %w_1)
+      yield (continue = true, next_se_a = %se_b, next_scac_a = %scac_b, next_w_1 = %w_2)
+    }
+    (%j, %se_3) = load<E>(e, 41:u64<wrap>, %se_d)
+    %j_2 = u64.add<wrap>(%j, b)
+    (%l, %se_4) = call hj_libro<E>(%j_2, e) lend(%se_3)
+    %i = u64.add<wrap>(%l, 4:u64<wrap>)
+    %scac_2 = store<CAC>(cac, %i, n, %scac_c)
+    %i_2 = u64.add<wrap>(%l, 6:u64<wrap>)
+    %scac_3 = store<CAC>(cac, %i_2, 1:u64<wrap>, %scac_2)
+    %v = u64.add<wrap>(b, 1:u64<wrap>)
+    %se_5 = store<E>(e, 107:u64<wrap>, %v, %se_4)
+    (%v_2, %se_6) = load<E>(e, 40:u64<wrap>, %se_5)
+    (%se_10, %scac_8) = theta_while(max = %v_2, init = (%se_6, %scac_3)) |%i_3, (%se_7, %scac_4)| {
+      (%o, %se_8) = load<E>(e, 40:u64<wrap>, %se_7)
+      %o_2 = u64.mul<wrap>(%j_2, %o)
+      %o_3 = u64.add<wrap>(%o_2, %i_3)
+      %o_4 = u64.mul<wrap>(3:u64<wrap>, %o_3)
+      %o_5 = u64.add<wrap>(%o_4, 2:u64<wrap>)
+      %a = u64.mul<wrap>(2:u64<wrap>, %i_3)
+      (%a_2, %scac_5) = load<CAC>(cac, %o_5, %scac_4)
+      (%v_3, %se_9, %scac_6) = call hj_desde<E, CAC>(%j_2, %a, %a_2, n, e, cac) lend(%se_8, %scac_5)
+      %scac_7 = store<CAC>(cac, %o_5, %v_3, %scac_6)
+      yield (continue = true, next_se_7 = %se_9, next_scac_4 = %scac_7)
+    }
+    %si_3 = cast<u64<wrap>>(gd[15:u64<wrap>])
+    %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+    %sdc_6 = gamma(%si_4, then = {
+      %v_4 = cast<u64<wrap>>(gd[1:u64<wrap>])
+      %sdc_5 = theta_while(max = %v_4, init = sdc) |%i_4, %sdc_2| {
+        %o_6 = cast<u64<wrap>>(gd[1:u64<wrap>])
+        %o_7 = u64.mul<wrap>(%j_2, %o_6)
+        %o_8 = u64.add<wrap>(%o_7, %i_4)
+        %o_9 = u64.mul<wrap>(3:u64<wrap>, %o_8)
+        %o_10 = u64.add<wrap>(%o_9, 2:u64<wrap>)
+        (%a_3, %sdc_3) = load<DC>(dc, %o_10, %sdc_2)
+        %a_4 = cast<u64<wrap>>(dpo[%j_2])
+        %a_5 = cast<u64<wrap>>(gd[15:u64<wrap>])
+        %v_5 = call hj_suya_desde(%a_3, %a_4, %a_5)
+        %sdc_4 = store<DC>(dc, %o_10, %v_5, %sdc_3)
+        yield (continue = true, next_acc = %sdc_4)
+      }
+      yield %sdc_5
+    }, else = {
+      yield sdc
+    })
+    yield (%se_10, %scac_8, %sdc_6, %w_3)
+  }, else = {
+    yield (%se_2, scac, sdc, w)
+  })
+  return (%se_11, %scac_9, %sdc_7, %w_4)
+}
+
+; --- El arranque
+fn hj_dir16<X>(x: slice<X, mut, f16<ieee754>>, sx: st<X>, w: st<world>) -> (d: u64<wrap>, sx': st<X>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%v, %srv) = region.view<X -> RV, u8<wrap>>(x, sx)
+  (%d, %w_2, %srv_2) = foreign.call "C" memset<RV>(%v, 0:u64<wrap>, %w0) lend(%srv)
+  %sx_2 = region.unview<RV -> X>(%srv_2)
+  return (%d, %sx_2, %w_2)
+}
+
+fn hj_dir64<X>(x: slice<X, mut, u64<wrap>>, sx: st<X>, w: st<world>) -> (d: u64<wrap>, sx': st<X>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%v, %srv) = region.view<X -> RV, u8<wrap>>(x, sx)
+  (%d, %w_2, %srv_2) = foreign.call "C" memset<RV>(%v, 0:u64<wrap>, %w0) lend(%srv)
+  %sx_2 = region.unview<RV -> X>(%srv_2)
+  return (%d, %sx_2, %w_2)
+}
+
+; Lo que se reserva para `n` elementos que tienen que empezar donde una página, y lo que ocupan los libros en `cac`.
+fn hj_holgura<E>(n: u64<wrap>, e: slice<E, shr, u64<wrap>>) -> (m: u64<wrap>)
+{
+  %m = cast<u64<wrap>>(e[96:u64<wrap>])
+  %m_2 = u64.eq(%m, 0:u64<wrap>)
+  %m_3 = u64.add<wrap>(n, 32768:u64<wrap>)
+  %m_4 = select(%m_2, n, %m_3)
+  return (%m_4)
+}
+
+fn hj_libros<E>(e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %n = cast<u64<wrap>>(e[96:u64<wrap>])
+  %n_2 = u64.eq(%n, 0:u64<wrap>)
+  %n_9 = gamma(%n_2, then = {
+    yield 0:u64<wrap>
+  }, else = {
+    %n_4 = call hj_cuantas<E>(e)
+    %n_5 = u64.mul<wrap>(16:u64<wrap>, %n_4)
+    %n_6 = cast<u64<wrap>>(e[40:u64<wrap>])
+    %n_7 = u64.mul<wrap>(4:u64<wrap>, %n_6)
+    %n_8 = u64.add<wrap>(%n_5, %n_7)
+    yield %n_8
+  })
+  return (%n_9)
+}
+
+; Cuántos elementos hay que saltarse para que `x` empiece donde empieza una página del sistema, aunque sean de 64 KiB. Sin páginas, ninguno.
+fn hj_salta<X, E>(x: slice<X, mut, f16<ieee754>>, e: slice<E, shr, u64<wrap>>, sx: st<X>, w: st<world>) -> (n: u64<wrap>, sx': st<X>, w': st<world>)
+where disjoint(X, E)
+{
+  %si = cast<u64<wrap>>(e[96:u64<wrap>])
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%n_5, %sx_3, %w_3) = gamma(%si_2, then = {
+    (%d, %sx_2, %w_2) = call hj_dir16<X>(x, sx, w)
+    %n = u64.and(%d, 65535:u64<wrap>)
+    %n_2 = u64.sub<wrap>(65536:u64<wrap>, %n)
+    %n_3 = u64.and(%n_2, 65535:u64<wrap>)
+    %n_4 = u64.div<wrap>(%n_3, 2:u64<wrap>)
+    yield (%n_4, %sx_2, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, sx, w)
+  })
+  return (%n_5, %sx_3, %w_3)
+}
+
+; Las posiciones de un anillo en el que quepan `n`, de `fila` bytes cada una, en páginas de `g`, que es una potencia de dos.
+fn hj_vuelta<>(n: u64<wrap>, fila: u64<wrap>, g: u64<wrap>) -> (v: u64<wrap>)
+{
+  %paso = u64.ctz(fila)
+  %paso_2 = u64.ctz(g)
+  %paso_3 = u64.min(%paso, %paso_2)
+  %paso_4 = u64.shr<wrap>(g, %paso_3)
+  %v = u64.add<wrap>(n, %paso_4)
+  %v_2 = u64.sub<wrap>(%v, 1:u64<wrap>)
+  %v_3 = u64.div<wrap>(%v_2, %paso_4)
+  %v_4 = u64.mul<wrap>(%v_3, %paso_4)
+  return (%v_4)
+}
+
+; Sube ya a la tarjeta todo lo registrado, que son los pesos, y da los bytes que no han cabido. Si cada uno esperara a que se use, los del borrador
+; llegarían después de leer los primeros prompts: para entonces los grafos ya han ocupado su sitio, y sus productos se harían en la CPU.
+fn hj_suben<>(w: st<world>) -> (n: u64<wrap>, w': st<world>)
+{
+  (%n, %w_2) = foreign.call "C" osir_rt_residentes_suben(w)
+  return (%n, %w_2)
+}
+
+; Los bytes de lo que una vuelta escribe en la tarjeta, además de las conversaciones: lo que registra `sv_atiende`.
+fn hj_mesas<CFG, SIT, CS, GD, E>(cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>, cs: slice<CS, shr, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, e: slice<E, shr, u64<wrap>>) -> (n: u64<wrap>)
+{
+  %van = cast<u64<wrap>>(e[2:u64<wrap>])
+  %van_2 = cast<u64<wrap>>(gd[0:u64<wrap>])
+  %van_3 = u64.add<wrap>(1:u64<wrap>, %van_2)
+  %van_4 = u64.mul<wrap>(%van, %van_3)
+  %m = cast<u64<wrap>>(e[5:u64<wrap>])
+  %m_2 = cast<u64<wrap>>(cfg[1:u64<wrap>])
+  %m_3 = u64.mul<wrap>(%m, %m_2)
+  %n = cast<u64<wrap>>(e[38:u64<wrap>])
+  %n_2 = cast<u64<wrap>>(e[38:u64<wrap>])
+  %n_3 = u64.add<wrap>(%n_2, 63:u64<wrap>)
+  %n_4 = u64.div<wrap>(%n_3, 64:u64<wrap>)
+  %n_5 = u64.add<wrap>(%n, %n_4)
+  %n_6 = u64.mul<wrap>(%van_4, %n_5)
+  %n_7 = u64.add<wrap>(%m_3, %n_6)
+  %n_8 = cast<u64<wrap>>(e[5:u64<wrap>])
+  %n_9 = u64.add<wrap>(%n_7, %n_8)
+  %n_10 = u64.div<wrap>(%m_3, 8:u64<wrap>)
+  %n_11 = u64.add<wrap>(%n_9, %n_10)
+  %n_12 = u64.div<wrap>(%m_3, 256:u64<wrap>)
+  %n_13 = u64.add<wrap>(%n_11, %n_12)
+  %n_14 = cast<u64<wrap>>(gd[7:u64<wrap>])
+  %n_15 = u64.mul<wrap>(2:u64<wrap>, %n_14)
+  %n_16 = u64.mul<wrap>(%n_15, %m_3)
+  %n_17 = u64.add<wrap>(%n_13, %n_16)
+  %n_18 = cast<u64<wrap>>(e[2:u64<wrap>])
+  %n_19 = cast<u64<wrap>>(gd[0:u64<wrap>])
+  %n_20 = u64.mul<wrap>(%n_18, %n_19)
+  %n_21 = u64.add<wrap>(%n_20, 1:u64<wrap>)
+  %n_22 = cast<u64<wrap>>(gd[10:u64<wrap>])
+  %n_23 = u64.mul<wrap>(%n_21, %n_22)
+  %n_24 = u64.add<wrap>(%n_17, %n_23)
+  %n_32 = theta_while(max = 4:u64<wrap>, init = %n_24) |%k, %n_25| {
+    %n_26 = u64.add<wrap>(12:u64<wrap>, %k)
+    %n_27 = cast<u64<wrap>>(sitio[%n_26])
+    %n_28 = u64.add<wrap>(12:u64<wrap>, %k)
+    %n_29 = cast<u64<wrap>>(cs[%n_28])
+    %n_30 = u64.max(%n_27, %n_29)
+    %n_31 = u64.add<wrap>(%n_25, %n_30)
+    yield (continue = true, next_acc = %n_31)
+  }
+  %n_33 = u64.mul<wrap>(4:u64<wrap>, %n_32)
+  return (%n_33)
+}
+
+fn hj_no<QUE>(que: slice<QUE, shr, u8<wrap>>, w: st<world>) -> (w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("[osir-llm] cada conversación reserva de entrada toda su memoria: \n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 66:u64<wrap>)
+  (%v, %w_2) = call sv_dice<PAL>(%pal_2, %w0)
+  (%v_2, %w_3) = call sv_dice<QUE>(que, %w_2)
+  %pal_3 = slice.sub(%pal, 66:u64<wrap>, 1:u64<wrap>)
+  (%v_3, %w_4) = call sv_dice<PAL>(%pal_3, %w_3)
+  return (%w_4)
+}
+
+; Dice cuántas páginas hay, de cuántos bytes, y cuántas pide una conversación.
+fn hj_dice<>(hay: u64<wrap>, g: u64<wrap>, una: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("[osir-llm] la memoria de las conversaciones va por páginas:  KiB, y una con el contexto entero pide \n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sry) = region.alloc<RY>(256:u64<wrap>, u8<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 61:u64<wrap>)
+  (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %pal_2, %sry)
+  (%q_2, %sry_3) = call ht_num<RY>(%y, %q, hay, %sry_2)
+  %pal_3 = slice.sub(%pal, 21:u64<wrap>, 4:u64<wrap>)
+  (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %pal_3, %sry_3)
+  %a = u64.div<wrap>(g, 1024:u64<wrap>)
+  (%q_4, %sry_5) = call ht_num<RY>(%y, %q_3, %a, %sry_4)
+  %pal_4 = slice.sub(%pal, 61:u64<wrap>, 40:u64<wrap>)
+  (%q_5, %sry_6) = call ht_pon<RY, PAL>(%y, %q_4, %pal_4, %sry_5)
+  (%q_6, %sry_7) = call ht_num<RY>(%y, %q_5, una, %sry_6)
+  %pal_5 = slice.sub(%pal, 101:u64<wrap>, 1:u64<wrap>)
+  (%q_7, %sry_8) = call ht_pon<RY, PAL>(%y, %q_6, %pal_5, %sry_7)
+  %z = slice.sub(%y, 0:u64<wrap>, %q_7)
+  (%v, %w_2, %sry_9) = call sv_dice<RY>(%z, %w0) lend(%sry_8)
+  %w_3 = region.escape(RY -> world, %sry_9, %w_2)
+  return (%w_3)
+}
+
+; Cuántas pueden dormir en los MiB de `--ram`, y lo dice.
+fn hj_ram<E, GD>(e: slice<E, mut, u64<wrap>>, gd: slice<GD, shr, u64<wrap>>, se: st<E>, w: st<world>) -> (se': st<E>, w': st<world>)
+where disjoint(E, GD)
+{
+  (%mib, %se_2) = load<E>(e, 128:u64<wrap>, se)
+  %si = u64.ne(%mib, 0:u64<wrap>)
+  (%se_9, %w_9) = gamma(%si, then = {
+    (%pal, %tpal) = region.bytes<PAL>("[osir-llm] en la RAM caben  conversaciones más, de hasta  MiB cada una\n[osir-llm] --ram no llega para ninguna o falta --conserva: hacen falta al menos  MiB\n")
+    %w0 = region.escape(PAL -> world, %tpal, w)
+    (%una, %se_3) = load<E>(e, 30:u64<wrap>, %se_2)
+    %una_2 = cast<u64<wrap>>(gd[11:u64<wrap>])
+    %una_3 = u64.add<wrap>(%una, %una_2)
+    %una_4 = u64.mul<wrap>(2:u64<wrap>, %una_3)
+    %una_5 = u64.add<wrap>(%una_4, 1048575:u64<wrap>)
+    %una_6 = u64.div<wrap>(%una_5, 1048576:u64<wrap>)
+    %cada = u64.max(%una_6, 1:u64<wrap>)
+    %caben = u64.div<wrap>(%mib, %cada)
+    (%sit, %se_4) = load<E>(e, 41:u64<wrap>, %se_3)
+    (%guarda, %se_5) = load<E>(e, 12:u64<wrap>, %se_4)
+    %caben_2 = call hj_resta(%caben, %sit)
+    %caben_3 = u64.min(%caben_2, 1024:u64<wrap>)
+    %si_2 = u64.ne(%guarda, 0:u64<wrap>)
+    %caben_4 = select(%si_2, %caben_3, 0:u64<wrap>)
+    %se_6 = store<E>(e, 82:u64<wrap>, %caben_4, %se_5)
+    (%y, %sry) = region.alloc<RY>(256:u64<wrap>, u8<wrap>)
+    %hay = u64.ne(%caben_4, 0:u64<wrap>)
+    (%q_9, %sry_9) = gamma(%hay, then = {
+      %z = slice.sub(%pal, 0:u64<wrap>, 27:u64<wrap>)
+      (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %z, %sry)
+      (%q_2, %sry_3) = call ht_num<RY>(%y, %q, %caben_4, %sry_2)
+      %z_2 = slice.sub(%pal, 27:u64<wrap>, 31:u64<wrap>)
+      (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %z_2, %sry_3)
+      (%q_4, %sry_5) = call ht_num<RY>(%y, %q_3, %cada, %sry_4)
+      %z_3 = slice.sub(%pal, 58:u64<wrap>, 14:u64<wrap>)
+      (%q_5, %sry_6) = call ht_pon<RY, PAL>(%y, %q_4, %z_3, %sry_5)
+      yield (%q_5, %sry_6)
+    }, else = {
+      %z = slice.sub(%pal, 72:u64<wrap>, 80:u64<wrap>)
+      (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %z, %sry)
+      %falta = u64.add<wrap>(%sit, 1:u64<wrap>)
+      %falta_2 = u64.mul<wrap>(%falta, %cada)
+      (%q_2, %sry_3) = call ht_num<RY>(%y, %q, %falta_2, %sry_2)
+      %z_2 = slice.sub(%pal, 152:u64<wrap>, 5:u64<wrap>)
+      (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %z_2, %sry_3)
+      yield (%q_3, %sry_4)
+    })
+    %z_9 = slice.sub(%y, 0:u64<wrap>, %q_9)
+    (%v, %w_2, %sry_8) = call sv_dice<RY>(%z_9, %w0) lend(%sry_9)
+    %w_3 = region.escape(RY -> world, %sry_8, %w_2)
+    yield (%se_6, %w_3)
+  }, else = {
+    yield (%se_2, w)
+  })
+  return (%se_9, %w_9)
+}
+
+; Con `--ram` y sin páginas no hay de dónde bajar nada: lo dice y sigue sin ella.
+fn hj_ram_sobra<E>(e: slice<E, shr, u64<wrap>>, se: st<E>, w: st<world>) -> (se': st<E>, w': st<world>)
+{
+  (%mib, %se_2) = load<E>(e, 128:u64<wrap>, se)
+  (%hay, %se_3) = load<E>(e, 96:u64<wrap>, %se_2)
+  %si = u64.ne(%mib, 0:u64<wrap>)
+  %si_2 = u64.eq(%hay, 0:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %w_9 = gamma(%si_3, then = {
+    (%pal, %tpal) = region.bytes<PAL>("[osir-llm] --ram no hace nada: es para un Glimmer con sus conversaciones por páginas, en una GPU con su propia memoria. Donde la memoria es la misma, vale con más --conserva\n")
+    %w0 = region.escape(PAL -> world, %tpal, w)
+    %z = slice.sub(%pal, 0:u64<wrap>, 176:u64<wrap>)
+    (%v, %w_2) = call sv_dice<PAL>(%z, %w0)
+    yield %w_2
+  }, else = {
+    yield w
+  })
+  return (%se_3, %w_9)
+}
+
+fn hj_libre_gpu<>(w: st<world>) -> (n: u64<wrap>, w': st<world>)
+{
+  %d = cast<u32<wrap>>(6:u64<wrap>)
+  %d_2 = cast<i32<wrap>>(%d)
+  (%n, %w_2) = foreign.call "C" osir_rt_gpu_query(%d_2, w)
+  return (%n, %w_2)
+}
+
+; ¿Se piden? Con OSIR_PAGINAS=0 (`cual` 0) u OSIR_PANELES=0 (1), no.
+fn hj_quiere<>(cual: u64<wrap>, w: st<world>) -> (si: bool, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("OSIR_PAGINAS\0OSIR_PANELES\0")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%q, %srq) = region.alloc<RQ>(16:u64<wrap>, u8<wrap>)
+  %de = u64.mul<wrap>(cual, 13:u64<wrap>)
+  %pal_2 = slice.sub(%pal, %de, 13:u64<wrap>)
+  (%v, %srq_2) = call ht_pon<RQ, PAL>(%q, 0:u64<wrap>, %pal_2, %srq)
+  (%p, %w_2, %srq_3) = foreign.call "C" getenv<RQ>(%q, %w0) lend(%srq_2)
+  %si = u64.ne(%p, 0:u64<wrap>)
+  (%si_8, %w_6) = gamma(%si, then = {
+    (%y, %sry) = region.alloc<RY>(8:u64<wrap>, u8<wrap>)
+    (%n, %w_3) = foreign.call "C" strlen(%p, %w_2)
+    %v_2 = u64.min(%n, 2:u64<wrap>)
+    %z = slice.sub(%y, 0:u64<wrap>, %v_2)
+    (%sry_2, %w_4) = call pr_copia<RY>(%p, %z, %sry, %w_3)
+    %si_2 = u64.eq(%n, 1:u64<wrap>)
+    (%si_6, %sry_4) = gamma(%si_2, then = {
+      (%si_4, %sry_3) = load<RY>(%y, 0:u64<wrap>, %sry_2)
+      %si_3 = cast<u64<wrap>>(%si_4)
+      %si_5 = u64.eq(%si_3, 48:u64<wrap>)
+      yield (%si_5, %sry_3)
+    }, else = {
+      yield (false, %sry_2)
+    })
+    %si_7 = gamma(%si_6, then = {
+      yield false
+    }, else = {
+      yield true
+    })
+    %w_5 = region.escape(RY -> world, %sry_4, %w_4)
+    yield (%si_7, %w_5)
+  }, else = {
+    yield (true, %w_2)
+  })
+  %w_7 = region.escape(RQ -> world, %srq_3, %w_6)
+  return (%si_8, %w_7)
+}
+
+; Si las conversaciones van a ir por páginas: las pide y deja en `e`, `gd` y `cabe` lo que mide todo. Si no puede ser o no compensa, no cambia nada. `pesos`, los bytes
+; que aún no se han subido a la tarjeta. `cod` no es 0 si la tarjeta da bastantes menos de las que decía tener: esa memoria ya no vuelve.
+fn hj_prepara<CFG, SIT, CS, E, VEN, CAB, GD>(pesos: u64<wrap>, cfg: slice<CFG, shr, u64<wrap>>, sitio: slice<SIT, shr, u64<wrap>>, cs: slice<CS, shr, u64<wrap>>, e: slice<E, mut, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, cabe: slice<CAB, mut, u64<wrap>>, gd: slice<GD, mut, u64<wrap>>, se: st<E>, scab: st<CAB>, sgd: st<GD>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, scab': st<CAB>, sgd': st<GD>, w': st<world>)
+where disjoint(CFG, SIT, CS, E, VEN, CAB, GD)
+{
+  (%pal, %tpal) = region.bytes<PAL>("el borrador lo guarda todolas páginas son demasiado grandes para la caché de este borradorlas páginas son demasiado grandes para las cachés de este modelohacen falta  páginas de  KiB para una conversación y caben la tarjeta solo da  páginas y una conversación pide . Con OSIR_PAGINAS=0 no se usan")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%quiere, %se_2) = load<E>(e, 37:u64<wrap>, se)
+  %quiere_2 = u64.eq(%quiere, 1:u64<wrap>)
+  (%quiere_11, %se_8) = gamma(%quiere_2, then = {
+    (%quiere_3, %se_3) = load<E>(e, 8:u64<wrap>, %se_2)
+    %quiere_4 = u64.eq(%quiere_3, 0:u64<wrap>)
+    (%quiere_10, %se_7) = gamma(%quiere_4, then = {
+      (%quiere_5, %se_4) = load<E>(e, 11:u64<wrap>, %se_3)
+      %quiere_6 = u64.ne(%quiere_5, 0:u64<wrap>)
+      (%quiere_9, %se_6) = gamma(%quiere_6, then = {
+        (%quiere_7, %se_5) = load<E>(e, 44:u64<wrap>, %se_4)
+        %quiere_8 = u64.eq(%quiere_7, 0:u64<wrap>)
+        yield (%quiere_8, %se_5)
+      }, else = {
+        yield (false, %se_4)
+      })
+      yield (%quiere_9, %se_6)
+    }, else = {
+      yield (false, %se_3)
+    })
+    yield (%quiere_10, %se_7)
+  }, else = {
+    yield (false, %se_2)
+  })
+  (%quiere_13, %w_3) = gamma(%quiere_11, then = {
+    (%quiere_12, %w_2) = call hj_quiere(0:u64<wrap>, %w0)
+    yield (%quiere_12, %w_2)
+  }, else = {
+    yield (%quiere_11, %w0)
+  })
+  (%g_2, %se_13, %w_6) = gamma(%quiere_13, then = {
+    (%v, %se_9, %w_4) = call hj_dir64<E>(e, %se_8, %w_3)
+    %se_10 = store<E>(e, 114:u64<wrap>, %v, %se_9)
+    (%v_2, %se_11, %w_5) = call hj_mira<E>(0:u64<wrap>, e, %se_10, %w_4)
+    (%g, %se_12) = load<E>(e, 122:u64<wrap>, %se_11)
+    yield (%g, %se_12, %w_5)
+  }, else = {
+    yield (0:u64<wrap>, %se_8, %w_3)
+  })
+  %si = u64.ne(%g_2, 0:u64<wrap>)
+  (%cod_5, %se_54, %scab_10, %sgd_23, %w_24) = gamma(%si, then = {
+    (%nl, %se_14) = load<E>(e, 40:u64<wrap>, %se_13)
+    (%ctx, %se_15) = load<E>(e, 3:u64<wrap>, %se_14)
+    (%f, %se_16) = load<E>(e, 39:u64<wrap>, %se_15)
+    (%mayor_4, %anillos_4, %sin_12, %primera_3, %se_21) = theta_while(max = %nl, init = (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %se_16)) |%x, (%mayor, %anillos, %sin, %primera, %se_17)| {
+      %i = u64.sub<wrap>(%nl, 1:u64<wrap>)
+      %i_2 = u64.sub<wrap>(%i, %x)
+      %v_3 = cast<u64<wrap>>(ven[%i_2])
+      %si_2 = u64.ne(%v_3, 0:u64<wrap>)
+      (%mayor_3, %anillos_3, %primera_2) = gamma(%si_2, then = {
+        %mayor_2 = u64.max(%mayor, %v_3)
+        %anillos_2 = u64.add<wrap>(%anillos, 2:u64<wrap>)
+        yield (%mayor_2, %anillos_2, %i_2)
+      }, else = {
+        yield (%mayor, %anillos, %primera)
+      })
+      %sin_2 = u64.ne(%v_3, 0:u64<wrap>)
+      (%sin_10, %se_20) = gamma(%sin_2, then = {
+        (%sin_3, %se_18) = load<E>(e, 11:u64<wrap>, %se_17)
+        %sin_4 = u64.add<wrap>(%v_3, %sin_3)
+        %sin_5 = u64.sub<wrap>(%sin_4, 1:u64<wrap>)
+        %sin_6 = u64.mul<wrap>(2:u64<wrap>, %sin_5)
+        (%sin_7, %se_19) = load<E>(e, 5:u64<wrap>, %se_18)
+        %sin_8 = u64.add<wrap>(%sin_6, %sin_7)
+        %sin_9 = u64.min(%ctx, %sin_8)
+        yield (%sin_9, %se_19)
+      }, else = {
+        yield (%ctx, %se_17)
+      })
+      %sin_11 = u64.add<wrap>(%sin, %sin_10)
+      yield (continue = true, next_mayor = %mayor_3, next_anillos = %anillos_3, next_sin = %sin_11, next_primera = %primera_2, next_se_17 = %se_20)
+    }
+    (%a, %se_22) = load<E>(e, 11:u64<wrap>, %se_21)
+    %a_2 = u64.add<wrap>(%mayor_4, %a)
+    %a_3 = u64.sub<wrap>(%a_2, 1:u64<wrap>)
+    (%a_4, %se_23) = load<E>(e, 5:u64<wrap>, %se_22)
+    %a_5 = u64.add<wrap>(%a_3, %a_4)
+    %a_6 = u64.mul<wrap>(2:u64<wrap>, %f)
+    %vuelta = call hj_vuelta(%a_5, %a_6, %g_2)
+    (%si_3, %sgd_2) = load<GD>(gd, 0:u64<wrap>, sgd)
+    %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+    (%suya_2, %vale_3, %se_25, %sgd_9, %w_11) = gamma(%si_4, then = {
+      (%a_7, %sgd_3) = load<GD>(gd, 4:u64<wrap>, %sgd_2)
+      (%a_8, %se_24) = load<E>(e, 5:u64<wrap>, %se_23)
+      (%a_9, %sgd_4) = load<GD>(gd, 0:u64<wrap>, %sgd_3)
+      %a_10 = u64.add<wrap>(%a_9, 1:u64<wrap>)
+      %a_11 = u64.max(%a_8, %a_10)
+      %a_12 = u64.add<wrap>(%a_7, %a_11)
+      (%a_13, %sgd_5) = load<GD>(gd, 2:u64<wrap>, %sgd_4)
+      %a_14 = u64.mul<wrap>(2:u64<wrap>, %a_13)
+      %suya = call hj_vuelta(%a_12, %a_14, %g_2)
+      (%si_5, %sgd_6) = load<GD>(gd, 4:u64<wrap>, %sgd_5)
+      %si_6 = u64.eq(%si_5, 0:u64<wrap>)
+      (%vale_2, %sgd_8, %w_10) = gamma(%si_6, then = {
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 26:u64<wrap>)
+        %w_7 = call hj_no<PAL>(%pal_2, %w_6)
+        yield (false, %sgd_6, %w_7)
+      }, else = {
+        (%si_7, %sgd_7) = load<GD>(gd, 3:u64<wrap>, %sgd_6)
+        %si_8 = u64.mul<wrap>(2:u64<wrap>, %si_7)
+        %si_9 = u64.gt(%suya, %si_8)
+        (%vale, %w_9) = gamma(%si_9, then = {
+          %pal_3 = slice.sub(%pal, 26:u64<wrap>, 66:u64<wrap>)
+          %w_8 = call hj_no<PAL>(%pal_3, %w_6)
+          yield (false, %w_8)
+        }, else = {
+          yield (true, %w_6)
+        })
+        yield (%vale, %sgd_7, %w_9)
+      })
+      yield (%suya, %vale_2, %se_24, %sgd_8, %w_10)
+    }, else = {
+      yield (0:u64<wrap>, true, %se_23, %sgd_2, %w_6)
+    })
+    %seguidas = u64.mul<wrap>(2:u64<wrap>, %nl)
+    %seguidas_2 = u64.sub<wrap>(%seguidas, %anillos_4)
+    %hojas = u64.mul<wrap>(%ctx, 2:u64<wrap>)
+    %hojas_2 = u64.mul<wrap>(%hojas, %f)
+    %hojas_3 = u64.add<wrap>(%hojas_2, %g_2)
+    %hojas_4 = u64.sub<wrap>(%hojas_3, 1:u64<wrap>)
+    %hojas_5 = u64.div<wrap>(%hojas_4, %g_2)
+    %de_anillos = u64.mul<wrap>(%vuelta, 2:u64<wrap>)
+    %de_anillos_2 = u64.mul<wrap>(%de_anillos, %f)
+    %de_anillos_3 = u64.div<wrap>(%de_anillos_2, %g_2)
+    %de_anillos_4 = u64.mul<wrap>(%anillos_4, %de_anillos_3)
+    %de_suya = u64.ne(%suya_2, 0:u64<wrap>)
+    (%de_suya_9, %sgd_12) = gamma(%de_suya, then = {
+      (%de_suya_2, %sgd_10) = load<GD>(gd, 1:u64<wrap>, %sgd_9)
+      %de_suya_3 = u64.mul<wrap>(2:u64<wrap>, %de_suya_2)
+      %de_suya_4 = u64.mul<wrap>(%suya_2, 2:u64<wrap>)
+      (%de_suya_5, %sgd_11) = load<GD>(gd, 2:u64<wrap>, %sgd_10)
+      %de_suya_6 = u64.mul<wrap>(%de_suya_4, %de_suya_5)
+      %de_suya_7 = u64.div<wrap>(%de_suya_6, %g_2)
+      %de_suya_8 = u64.mul<wrap>(%de_suya_3, %de_suya_7)
+      yield (%de_suya_8, %sgd_11)
+    }, else = {
+      yield (0:u64<wrap>, %sgd_9)
+    })
+    %si_10 = u64.mul<wrap>(%seguidas_2, %hojas_5)
+    %si_11 = u64.add<wrap>(%de_anillos_4, %si_10)
+    %si_12 = u64.mul<wrap>(%si_11, %g_2)
+    %si_13 = u64.mul<wrap>(2:u64<wrap>, 2:u64<wrap>)
+    %si_14 = u64.mul<wrap>(%si_13, %f)
+    %si_15 = u64.mul<wrap>(%si_14, %sin_12)
+    %si_16 = u64.mul<wrap>(2:u64<wrap>, %si_15)
+    %si_17 = u64.gt(%si_12, %si_16)
+    %si_18 = bool.and(%vale_3, %si_17)
+    (%vale_4, %w_13) = gamma(%si_18, then = {
+      %pal_4 = slice.sub(%pal, 92:u64<wrap>, 66:u64<wrap>)
+      %w_12 = call hj_no<PAL>(%pal_4, %w_11)
+      yield (false, %w_12)
+    }, else = {
+      yield (%vale_3, %w_11)
+    })
+    (%cod_4, %se_53, %scab_9, %sgd_22, %w_23) = gamma(%vale_4, then = {
+      %una = u64.mul<wrap>(%seguidas_2, %hojas_5)
+      %una_2 = u64.add<wrap>(%de_anillos_4, %una)
+      %una_3 = u64.add<wrap>(%una_2, %de_suya_9)
+      (%a_15, %w_14) = call hj_libre_gpu(%w_13)
+      (%a_16, %sgd_13, %se_26) = call hj_mesas<CFG, SIT, CS, GD, E>(cfg, sitio, cs, gd, e) lend(%sgd_12, %se_25)
+      %a_17 = u64.add<wrap>(pesos, %a_16)
+      %a_18 = u64.add<wrap>(%a_17, 805306368:u64<wrap>)
+      %n = call hj_resta(%a_15, %a_18)
+      %n_2 = u64.div<wrap>(%n, %g_2)
+      %si_19 = u64.lt(%n_2, %una_3)
+      (%cod_3, %se_52, %scab_8, %sgd_21, %w_22) = gamma(%si_19, then = {
+        (%y, %sry) = region.alloc<RY>(256:u64<wrap>, u8<wrap>)
+        %pal_5 = slice.sub(%pal, 158:u64<wrap>, 12:u64<wrap>)
+        (%q, %sry_2) = call ht_pon<RY, PAL>(%y, 0:u64<wrap>, %pal_5, %sry)
+        (%q_2, %sry_3) = call ht_num<RY>(%y, %q, %una_3, %sry_2)
+        %pal_6 = slice.sub(%pal, 170:u64<wrap>, 13:u64<wrap>)
+        (%q_3, %sry_4) = call ht_pon<RY, PAL>(%y, %q_2, %pal_6, %sry_3)
+        %a_19 = u64.div<wrap>(%g_2, 1024:u64<wrap>)
+        (%q_4, %sry_5) = call ht_num<RY>(%y, %q_3, %a_19, %sry_4)
+        %pal_7 = slice.sub(%pal, 183:u64<wrap>, 36:u64<wrap>)
+        (%q_5, %sry_6) = call ht_pon<RY, PAL>(%y, %q_4, %pal_7, %sry_5)
+        (%q_6, %sry_7) = call ht_num<RY>(%y, %q_5, %n_2, %sry_6)
+        %z = slice.sub(%y, 0:u64<wrap>, %q_6)
+        (%w_15, %sry_8) = call hj_no<RY>(%z, %w_14) lend(%sry_7)
+        %w_16 = region.escape(RY -> world, %sry_8, %w_15)
+        yield (0:u64<wrap>, %se_26, scab, %sgd_13, %w_16)
+      }, else = {
+        %a_20 = u64.mul<wrap>(%n_2, %g_2)
+        (%hay, %se_27, %w_17) = call hj_mira<E>(%a_20, e, %se_26, %w_14)
+        %hay_2 = u64.min(%hay, %n_2)
+        %si_20 = u64.lt(%hay_2, %una_3)
+        (%cod_2, %se_51, %scab_7, %sgd_20, %w_21) = gamma(%si_20, then = {
+          (%y_2, %sry_2_2) = region.alloc<RY_2>(256:u64<wrap>, u8<wrap>)
+          %pal_8 = slice.sub(%pal, 219:u64<wrap>, 19:u64<wrap>)
+          (%q_7, %sry_2_3) = call ht_pon<RY_2, PAL>(%y_2, 0:u64<wrap>, %pal_8, %sry_2_2)
+          (%q_8, %sry_2_4) = call ht_num<RY_2>(%y_2, %q_7, %hay_2, %sry_2_3)
+          %pal_9 = slice.sub(%pal, 238:u64<wrap>, 35:u64<wrap>)
+          (%q_9, %sry_2_5) = call ht_pon<RY_2, PAL>(%y_2, %q_8, %pal_9, %sry_2_4)
+          (%q_10, %sry_2_6) = call ht_num<RY_2>(%y_2, %q_9, %una_3, %sry_2_5)
+          %pal_10 = slice.sub(%pal, 273:u64<wrap>, 31:u64<wrap>)
+          (%q_11, %sry_2_7) = call ht_pon<RY_2, PAL>(%y_2, %q_10, %pal_10, %sry_2_6)
+          %z_2 = slice.sub(%y_2, 0:u64<wrap>, %q_11)
+          (%cod, %w_18, %sry_2_8) = call sv_falla<RY_2>(%z_2, %w_17) lend(%sry_2_7)
+          %w_19 = region.escape(RY_2 -> world, %sry_2_8, %w_18)
+          yield (%cod, %se_27, scab, %sgd_13, %w_19)
+        }, else = {
+          %se_28 = store<E>(e, 96:u64<wrap>, %g_2, %se_27)
+          %se_29 = store<E>(e, 97:u64<wrap>, %hay_2, %se_28)
+          %se_32 = store<E>(e, 100:u64<wrap>, %vuelta, %se_29)
+          %v_8 = u64.max(%mayor_4, 1:u64<wrap>)
+          %se_33 = store<E>(e, 101:u64<wrap>, %v_8, %se_32)
+          %se_34 = store<E>(e, 102:u64<wrap>, %seguidas_2, %se_33)
+          %se_35 = store<E>(e, 103:u64<wrap>, %anillos_4, %se_34)
+          %se_36 = store<E>(e, 104:u64<wrap>, %de_anillos_4, %se_35)
+          %se_37 = store<E>(e, 105:u64<wrap>, %de_suya_9, %se_36)
+          (%v_9, %se_38) = load<E>(e, 30:u64<wrap>, %se_37)
+          %se_39 = store<E>(e, 111:u64<wrap>, %v_9, %se_38)
+          %v_10 = u64.mul<wrap>(2:u64<wrap>, %f)
+          %se_40 = store<E>(e, 115:u64<wrap>, %v_10, %se_39)
+          %se_41 = store<E>(e, 116:u64<wrap>, %primera_3, %se_40)
+          %paso = u64.ctz(%f)
+          %paso_2 = u64.min(%paso, 15:u64<wrap>)
+          %paso_3 = u64.shr<wrap>(32768:u64<wrap>, %paso_2)
+          %entero = u64.add<wrap>(%ctx, %paso_3)
+          %entero_2 = u64.sub<wrap>(%entero, 1:u64<wrap>)
+          %entero_3 = u64.div<wrap>(%entero_2, %paso_3)
+          %entero_4 = u64.mul<wrap>(%entero_3, %paso_3)
+          (%suma_5, %se_44, %scab_6) = theta_while(max = %nl, init = (0:u64<wrap>, %se_41, scab)) |%i_3, (%suma, %se_42, %scab_2)| {
+            %c = cast<u64<wrap>>(ven[%i_3])
+            %c_2 = u64.ne(%c, 0:u64<wrap>)
+            %c_3 = u64.mul<wrap>(2:u64<wrap>, %vuelta)
+            %c_4 = select(%c_2, %c_3, %entero_4)
+            %suma_2 = u64.mul<wrap>(2:u64<wrap>, %c_4)
+            %suma_3 = u64.mul<wrap>(%suma_2, %f)
+            %suma_4 = u64.add<wrap>(%suma, %suma_3)
+            (%v_11, %se_43) = load<E>(e, 2:u64<wrap>, %se_42)
+            %scab_5 = theta_while(max = %v_11, init = %scab_2) |%k, %scab_3| {
+              %i_4 = u64.mul<wrap>(%k, %nl)
+              %i_5 = u64.add<wrap>(%i_4, %i_3)
+              %scab_4 = store<CAB>(cabe, %i_5, %c_4, %scab_3)
+              yield (continue = true, next_acc = %scab_4)
+            }
+            yield (continue = true, next_suma = %suma_4, next_se_42 = %se_43, next_scab_2 = %scab_5)
+          }
+          %v_12 = u64.add<wrap>(%suma_5, 32767:u64<wrap>)
+          %v_13 = u64.div<wrap>(%v_12, 32768:u64<wrap>)
+          %v_14 = u64.mul<wrap>(%v_13, 32768:u64<wrap>)
+          %se_45 = store<E>(e, 30:u64<wrap>, %v_14, %se_44)
+          %si_21 = u64.ne(%suya_2, 0:u64<wrap>)
+          (%se_50, %sgd_19) = gamma(%si_21, then = {
+            (%v_15, %sgd_14) = load<GD>(gd, 1:u64<wrap>, %sgd_13)
+            %v_16 = u64.mul<wrap>(2:u64<wrap>, %v_15)
+            %se_46 = store<E>(e, 118:u64<wrap>, %v_16, %se_45)
+            %v_17 = u64.mul<wrap>(%suya_2, 2:u64<wrap>)
+            (%v_18, %sgd_15) = load<GD>(gd, 2:u64<wrap>, %sgd_14)
+            %v_19 = u64.mul<wrap>(%v_17, %v_18)
+            %se_47 = store<E>(e, 119:u64<wrap>, %v_19, %se_46)
+            %v_20 = u64.mul<wrap>(2:u64<wrap>, %suya_2)
+            %sgd_16 = store<GD>(gd, 3:u64<wrap>, %v_20, %sgd_15)
+            %sgd_17 = store<GD>(gd, 15:u64<wrap>, %suya_2, %sgd_16)
+            (%v_21, %se_48) = load<E>(e, 118:u64<wrap>, %se_47)
+            (%v_22, %se_49) = load<E>(e, 119:u64<wrap>, %se_48)
+            %v_23 = u64.mul<wrap>(%v_21, %v_22)
+            %sgd_18 = store<GD>(gd, 11:u64<wrap>, %v_23, %sgd_17)
+            yield (%se_49, %sgd_18)
+          }, else = {
+            yield (%se_45, %sgd_13)
+          })
+          %w_20 = call hj_dice(%hay_2, %g_2, %una_3, %w_17)
+          (%se_54a, %w_20a, %sgd_19a) = call hj_ram<E, GD>(e, gd, %se_50, %w_20) lend(%sgd_19)
+          %v_4 = u64.mul<wrap>(3:u64<wrap>, %nl)
+          (%v_6, %se_55a) = call hj_cuantas<E>(e) lend(%se_54a)
+          %v_7 = u64.mul<wrap>(%v_4, %v_6)
+          %se_56a = store<E>(e, 99:u64<wrap>, %v_7, %se_55a)
+          yield (0:u64<wrap>, %se_56a, %scab_6, %sgd_19a, %w_20a)
+        })
+        yield (%cod_2, %se_51, %scab_7, %sgd_20, %w_21)
+      })
+      yield (%cod_3, %se_52, %scab_8, %sgd_21, %w_22)
+    }, else = {
+      yield (0:u64<wrap>, %se_25, scab, %sgd_12, %w_13)
+    })
+    yield (%cod_4, %se_53, %scab_9, %sgd_22, %w_23)
+  }, else = {
+    yield (0:u64<wrap>, %se_13, scab, sgd, %w_6)
+  })
+  return (%cod_5, %se_54, %scab_10, %sgd_23, %w_24)
+}
+
+; Los bytes [0, n) de un anillo, en la dirección `d` del host y otra vez a continuación.
+fn hj_doble<>(d: u64<wrap>, n: u64<wrap>, fd: u64<wrap>, de: u64<wrap>, w: st<world>) -> (mal: u64<wrap>, w': st<world>)
+{
+  (%mal_3, %w_4) = theta_while(max = 2:u64<wrap>, init = (0:u64<wrap>, w)) |%k, (%mal, %w_2)| {
+    %a = u64.mul<wrap>(%k, n)
+    %a_2 = u64.add<wrap>(d, %a)
+    %d_2 = cast<u32<wrap>>(3:u64<wrap>)
+    %d_3 = cast<i32<wrap>>(%d_2)
+    %d_4 = cast<u32<wrap>>(17:u64<wrap>)
+    %d_5 = cast<i32<wrap>>(%d_4)
+    %d_6 = cast<u32<wrap>>(fd)
+    %d_7 = cast<i32<wrap>>(%d_6)
+    (%si, %w_3) = foreign.call "C" mmap(%a_2, n, %d_3, %d_5, %d_7, de, %w_2)
+    %si_2 = u64.mul<wrap>(%k, n)
+    %si_3 = u64.add<wrap>(d, %si_2)
+    %si_4 = u64.ne(%si, %si_3)
+    %mal_2 = gamma(%si_4, then = {
+      yield 1:u64<wrap>
+    }, else = {
+      yield %mal
+    })
+    yield (continue = true, next_mal = %mal_2, next_w_2 = %w_3)
+  }
+  return (%mal_3, %w_4)
+}
+
+; Una memoria del host sin nombre, de `n` bytes, que se puede ver en varios sitios. `vacio`, dónde hay un texto vacío.
+fn hj_sin_nombre<>(n: u64<wrap>, vacio: u64<wrap>, w: st<world>) -> (fd: u64<wrap>, mal: u64<wrap>, w': st<world>)
+{
+  ; memfd_create, por su número: 319 en x86-64 y, si ese no es, 279 en ARM64.
+  (%fd, %w_2) = foreign.call "C" syscall(319:u64<wrap>, vacio, 1:u64<wrap>, w)
+  %si = u64.ge(%fd, 2147483648:u64<wrap>)
+  (%fd_3, %w_4) = gamma(%si, then = {
+    (%fd_2, %w_3) = foreign.call "C" syscall(279:u64<wrap>, vacio, 1:u64<wrap>, %w_2)
+    yield (%fd_2, %w_3)
+  }, else = {
+    yield (%fd, %w_2)
+  })
+  %si_2 = u64.lt(%fd_3, 3:u64<wrap>)
+  %si_3 = u64.ge(%fd_3, 2147483648:u64<wrap>)
+  %si_4 = bool.or(%si_2, %si_3)
+  (%mal_2, %w_6) = gamma(%si_4, then = {
+    yield (1:u64<wrap>, %w_4)
+  }, else = {
+    %d = cast<u32<wrap>>(%fd_3)
+    %d_2 = cast<i32<wrap>>(%d)
+    (%si_5, %w_5) = foreign.call "C" ftruncate(%d_2, n, %w_4)
+    %v = cast<u32<wrap>>(%si_5)
+    %v_2 = cast<u64<wrap>>(%v)
+    %si_6 = u64.ne(%v_2, 0:u64<wrap>)
+    %mal = gamma(%si_6, then = {
+      yield 1:u64<wrap>
+    }, else = {
+      yield 0:u64<wrap>
+    })
+    yield (%mal, %w_5)
+  })
+  return (%fd_3, %mal_2, %w_6)
+}
+
+fn hj_cierra_fd<>(fd: u64<wrap>, w: st<world>) -> (w': st<world>)
+{
+  %si = u64.lt(fd, 2147483648:u64<wrap>)
+  %w_3 = gamma(%si, then = {
+    %d = cast<u32<wrap>>(fd)
+    %d_2 = cast<i32<wrap>>(%d)
+    (%e, %w_2) = io.close(%d_2, w)
+    %v = cast<u64<wrap>>(%e)
+    yield %w_2
+  }, else = {
+    yield w
+  })
+  return (%w_3)
+}
+
+; Con todo reservado y antes de escribir nada: dónde está cada zona, y los anillos, vistos dos veces seguidas. Todos son trozos de una misma memoria sin nombre, que no
+; ocupa hasta que se escribe.
+fn hj_monta<E, VEN, CAB, CAC, KV, DK>(ya: u64<wrap>, e: slice<E, mut, u64<wrap>>, ven: slice<VEN, shr, u64<wrap>>, cabe: slice<CAB, shr, u64<wrap>>, cac: slice<CAC, mut, u64<wrap>>, kv: slice<KV, mut, f16<ieee754>>, dk: slice<DK, mut, f16<ieee754>>, se: st<E>, scac: st<CAC>, skv: st<KV>, sdk: st<DK>, w: st<world>) -> (cod: u64<wrap>, se': st<E>, scac': st<CAC>, skv': st<KV>, sdk': st<DK>, w': st<world>)
+where disjoint(E, VEN, CAB, CAC, KV, DK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("no se puede preparar la memoria del host para las páginas. Con OSIR_PAGINAS=0 no hace falta")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%si, %se_2) = load<E>(e, 96:u64<wrap>, se)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  %si_3 = u64.eq(ya, 0:u64<wrap>)
+  %si_4 = bool.and(%si_2, %si_3)
+  (%cod_3, %se_36, %scac_12, %skv_3, %sdk_3, %w_19) = gamma(%si_4, then = {
+    (%v, %skv_2, %w_2) = call hj_dir16<KV>(kv, skv, %w0)
+    %se_3 = store<E>(e, 112:u64<wrap>, %v, %se_2)
+    (%v_2, %sdk_2, %w_3) = call hj_dir16<DK>(dk, sdk, %w_2)
+    %se_4 = store<E>(e, 113:u64<wrap>, %v_2, %se_3)
+    (%t, %se_5) = load<E>(e, 99:u64<wrap>, %se_4)
+    (%t_3, %se_6) = call hj_cuantas<E>(e) lend(%se_5)
+    %t_4 = u64.mul<wrap>(16:u64<wrap>, %t_3)
+    %t_5 = u64.add<wrap>(%t, %t_4)
+    (%v_3, %se_7) = load<E>(e, 40:u64<wrap>, %se_6)
+    %v_4 = u64.mul<wrap>(2:u64<wrap>, %v_3)
+    (%p_7, %se_10, %scac_5) = theta_while(max = %v_4, init = (0:u64<wrap>, %se_7, scac)) |%h, (%p, %se_8, %scac_2)| {
+      %i = u64.mul<wrap>(2:u64<wrap>, %h)
+      %i_2 = u64.add<wrap>(%t_5, %i)
+      %scac_3 = store<CAC>(cac, %i_2, %p, %scac_2)
+      %i_3 = u64.mul<wrap>(2:u64<wrap>, %h)
+      %i_4 = u64.add<wrap>(%t_5, %i_3)
+      %i_5 = u64.add<wrap>(%i_4, 1:u64<wrap>)
+      %v_5 = u64.div<wrap>(%h, 2:u64<wrap>)
+      %v_6 = cast<u64<wrap>>(ven[%v_5])
+      %v_7 = u64.ne(%v_6, 0:u64<wrap>)
+      %v_8 = select(%v_7, 1:u64<wrap>, 0:u64<wrap>)
+      %scac_4 = store<CAC>(cac, %i_5, %v_8, %scac_3)
+      %p_2 = u64.div<wrap>(%h, 2:u64<wrap>)
+      %p_3 = cast<u64<wrap>>(cabe[%p_2])
+      (%p_4, %se_9) = load<E>(e, 39:u64<wrap>, %se_8)
+      %p_5 = u64.mul<wrap>(%p_3, %p_4)
+      %p_6 = u64.add<wrap>(%p, %p_5)
+      yield (continue = true, next_p = %p_6, next_se_8 = %se_9, next_scac_2 = %scac_4)
+    }
+    (%n, %se_11) = load<E>(e, 100:u64<wrap>, %se_10)
+    (%n_2, %se_12) = load<E>(e, 115:u64<wrap>, %se_11)
+    %n_3 = u64.mul<wrap>(%n, %n_2)
+    (%cuantos_2, %se_13) = call hj_cuantas<E>(e) lend(%se_12)
+    (%todo, %se_14) = load<E>(e, 103:u64<wrap>, %se_13)
+    %todo_2 = u64.mul<wrap>(%todo, %n_3)
+    (%todo_3, %se_15) = load<E>(e, 118:u64<wrap>, %se_14)
+    (%todo_4, %se_16) = load<E>(e, 119:u64<wrap>, %se_15)
+    %todo_5 = u64.mul<wrap>(%todo_3, %todo_4)
+    %todo_6 = u64.add<wrap>(%todo_2, %todo_5)
+    %todo_7 = u64.mul<wrap>(%cuantos_2, %todo_6)
+    %si_5 = u64.ne(%todo_7, 0:u64<wrap>)
+    (%mal_12, %se_35, %scac_11, %w_16) = gamma(%si_5, then = {
+      (%a, %se_17) = load<E>(e, 114:u64<wrap>, %se_16)
+      %a_2 = u64.add<wrap>(%a, 1016:u64<wrap>)
+      (%fd, %mal, %w_4) = call hj_sin_nombre(%todo_7, %a_2, %w_3)
+      (%de_11, %mal_11, %se_34, %scac_10, %w_14) = theta_while(max = %cuantos_2, init = (0:u64<wrap>, %mal, %se_17, %scac_5, %w_4)) |%j, (%de, %mal_2, %se_18, %scac_6, %w_5)| {
+        (%v_9, %se_19) = load<E>(e, 40:u64<wrap>, %se_18)
+        %v_10 = u64.mul<wrap>(2:u64<wrap>, %v_9)
+        (%de_5, %mal_6, %se_24, %scac_9, %w_9) = theta_while(max = %v_10, init = (%de, %mal_2, %se_19, %scac_6, %w_5)) |%h_2, (%de_2, %mal_3, %se_20, %scac_7, %w_6)| {
+          (%x, %anillo, %se_21, %scac_8) = call hj_zona<E, CAC>(%j, %h_2, e, cac) lend(%se_20, %scac_7)
+          %si_6 = u64.eq(%mal_3, 0:u64<wrap>)
+          %si_7 = bool.and(%anillo, %si_6)
+          (%de_4, %mal_5, %se_23, %w_8) = gamma(%si_7, then = {
+            (%a_3, %se_22) = load<E>(e, 112:u64<wrap>, %se_21)
+            %a_4 = u64.mul<wrap>(2:u64<wrap>, %x)
+            %a_5 = u64.add<wrap>(%a_3, %a_4)
+            (%mal_4, %w_7) = call hj_doble(%a_5, %n_3, %fd, %de_2, %w_6)
+            %de_3 = u64.add<wrap>(%de_2, %n_3)
+            yield (%de_3, %mal_4, %se_22, %w_7)
+          }, else = {
+            yield (%de_2, %mal_3, %se_21, %w_6)
+          })
+          yield (continue = true, next_de_2 = %de_4, next_mal_3 = %mal_5, next_se_20 = %se_23, next_scac_7 = %scac_8, next_w_6 = %w_8)
+        }
+        (%v_11, %se_25) = load<E>(e, 118:u64<wrap>, %se_24)
+        (%de_10, %mal_10, %se_33, %w_13) = theta_while(max = %v_11, init = (%de_5, %mal_6, %se_25, %w_9)) |%h_3, (%de_6, %mal_7, %se_26, %w_10)| {
+          %si_8 = u64.eq(%mal_7, 0:u64<wrap>)
+          (%de_9, %mal_9, %se_32, %w_12) = gamma(%si_8, then = {
+            (%a_6, %se_27) = load<E>(e, 113:u64<wrap>, %se_26)
+            (%a_7, %se_28) = load<E>(e, 118:u64<wrap>, %se_27)
+            %a_8 = u64.mul<wrap>(%j, %a_7)
+            %a_9 = u64.add<wrap>(%a_8, %h_3)
+            %a_10 = u64.mul<wrap>(2:u64<wrap>, %a_9)
+            (%a_11, %se_29) = load<E>(e, 119:u64<wrap>, %se_28)
+            %a_12 = u64.mul<wrap>(%a_10, %a_11)
+            %a_13 = u64.add<wrap>(%a_6, %a_12)
+            (%a_14, %se_30) = load<E>(e, 119:u64<wrap>, %se_29)
+            (%mal_8, %w_11) = call hj_doble(%a_13, %a_14, %fd, %de_6, %w_10)
+            (%de_7, %se_31) = load<E>(e, 119:u64<wrap>, %se_30)
+            %de_8 = u64.add<wrap>(%de_6, %de_7)
+            yield (%de_8, %mal_8, %se_31, %w_11)
+          }, else = {
+            yield (%de_6, %mal_7, %se_26, %w_10)
+          })
+          yield (continue = true, next_de_6 = %de_9, next_mal_7 = %mal_9, next_se_26 = %se_32, next_w_10 = %w_12)
+        }
+        yield (continue = true, next_de = %de_10, next_mal_2 = %mal_10, next_se_18 = %se_33, next_scac_6 = %scac_9, next_w_5 = %w_13)
+      }
+      %w_15 = call hj_cierra_fd(%fd, %w_14)
+      yield (%mal_11, %se_34, %scac_10, %w_15)
+    }, else = {
+      yield (0:u64<wrap>, %se_16, %scac_5, %w_3)
+    })
+    %si_9 = u64.ne(%mal_12, 0:u64<wrap>)
+    (%cod_2, %w_18) = gamma(%si_9, then = {
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 92:u64<wrap>)
+      (%cod, %w_17) = call sv_falla<PAL>(%pal_2, %w_16)
+      yield (%cod, %w_17)
+    }, else = {
+      yield (ya, %w_16)
+    })
+    yield (%cod_2, %se_35, %scac_11, %skv_2, %sdk_2, %w_18)
+  }, else = {
+    yield (ya, %se_2, scac, skv, sdk, %w0)
+  })
+  return (%cod_3, %se_36, %scac_12, %skv_3, %sdk_3, %w_19)
+}

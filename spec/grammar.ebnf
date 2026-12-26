@@ -1,0 +1,563 @@
+(* ========================================================================== *)
+(* OSIR-Core v1 — Gramática canónica textual (EBNF ISO/IEC 14977)             *)
+(*                                                                            *)
+(* La sintaxis estable de v1 se interpreta con las reglas de tipos, efectos  *)
+(* y verificación de spec/. Véase osir-v1.md para el alcance y las pruebas.   *)
+(* ========================================================================== *)
+
+module          = "module" , qname , "v" , uint , { top_decl } ;
+
+top_decl        = type_decl
+                | foreign_decl
+                | fn_decl | quantities_decl
+                | tensor_decl | pipeline_decl | recipe_decl ;
+
+(* Cantidades dimensionales. Véase quantities.md para la expansión y los modos. *)
+quantities_decl = "quantities" , ident , ":" , ( "f32" | "f64" ) , "{",
+                  quantity_binding , { quantity_binding } ,
+                  { relation_decl } , [ "confidence" , "(" , probability , ")" ] ,
+                  [ expert_decl , { expert_decl } , relay_decl ] ,
+                  "output" , "(" , ssa_id , "," , unit_choices , ")" , "}" ;
+quantity_binding = ssa_id , "=" , ( "quantity" , "(" , ( ident | uint | float_lit ) , "," , unit_choices , ")"
+                 | "step" , "(" , quantity_op , "," , ssa_id , "," , ssa_id , [ "," , dimension ] , ")"
+                 | "negative" , "(" , ssa_id , "," , mutation , [ "," , dimension ] , ")" ) ;
+quantity_op     = "add" | "sub" | "mul" | "div" ;
+mutation        = "swap_args" | "replace_op" , "," , quantity_op
+                | "rebind_input" , "," , ( "left" | "right" ) , "," , ssa_id ;
+expert_decl     = "expert" , "(" , ident , "," , ident , "," , probability , ")" ;
+relay_decl      = "relay" , "(" , ident , "," , uint , "," , uint , "," , float_lit , ")" ;
+relation_decl   = "relation" , "(" , ( relation_kind , "," , ssa_id , "," , ssa_id , "," , ssa_id , "," , probability
+                | relation_choices ) , ")" ;
+relation_choices = relation_term | "likely" , "(" , relation_term , "," , probability ,
+                  "," , relation_term , "," , probability , { "," , relation_term , "," , probability } , ")" ;
+relation_term   = relation_kind , "(" , ssa_id , "," , ssa_id , ")" | "unknown" ;
+relation_kind   = "total" | "remaining" | "groups" | "rate" ;
+unit_choices    = dimension | "likely" , "(" , dimension , "," , probability ,
+                  "," , dimension , "," , probability , { "," , dimension , "," , probability } , ")" ;
+probability     = uint | float_lit ;
+dimension       = ident , { ( "*" | "/" ) , ident } ;
+
+(* Recetas de compilación. Véanse límites y contratos en recipes.md. *)
+workload_decl   = "workload" , ident , "{" , { workload_field } , sample_rows ,
+                  { workload_field } , "}" ;
+sample_rows     = "rows" , "(" , uint , { "," , uint } , ")" ;
+workload_ref    = "workload" , "(" , ident , ")" ;
+workload_field  = "sparse_rows" , "(" , uint , { "," , uint } , ")"
+                | ( "prefix_rows" | "suffix_rows" | "cycle" | "column_stride" ) , "(" , uint , ")"
+                | "input" , "(" , "x" , "," , "uniform" , "(" , ( uint | float_lit ) , "," , ( uint | float_lit ) , ")" , ")"
+                | ( "selection" | "changed_rows" | "repetition" ) , "(" , probability , ")" ;
+strategy_decl   = "strategy" , ident , "{" , strategy_option , { strategy_option } , "}" ;
+strategy_option = ( "saturate" | "egraph" | "explore" ) , "(" , ident , { "," , ident } , ")"
+                | workload_ref
+                | "budget" , "(" , uint , "," , uint , ")"
+                | "cost" , "(" , ( "operations" | "peak" | "median" | "p95" | "throughput" | resource_cost | cpu_model ) , ")"
+                | "verify" , "(" , ( "exact" | quality_limit , { "," , quality_limit } ) , ")" ;
+quality_limit   = ( "max_error" | "relative" | "worst_row" | "argmax" ) , "(" , ( uint | float_lit ) , ")" ;
+sized_list      = "(" , ident , ":" , uint , { "," , ident , ":" , uint } , ")" ;
+substitution    = "substitute" , "(" , ident , [ "," , ( ( "first" | "last" ) , "(" , uint , ")"
+                | "at" , "(" , ident , { "," , ident } , ")" ) ] , ")" ;
+recipe_decl     = workload_decl | strategy_decl
+                | "operation" , ident , sized_list , [ "weights" , sized_list ] , "->" , uint , "=" , ident
+                | "approximate" , ident , "=" , graph_call , "->" , ( graph_call | ident )
+                | "schedule" , ident , "{" , ( { schedule_option } | stream_options ) , "}"
+                | "layout" , ident , "=" , "panels" , "(" , uint , ")"
+                | "reduce_state" , ident , "=" , reduction_recipe
+                | "stage" , ident , "(" , ident , { "," , ident } , ")" , "=" , graph_call
+                | "law" , ident , "=" , graph_call , "->" , graph_call , "by" ,
+                  ( "lattice" | "signs" | "bits" | law_steps )
+                | "rewrite" , ident , "=" , rewrite_identity
+                | "template" , ident , "(" , ident , { "," , ident } , ")" ,
+                  "{" , ( tensor_decl | pipeline_decl | fn_decl ) , "}"
+                | "specialize" , ident , "=" , ident , "(" , template_arg , { "," , template_arg } , ")"
+                | "optimize" , ident , "using" , ident ;
+gemm_tile       = "tile" , "(" , uint , "," , uint , "," , uint , ")" ;
+(* Cada pareja se puede invertir. Las tres particiones en dos parejas
+   cubren los 24 órdenes de la tubería completa, sin omisiones ni duplicados. *)
+stream_options  = stream_block
+                | stream_block , out_write | buffer_out , block_write | pipe_write , block_out
+                | block_in , out_read | out_read , block_in
+                | block_out , in_read | in_read , block_out
+                | block_read , in_out | in_out , block_read ;
+stream_block    = "stream" , "(" , "input" , "," , uint , ")" ;
+buffer_in       = "double_buffer" , "(" , "input" , ")" ;
+buffer_out      = "double_buffer" , "(" , "output" , ")" ;
+pipe_write      = "pipeline" , "(" , "compute" , "," , "write" , ")" ;
+pipe_read       = "pipeline" , "(" , "read" , "," , "compute" , "," , "write" , ")" ;
+block_in        = stream_block , buffer_in | buffer_in , stream_block ;
+block_out       = stream_block , buffer_out | buffer_out , stream_block ;
+block_write     = stream_block , pipe_write | pipe_write , stream_block ;
+block_read      = stream_block , pipe_read | pipe_read , stream_block ;
+in_out          = buffer_in , buffer_out | buffer_out , buffer_in ;
+in_read         = buffer_in , pipe_read | pipe_read , buffer_in ;
+out_write       = buffer_out , pipe_write | pipe_write , buffer_out ;
+out_read        = buffer_out , pipe_read | pipe_read , buffer_out ;
+cpu_model       = "cpu" , "(" , ( "scalar" | "apple_m4" | "avx2" ) , ")" ;
+schedule_option = gemm_tile
+                | "egraph" , "(" , "wrap" , "," , cpu_model , ")"
+                | ( "layout" | "compress" ) , "(" , "auto" , ")"
+                | "specialize" , "(" , "sparse" , "," , uint , ")"
+                | ( "partition" | "group" | "batch" ) , "(" , uint , ")"
+                | ( "hoist" | "sink" | "rematerialize" ) , "(" , "scalars" , ")"
+                | "interleave" , "(" , "softmax" , "," , uint , ")"
+                | "materialize" , "(" , ( "tile" | "full" ) , ")"
+                | "parallel" , "(" , uint , ")"
+                | "affinity" , "(" , placement , ")"
+                | "prefetch" , "(" , ident , "," , uint , ")"
+                | "delta" , "(" , ( "rows" | "append" | "edits" ) , "," , uint , ")"
+                | "rewrite" , "(" , ident , { "," , ident } , ")"
+                | substitution
+                | "device_share" , "(" , uint , ")"
+                | "mma" , "(" , ( "auto" | mma_shape ) , ")"
+                | "reuse" , "(" , "device" , "," , uint , ")"
+                | "reuse" , "(" , "dependencies" , "," , uint , ")"
+                | "reuse" , "(" , ( "common" | "scalars" | "inplace" | "prepared" | "invariant" | "tiles" | "device" | "compressed" , [ "," , uint , [ "," , "with_input" ] ] | ( "buffers" | "workspace" | "workspaces" ) , [ "," , uint ] | "last" , "," , uint | ( "partial" | "prefix" | "memo" | "incremental" ) , "," , uint , [ "," , uint ] ) , ")"
+                | "reuse" , "(" , "auto" , "," , ( sample_rows | workload_ref ) ,
+                  [ "," , "bytes" , "(" , uint , ")" ] , [ "," , graph_objective ] , ")"
+                | "for_shape" , "(" , uint , "," , uint , "," , ( gemm_tile | tune_axis , { "," , tune_axis } ) , ")"
+                | "autotune" , "(" , ( "affinity" | "algorithms" , "(" , ident , { "," , ident } , ")" ) ,
+                  "," , ( sample_rows | workload_ref ) , [ "," , graph_objective ] , ")"
+                | "autotune" , "(" , ( uint , { "," , uint } | tune_axis , { "," , tune_axis } ) , ")" ;
+(* Desde cuántas filas de entrada; filas de pesos y de entrada de un warp; warps de un bloque en cada una. *)
+mma_shape       = uint , "," , uint , "," , uint , "," , uint , "," , uint ,
+                  { "," , ( "bits" , "(" , uint , ")" | "split" | "ahead" , "(" , uint , ")" | "copy" , "(" , ( "l2" | "l1" ) , ")" | "once" ) } ;
+(* De la lista vale el primero salvo que --cpu-profile elija otro. Hasta 16 distintos. *)
+template_arg    = uint | "autotune" , "(" , uint , { "," , uint } , ")" ;
+graph_objective = "objective" , "(" , ( "p95" | "throughput" | resource_cost ) , ")" ;
+resource_cost = "binary_size" | "peak_memory" | "energy" ;
+placement       = "system" | "l3" | "spread" ;
+tune_axis       = "affinity" , "(" , placement , { "," , placement } , ")"
+                | ( "widths" | "threads" | "parts" | "interleave" ) , "(" , uint , { "," , uint } , ")" ;
+reduction_recipe = "(" , field_op , { "," , field_op } , ")"
+                | "blocks" , "(" , uint , "," , ident , "," , accumulator ,
+                  { "," , accumulator } , ")" ;
+accumulator     = "(" , float_lit , "," , ident , "," , ident , ")" ;
+field_op        = "sum" | "squares" | "product" | "min" | "max" ;
+law_steps        = "laws" , "(" , ident , { "," , ident } , ")" ;
+rewrite_identity = graph_call , "->" , graph_call , [ "by" , law_steps ]
+                 | "apply" , "(" , ident , ")"
+                 | "share" , "(" , pure_op , { "," , pure_op } , ")"
+                 | "relative_attention" , "->" , "tiled_attention" ;
+(* En graph sin política explícita, la CPU puede compartir operaciones,
+   aplicar leyes verificadas e inferir la gestión de temporales. tune-cpu
+   calibra además inplace, retención y reparto por etapa o por filas
+   independientes, para una forma o workload.
+   El perfil local no requiere nuevas producciones. Véase recipes.md. *)
+pipeline_decl   = "pipeline" , ident , [ "using" , ident ] , "=" , pipeline_body
+                | "pipeline" , ident , "using" , ident , "=" ,
+                  ( "write_blocks" | "read_blocks" | "read_stream" ) , "(" , ident , "," , uint , ")" ;
+scan_uint       = "u8" | "u16" | "u32" | "u64" ;
+scan_args       = ( "sum" | "product" ) , "," , ( scan_uint | "f32" | "f64" )
+                | "xor" , "," , scan_uint ;
+pipeline_body   = tensor_chain | tensor_graph
+                | "scan" , "(" , scan_args ,
+                  [ "," , ( "inclusive" | "exclusive" ) ] , ")"
+                | "dispatch" , "(" , dispatch_axis , "," , ident , "," , ident , ")"
+                | "relative_attention" , "(" , uint , "," , uint , "," , uint , ")" ;
+dispatch_axis   = ( "rows" | "threads" | "l2" ) , "(" , uint , ")"
+                | "autotune" , "(" , dispatch_samples , "," , ( sample_rows | workload_ref ) ,
+                  [ "," , graph_objective ] , ")" ;
+dispatch_samples = "rows" | ( "threads" | "l2" ) , "(" , uint , { "," , uint } , ")" ;
+
+(* Azúcar sintáctico. Véase tensor.md para el ABI y las restricciones. *)
+tensor_decl     = "tensor" , ident , [ "using" , ident ] , "=" ,
+                  ( contraction | pipeline_body | "reduce_rows" , "(" , ident , "," , uint , ")" ) ;
+tensor_chain    = "chain" , "(" , ident , "," , ident , { "," , ident } ,
+                  "," , "demand" , "(" , "rows" , ")" , ")" ;
+tensor_graph    = "graph" , "(" , uint , ")" , "{" , graph_node , { graph_node } ,
+                  ( "output" , "(" , ident , ")"
+                  | "gather" , "(" , ident , "," , "rows" , ")" ) ,
+                  { "require_selected" , "(" , ident , ")" } , "}" ;
+graph_node      = ident , "=" , ( graph_call
+                | "relative_bias" , "(" , "x" , "," , uint , "," , uint , ")" ) ;
+graph_call      = ident , "(" , graph_arg , { "," , graph_arg } , ")" ;
+graph_arg       = ident | graph_call ;
+pure_op         = "relu" | "gelu" | "softmax" | "add" | "minimum" | "maximum" | "attention"
+                | "sub" | "mul" | "div" | "rem" | "pow" | "fma"
+                | "abs" | "neg" | "sqrt" | "floor" | "ceil" | "exp" | "log" ;
+contraction     = "contract_tensor" , "(" ,
+                  "specialize" , "(" , uint , "," , uint , ")" , "," , weight_format ,
+                  { "," , tensor_option } , ")" ;
+weight_format   = "f32" | "bf16" | "f16"
+                | "layout" , "(" , ident , ")"
+                | "frozen" , "prepare" , "(" , "tile" , "=" , uint , ")"
+                | "quantized" , "<" , ( "i8" | "i8_i8" | "q4g" | "q4g_a8" ) , ">"
+                | "invariant" , "(" , "weights" , "," , uint , ")"
+                | "sparse" , "<" , ( "csr" | "ell" , "," , uint ) , ">" ;
+tensor_option   = "groups" , "(" , uint , ")"
+                | "probe" , "(" , "products" , ")"
+                | "demand" , "(" , "rows" , ")"
+                | "fuse" , "(" , "bias" , [ "," , "relu" ] , ")" ;
+
+(* --- Declaraciones de tipos ----------------------------------------------- *)
+
+type_decl       = "type" , ident , "=" , "record" , "<" , layout_mode , ">" ,
+                  "{" , [ field_decl , { "," , field_decl } , [ "," ] ] , "}" ;
+
+layout_mode     = "layout_free" | "repr_c" ;
+
+field_decl      = ident , ":" , type_expr ;
+
+(* --- Declaraciones externas (frontera ABI / L0) --------------------------- *)
+
+foreign_decl    = "foreign" , string_lit , "fn" , ident ,
+                  "(" , [ param_list ] , ")" ,
+                  "->" , "(" , [ type_list ] , ")" ;
+
+(* --- Declaraciones de funciones (regiones lambda) ------------------------- *)
+
+fn_decl         = "fn" , ident , [ "<" , region_param_list , ">" ] ,
+                  "(" , [ param_list ] , ")" ,
+                  "->" , "(" , [ named_ret_list ] , ")" ,
+                  [ "where" , where_clause , { "," , where_clause } ] ,
+                  region_block ;
+
+region_param_list = ident , { "," , ident } ;
+
+param_list      = param , { "," , param } ;
+param           = ident , ":" , type_expr ;
+
+named_ret_list  = named_ret , { "," , named_ret } ;
+named_ret       = [ ident , ":" ] , type_expr ;
+
+type_list       = type_expr , { "," , type_expr } ;
+
+(* disjoint(A, B, C) equivale a disjoint(A, B), disjoint(A, C), disjoint(B, C).      *)
+where_clause    = "disjoint" , "(" , region_ref , "," , region_ref , { "," , region_ref } , ")"
+                | "subregion" , "(" , region_ref , "," , region_ref , ")"
+                | ident , "<" , "len" , "(" , ident , ")"
+                | ident , "!=" , "0"
+                | "len" , "(" , ident , ")" , cmp_op , len_expr
+                | "compress" , "(" , region_ref , "," , ident , ")" ;   (* códec: float_exp3 *)
+
+len_expr        = "len" , "(" , ident , ")" | uint ;
+
+(* --- Sistema de tipos ----------------------------------------------------- *)
+
+type_expr       = "unit"
+                | "bool"
+                | int_type
+                | float_type
+                | "slice" , "<" , region_ref , "," , cap_mode , "," , type_expr , ">"
+                | "st" , "<" , region_ref , ">"
+                | "eff" , "<" , eff_kind , ">"
+                | "opaque" , "<" , string_lit , ">"
+                | ident ;
+
+int_type        = ( "i8" | "i16" | "i32" | "i64" | "i128"
+                  | "u8" | "u16" | "u32" | "u64" | "u128" ) ,
+                  "<" , int_sem , ">" ;
+
+int_sem         = "wrap" | "trap" | "sat" ;
+
+float_type      = ( "f16" | "f32" | "f64" ) , "<" , float_sem , ">" ;
+
+float_sem       = "ieee754"
+                | "reassoc" , "(" , "ulp" , "=" , uint , ")"
+                | "approx" , "(" , "eps" , "=" , float_lit , ")" ;
+
+region_ref      = "world" | ident ;
+
+cap_mode        = "own"
+                | "mut"
+                | "shr"
+                | "atomic" , "(" , atomic_ord , ")" ;
+
+atomic_ord      = "relaxed" | "acq" | "rel" | "acq_rel" | "seq_cst" ;
+
+eff_kind        = "io" | "atomic" | "runtime" | "unwind" | "unsafe" ;
+
+(* --- Regiones RVSDG y nodos ----------------------------------------------- *)
+(* El orden sintáctico de las sentencias en region_block NO define orden de   *)
+(* ejecución; las dependencias están dadas únicamente por %id y tokens st/eff.*)
+
+region_block    = "{" , { stmt } , term_stmt , "}" ;
+
+stmt            = binding_stmt
+                | hint_stmt ;
+
+binding_stmt    = lhs , "=" , node_expr
+                | "(" , ssa_id , "," , ssa_id , ")" , "=" , "slice.slack" ,
+                  "(" , expr , "," , expr , ")" ;
+
+lhs             = ssa_id
+                | "(" , ssa_id , { "," , ssa_id } , ")" ;
+
+term_stmt       = "return" , "(" , [ expr_list ] , ")"
+                | "yield" , ( expr | "(" , [ named_or_pos_list ] , ")" ) ;
+
+(* --- Expresiones de nodos ------------------------------------------------- *)
+
+node_expr       = const_expr
+                | prim_op_expr
+                | field_get_expr
+                | slice_len_expr
+                | slice_sub_expr
+                | load_expr
+                | store_expr
+                | alloc_expr
+                | region_split_expr
+                | region_join_expr
+                | region_freeze_expr
+                | region_view_expr
+                | region_unview_expr
+                | region_bytes_expr
+                | region_escape_expr
+                | atomic_rmw_expr
+                | atomic_cas_expr
+                | gamma_expr
+                | theta_expr
+                | theta_while_expr
+                | par_map_reduce_expr
+                | par_map_expr
+                | par_compact_expr
+                | par_for_expr
+                | par_blocks_expr
+                | fold_expr
+                | contract_expr
+                | alt_expr
+                | variant_expr
+                | foreign_call_expr
+                | io_expr
+                | call_expr
+                | cast_expr ;
+
+const_expr      = literal , ":" , type_expr ;
+
+prim_op_expr    = prim_name , [ "<" , op_sem , ">" ] , "(" , [ expr_list ] , ")" ;
+prim_name       = qname ;
+op_sem          = int_sem | float_sem ;
+
+field_get_expr  = ( ssa_id | ident ) , { "[" , expr , "]" | "." , ident } , "." , ident ;
+slice_len_expr  = "slice.len" , "(" , expr , ")" ;
+(* %y = slice.sub(x, k, n): el tramo x[k..k + n), en la región de x.                    *)
+slice_sub_expr  = "slice.sub" , "(" , expr , "," , expr , "," , expr , ")" ;
+
+load_expr       = "load" , "<" , region_ref , ">" , "(" , expr , "," , expr , "," , expr , ")" ;
+store_expr      = "store" , "<" , region_ref , ">" , "(" , expr , "," , expr , "," , expr , "," , expr , ")" ;
+
+alloc_expr      = "region.alloc" , "<" , ident , ">" , "(" , expr , "," , type_expr , ")" ;
+(* (%a, %b, %s1, %s2) = region.split<R -> R1, R2>(x, k, s): a = x[0..k), b = x[k..n). *)
+region_split_expr  = "region.split" , "<" , region_ref , "->" , ident , "," , ident , ">" ,
+                     "(" , expr , "," , expr , "," , expr , ")" ;
+(* %s = region.join<R1, R2 -> R>(s1, s2): deshace el split y devuelve st<R>.          *)
+region_join_expr   = "region.join" , "<" , ident , "," , ident , "->" , region_ref , ">" ,
+                     "(" , expr , "," , expr , ")" ;
+(* (%y, %t) = region.freeze<R -> R2>(x, s): consume st<R>; y es slice<R2, shr, T>. *)
+region_freeze_expr = "region.freeze" , "<" , ident , "->" , ident , ">" , "(" , expr , "," , expr , ")" ;
+(* (%y, %t) = region.view<R -> V, T>(x, s): la misma memoria con elementos de tipo T.   *)
+region_view_expr   = "region.view" , "<" , ident , "->" , ident , "," , type_expr , ">" , "(" , expr , "," , expr , ")" ;
+(* %s = region.unview<V -> R>(t): acaba la vista y devuelve st<R>.                      *)
+region_unview_expr = "region.unview" , "<" , ident , "->" , ident , ">" , "(" , expr , ")" ;
+(* (%x, %t) = region.bytes<C>("..."): texto constante; x es slice<C, shr, u8<wrap>>.    *)
+region_bytes_expr  = "region.bytes" , "<" , ident , ">" , "(" , bytes_lit , ")" ;
+region_escape_expr = "region.escape" , "(" , region_ref , "->" , "world" , "," , expr , "," , expr , ")" ;
+
+(* Operaciones atómicas sobre un slice atomic(...): devuelven (viejo, s').           *)
+atomic_rmw_expr = ( "atomic.add" | "atomic.min" | "atomic.max" | "atomic.xchg" ) ,
+                  "<" , region_ref , "," , atomic_ord , ">" ,
+                  "(" , expr , "," , expr , "," , expr , "," , expr , ")" ;
+atomic_cas_expr = "atomic.cas" , "<" , region_ref , "," , atomic_ord , ">" ,
+                  "(" , expr , "," , expr , "," , expr , "," , expr , "," , expr , ")" ;
+
+gamma_expr      = "gamma" , "(" , expr , "," ,
+                  "then" , "=" , region_block , "," ,
+                  "else" , "=" , region_block , ")" ;
+
+theta_expr      = "theta_seq" , "<" , region_ref , "," , region_ref , ">" ,
+                  "(" , "in" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                        "out" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                        [ "spans" , "=" , expr , "," ] ,
+                        [ "segment" , "=" , "(" , expr , "," , ssa_id , ")" , "," ] ,
+                        "init" , "=" , ( expr | "(" , expr , { "," , expr } , ")" ) , ")" ,
+                  "|" , ssa_id , "," , ( ssa_id | "(" , ssa_id , { "," , ssa_id } , ")" ) , "," , ssa_id , "|" ,
+                  region_block ;
+(* Con k acumuladores: tantos valores iniciales como variables, el `yield` da el valor
+   escrito y los k siguientes, y el nodo devuelve los k finales y los dos tokens.
+   Con `spans = src`, cada vuelta escribe un tramo: el `yield` da (copy_at, copy_len,
+   back_dist, back_len) en vez del valor escrito (type-and-effect-rules §3.0b, regla 8). *)
+
+(* theta_while: bucle con salida temprana y como mucho `max` vueltas. El `yield` da
+   (continue = <bool>, siguientes...): a = init; for k in 0..max { (c, a) = body(k, a);
+   if !c break }. Devuelve los acumuladores finales. *)
+theta_while_expr = "theta_while" , "(" , "max" , "=" , expr , "," ,
+                         "init" , "=" , ( expr | "(" , expr , { "," , expr } , ")" ) , ")" ,
+                   "|" , ssa_id , "," , ( ssa_id | "(" , ssa_id , { "," , ssa_id } , ")" ) , "|" ,
+                   region_block ;
+
+par_map_expr    = "par_map" , "<" , region_ref , "," , region_ref , ">" ,
+                  "(" , "in" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                        "out" , "=" , "(" , expr , "," , expr , ")" , ")" ,
+                  "|" , ssa_id , "," , ssa_id , "|" ,
+                  region_block ;
+
+(* `(%n, %s_in', %s_out') = par_compact<R_in, R_out>(in = (x, s_in), out = (o, s_out)) |%i, %v| {
+     ... yield (keep = <bool>, value = <elemento de o>) }`: escribe en `o[0..n)`, en el orden
+   de `i`, los `value` de los elementos con `keep`; `n : u64<wrap>`. *)
+par_compact_expr = "par_compact" , "<" , region_ref , "," , region_ref , ">" ,
+                  "(" , "in" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                        "out" , "=" , "(" , expr , "," , expr , ")" , ")" ,
+                  "|" , ssa_id , "," , ssa_id , "|" ,
+                  region_block ;
+
+par_map_reduce_expr = "par_map_reduce" , "<" , region_ref , "," , region_ref , "," ,
+                      reduce_op , "," , float_or_int_type , ">" ,
+                      "(" , "in" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                            "out" , "=" , "(" , expr , "," , expr , ")" , "," ,
+                            "init" , "=" , expr , ")" ,
+                      "|" , ssa_id , "," , ssa_id , "|" ,
+                      region_block ;
+
+(* par_for: escribe out[i] = yield para cada i in 0..len(out). Sin slice de   *)
+(* entrada: el cuerpo lee lo que necesite con a[k] (ver E207).                 *)
+par_for_expr    = "par_for" , "<" , region_ref , ">" ,
+                  "(" , "out" , "=" , "(" , expr , "," , expr , ")" , ")" ,
+                  "|" , ssa_id , "|" ,
+                  region_block ;
+
+(* `(%s', ...) = par_blocks<R -> B, ...>(count = n, out = ((x, s, w), ...))      *)
+(* |%j, (%xb, %sb), ...| { ... yield (next_sb = %sb') }`: para cada j en 0..n, el *)
+(* cuerpo lee y escribe `xb = x[j*w .. j*w + w)`, el bloque j, que es suyo.     *)
+(* Con una sola salida, `out = (x, s, w)` y `yield %sb'`.                       *)
+par_blocks_expr = "par_blocks" , "<" , par_block_map , { "," , par_block_map } , ">" ,
+                  "(" , "count" , "=" , expr , "," ,
+                        "out" , "=" , ( par_block_out | "(" , par_block_out , { "," , par_block_out } , ")" ) , ")" ,
+                  "|" , ssa_id , { "," , "(" , ssa_id , "," , ssa_id , ")" } , "|" ,
+                  region_block ;
+par_block_map   = region_ref , "->" , region_ref ;
+par_block_out   = "(" , expr , "," , expr , "," , expr , ")" ;
+
+(* fold: reducción pura sobre un rango entero [start, end):                   *)
+(* acc = init; para d en orden, acc = acc op yield(d).                        *)
+(* Con `lend(%s, ...)` lee lo que gobiernan esos tokens, y los devuelve detrás: *)
+(* `(%r, %s', ...) = fold<...>(...) lend(%s, ...) |%d| { ... }`.                *)
+fold_expr       = "fold" , "<" , reduce_op , "," , float_or_int_type , ">" ,
+                  "(" , expr , ".." , expr , "," , "init" , "=" , expr , ")" ,
+                  [ "lend" , "(" , expr_list , ")" ] ,
+                  "|" , ssa_id , "|" ,
+                  region_block ;
+
+reduce_op       = "+" | "*" | "min" | "max" | "bitand" | "bitor" | "bitxor" ;
+float_or_int_type = float_type | int_type ;
+
+(* --- Contratos epistémicos y alternativas --------------------------------- *)
+(* E503 exige un certificado order1 para proven. E504 exige affine1 para     *)
+(* smt_cert. Ambas cadenas se validan en el verificador, véase certificates.md. *)
+
+contract_expr   = "contract" , "<" , epistemic_tag , ">" , "(" ,
+                  "pred" , "=" , pred_expr , "," ,
+                  "fast" , "=" , region_block , "," ,
+                  "fallback" , "=" , region_block ,
+                  [ "," , "cert" , "=" , string_lit ] , ")" ;
+
+epistemic_tag   = "claim" | "guarded" | "proven" ;
+
+pred_expr       = "forall" , ident , "in" , expr , ".." , expr , ":" , bool_expr
+                | bool_expr ;
+
+bool_expr       = bool_term , { ( "&" | "|" ) , bool_term } ;
+bool_term       = "!" , bool_term
+                | "(" , bool_expr , ")"
+                | comparison_operand , cmp_op , comparison_operand
+                | predicate_test ;
+(* Solo is_finite, is_nan e is_inf del tipo flotante correspondiente. *)
+predicate_test  = prim_name , [ "<" , "ieee754" , ">" ] , "(" , expr , ")" ;
+
+(* El parser representa env.* como acceso a campo. El verificador restringe
+   estas consultas a las condiciones de variant. *)
+comparison_operand = env_query | ( expr - env_query ) ;
+cmp_op          = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+
+alt_expr        = "alt" , "(" ,
+                  region_block , { "," , region_block } ,
+                  "|" , "equiv" , "=" , equiv_scheme ,
+                  [ "," , "select" , "=" , alt_select ] , ")" ;
+
+(* Regla de selección: se ejecuta la rama (numerada desde 0) de la primera     *)
+(* condición que se cumple; si ninguna, la del último `else`. Sin regla, la   *)
+(* rama 0. Las condiciones solo comparan tamaños (E506).                      *)
+alt_select      = "if" , bool_expr , "then" , uint , "else" ,
+                  ( alt_select | uint ) ;
+
+(* Variantes del autor según la máquina (hoja de ruta, punto 12; spec/variant.md). *)
+(* Se ejecuta la rama de la primera condición que se cumple; si ninguna, `else`. *)
+(* Las ramas no tienen que dar lo mismo. Condiciones: consultas `env.*` (u64),  *)
+(* constantes enteras y, con `per_call`, tamaños y parámetros enteros (E510).   *)
+(* No puede ir dentro de un bucle (E509). Con `once` se elige en la primera      *)
+(* ejecución y se guarda para todo el proceso.                                  *)
+variant_expr    = "variant" , "(" ,
+                  { "when" , bool_expr , "=>" , region_block , "," } ,
+                  "when" , bool_expr , "=>" , region_block , "," ,
+                  "else" , "=>" , region_block ,
+                  "|" , "select" , "=" , ( "once" | "per_call" ) , ")" ;
+
+env_query       = "env" , "." , ( "mem_available" | "mem_total"
+                                | "cpu_threads" | "cache_l2_bytes"
+                                | "gpu" | "gpu_memory_bytes"
+                                | "gpu_free_bytes" | "gpu_unified" ) ;
+
+equiv_scheme    = "layout_free_equiv"
+                | "loop_fusion"
+                | "smt_cert" , "(" , string_lit , ")" ;
+
+(* --- Llamadas y pistas ---------------------------------------------------- *)
+
+(* lend: las regiones de "<...>", que el código externo solo usa mientras dura la llamada. *)
+foreign_call_expr = "foreign.call" , string_lit , ident , [ "<" , region_param_list , ">" ] , "(" , [ expr_list ] , ")" ,
+                    [ "lend" , "(" , expr_list , ")" ] ;
+(* E/S (spec/io.md). Todas reciben y devuelven st<world>; io.map/map_out crean la región. *)
+io_expr         = ( "io.open" | "io.size" | "io.preallocate" | "io.read" | "io.write" | "io.close"
+                    | "io.post" | "io.flush" | "io.read_some" | "io.write_some"
+                    | "io.poll" | "io.listen" | "io.accept" | "io.clock" | "io.read_at"
+                    | "io.connect" | "io.allgather" ) , "(" , expr_list , ")"
+                | "io.stream" , "<" , ident , "," , ident , "," , ident , [ "," , ident , [ "," , ident ] ] , ">" , "(" , expr_list , ")"
+                | ( "io.map" | "io.map_out" | "io.read_start" | "io.read_ahead" | "io.write_start" | "io.pwrite_start" | "io.allgather_start" ) , "<" , ident , ">" , "(" , expr_list , ")"
+                | ( "io.read_wait" | "io.write_wait" | "io.allgather_wait" ) , "<" , ident , "->" , ident , ">" , "(" , expr_list , ")" ;
+(* lend: tokens de las regiones que la función solo lee; la llamada los devuelve al final. *)
+call_expr         = "call" , qname , [ "<" , region_param_list , ">" ] , "(" , [ expr_list ] , ")" ,
+                    [ "lend" , "(" , expr_list , ")" ] ;
+cast_expr         = "cast" , "<" , type_expr , ">" , "(" , expr , ")" ;
+
+hint_stmt       = "hint.prefetch" , "(" , ident , "," , uint , ")"
+                | "hint.strategy" , "(" , "cpu" , "=" , ( "default" | "serial" | "split" ) ,
+                  "," , "dim" , "=" , uint , "," , "rows" , "=" , uint , ")"
+                | "hint.typical_range" , "(" , expr , "," , uint , ".." , uint , ")"
+                | "hint.volume" , "(" , expr , "," , uint , ".." , uint , { "," , volume_field } , ")"
+                | "hint.selectivity" , "(" , ident , "," , float_lit , ")"
+                | "hint.likely" , "(" , expr , "," , float_lit , ")"
+                | "hint.inline" , "(" , ")" ;
+(* Cada campo, como mucho una vez y en cualquier orden. `name` nombra la magnitud  *)
+(* para los escenarios de `--config`: una letra o "_" y luego letras, dígitos o "_". *)
+volume_field    = "typical" , "=" , uint
+                | "name" , "=" , string_lit ;
+
+(* --- Expresiones atómicas y léxico ---------------------------------------- *)
+
+expr            = ( ssa_id | ident | literal , [ ":" , type_expr ] ) ,
+                  { "[" , expr , "]" | "." , ident } ;
+
+expr_list       = expr , { "," , expr } ;
+named_or_pos_list = named_or_pos , { "," , named_or_pos } ;
+named_or_pos    = [ ident , "=" ] , expr ;
+
+letter          = ? ASCII A-Z or a-z ? ;
+digit           = ? ASCII 0-9 ? ;
+id_char         = letter | digit | "_" | "'" ;
+ssa_id          = "%" , id_char , { id_char } ;
+qname           = ident , { "." , ident } ;
+ident           = ( letter | "_" ) , { id_char } ;
+literal         = "true" | "false" | float_lit | uint ;
+uint            = digit , { digit } ;
+float_lit       = [ "-" ] , digit , { digit } , "." , digit , { digit } ;
+(* Los bytes UTF-8 del texto, con \n \r \t \0 \\ \" y \xNN.                              *)
+bytes_lit       = '"' , { ? any char except '"' and '\' ? | escape } , '"' ;
+escape          = '\' , ( 'n' | 'r' | 't' | '0' | '\' | '"' | 'x' , hex_digit , hex_digit ) ;
+hex_digit       = ? 0-9, a-f, A-F ? ;
+string_lit      = '"' , { ? any char except '"' ? } , '"' ;
+
+(* Comentarios de línea: `;` hasta fin de línea.                              *)
+(* ========================================================================== *)
+(* NOTA DE REPRESENTACIÓN PARA IA (JSON-AST / Binario):                       *)
+(*   - Todo nodo tiene un NodeId: u32 estable dentro de su región.            *)
+(*   - El formato binario almacena tablas planas (types[], regions[],         *)
+(*     nodes[], edges[]) indexadas por u32, cargables en O(N) en arenas Rust. *)
+(* ========================================================================== *)

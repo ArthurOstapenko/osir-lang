@@ -1,0 +1,359 @@
+module osir.llm.borrador v1
+
+; Los tokens que propone un borrador DFlash a partir de los logits de sus huecos (engine/dflash_gpu.py y `DFlash.selecciona`, que son la
+; referencia). No recorre el vocabulario: el mayor de cada 64 logits ya lo da la GPU, y los `top` mayores están en los `top` trozos de máximo
+; mayor. Primero `bo_trozos` dice cuáles son; si los logits están en la tarjeta, se traen solo esos, y `bo_propone` elige.
+
+; El mayor de x[a..b), sin contar los NaN.
+fn bo_maximo<X>(x: slice<X, shr, f32<ieee754>>, a: u64<wrap>, b: u64<wrap>) -> (m: f32<ieee754>)
+{
+  %m = fold<max, f32<ieee754>>(a..b, init = -340282346638528859811704183484516925440.0:f32<ieee754>) |%i| {
+    yield x[%i]
+  }
+  return (%m)
+}
+
+; Σ p[j] · a[j] · s[j], con las dos tablas en bf16.
+fn bo_afinidad<A, S, P>(ant: slice<A, shr, u16<wrap>>, sig: slice<S, shr, u16<wrap>>, p: slice<P, shr, f32<ieee754>>, r: u64<wrap>) -> (v: f32<ieee754>)
+{
+  %v = fold<+, f32<reassoc(ulp=4)>>(0:u64<wrap>..r, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+    %a0 = cast<u32<wrap>>(ant[%j])
+    %a1 = u32.shl<wrap>(%a0, 16:u32<wrap>)
+    %a = f32.from_bits<ieee754>(%a1)
+    %s0 = cast<u32<wrap>>(sig[%j])
+    %s1 = u32.shl<wrap>(%s0, 16:u32<wrap>)
+    %s = f32.from_bits<ieee754>(%s1)
+    %x = f32.mul<ieee754>(%a, p[%j])
+    %y = f32.mul<ieee754>(%x, %s)
+    %z = cast<f32<reassoc(ulp=4)>>(%y)
+    yield %z
+  }
+  %w = cast<f32<ieee754>>(%v)
+  return (%w)
+}
+
+fn bo_exp(x: f64<ieee754>) -> (y: f64<ieee754>)
+{
+  %a = cast<f64<approx(eps=0.00000000000001)>>(x)
+  %b = f64.exp<approx(eps=0.00000000000001)>(%a)
+  %y = cast<f64<ieee754>>(%b)
+  return (%y)
+}
+
+; Un logit del borrador con su escala y su tope.
+fn bo_acaba(z: f32<ieee754>, escala: f32<ieee754>, tope: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %a = f32.mul<ieee754>(z, escala)
+  %con = f32.gt(tope, 0.0:f32<ieee754>)
+  %y = gamma(%con, then = {
+    %b = f32.div<ieee754>(%a, tope)
+    %t = call el_tanh<>(%b)
+    %c = f32.mul<ieee754>(%t, tope)
+    yield %c
+  }, else = {
+    yield %a
+  })
+  return (%y)
+}
+
+; Mete en una lista de `k` valores, de mayor a menor, los de x[a..b), con su número contando desde `num`. A igualdad, primero el de número menor.
+fn bo_mete<X, V, I>(x: slice<X, shr, f32<ieee754>>, a: u64<wrap>, b: u64<wrap>, num: u64<wrap>, k: u64<wrap>, v: slice<V, mut, f32<ieee754>>, i: slice<I, mut, u32<wrap>>, sv: st<V>, si: st<I>) -> (sv': st<V>, si': st<I>)
+where disjoint(X, V, I)
+{
+  %max = u64.sub<wrap>(b, a)
+  (%p_3, %sv_22, %si_37) = theta_while(max = %max, init = (a, sv, si)) |%i_2, (%p, %sv_2, %si_2)| {
+    %sigue = u64.lt(%p, b)
+    (%p_2, %sv_21, %si_36) = gamma(%sigue, then = {
+      %q = u64.add<wrap>(%p, 64:u64<wrap>)
+      %q_2 = u64.min(%q, b)
+      %si_3 = call bo_maximo<X>(x, %p, %q_2)
+      %si_4 = u64.sub<wrap>(k, 1:u64<wrap>)
+      (%si_5, %sv_3) = load<V>(v, %si_4, %sv_2)
+      %si_6 = f32.ge(%si_3, %si_5)
+      (%sv_20, %si_35) = gamma(%si_6, then = {
+        %n = u64.sub<wrap>(%q_2, %p)
+        (%sv_19, %si_34) = theta_while(max = %n, init = (%sv_3, %si_2)) |%e, (%sv_4, %si_7)| {
+          %e_2 = u64.add<wrap>(%p, %e)
+          %z = cast<f32<ieee754>>(x[%e_2])
+          %y = u64.sub<wrap>(%e_2, a)
+          %y_2 = u64.add<wrap>(num, %y)
+          %si_8 = u64.sub<wrap>(k, 1:u64<wrap>)
+          (%si_9, %sv_5) = load<V>(v, %si_8, %sv_4)
+          %si_10 = f32.gt(%z, %si_9)
+          (%si_21, %sv_7, %si_22) = gamma(%si_10, then = {
+            yield (true, %sv_5, %si_7)
+          }, else = {
+            %si_11 = u64.sub<wrap>(k, 1:u64<wrap>)
+            (%si_12, %sv_6) = load<V>(v, %si_11, %sv_5)
+            %si_13 = f32.eq(%z, %si_12)
+            (%si_19, %si_20) = gamma(%si_13, then = {
+              %si_14 = u64.sub<wrap>(k, 1:u64<wrap>)
+              (%si_17, %si_16) = load<I>(i, %si_14, %si_7)
+              %si_15 = cast<u64<wrap>>(%si_17)
+              %si_18 = u64.lt(%y_2, %si_15)
+              yield (%si_18, %si_16)
+            }, else = {
+              yield (false, %si_7)
+            })
+            yield (%si_19, %sv_6, %si_20)
+          })
+          (%sv_18, %si_33) = gamma(%si_21, then = {
+            %s = u64.sub<wrap>(k, 1:u64<wrap>)
+            (%s_5, %sv_16, %si_31) = theta_while(max = k, init = (%s, %sv_7, %si_22)) |%i_3, (%s_2, %sv_8, %si_23)| {
+              %sigue_2 = u64.gt(%s_2, 0:u64<wrap>)
+              (%sigue_15, %sv_12, %si_27) = gamma(%sigue_2, then = {
+                %sigue_3 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                (%sigue_4, %sv_9) = load<V>(v, %sigue_3, %sv_8)
+                %sigue_5 = f32.gt(%z, %sigue_4)
+                (%sigue_14, %sv_11, %si_26) = gamma(%sigue_5, then = {
+                  yield (true, %sv_9, %si_23)
+                }, else = {
+                  %sigue_6 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                  (%sigue_7, %sv_10) = load<V>(v, %sigue_6, %sv_9)
+                  %sigue_8 = f32.eq(%z, %sigue_7)
+                  (%sigue_13, %si_25) = gamma(%sigue_8, then = {
+                    %sigue_9 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                    (%sigue_11, %si_24) = load<I>(i, %sigue_9, %si_23)
+                    %sigue_10 = cast<u64<wrap>>(%sigue_11)
+                    %sigue_12 = u64.lt(%y_2, %sigue_10)
+                    yield (%sigue_12, %si_24)
+                  }, else = {
+                    yield (false, %si_23)
+                  })
+                  yield (%sigue_13, %sv_10, %si_25)
+                })
+                yield (%sigue_14, %sv_11, %si_26)
+              }, else = {
+                yield (false, %sv_8, %si_23)
+              })
+              (%s_4, %sv_15, %si_30) = gamma(%sigue_15, then = {
+                %v_2 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                (%v_3, %sv_13) = load<V>(v, %v_2, %sv_12)
+                %sv_14 = store<V>(v, %s_2, %v_3, %sv_13)
+                %v_4 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                (%v_6, %si_28) = load<I>(i, %v_4, %si_27)
+                %v_5 = cast<u64<wrap>>(%v_6)
+                %v_7 = cast<u32<wrap>>(%v_5)
+                %si_29 = store<I>(i, %s_2, %v_7, %si_28)
+                %s_3 = u64.sub<wrap>(%s_2, 1:u64<wrap>)
+                yield (%s_3, %sv_14, %si_29)
+              }, else = {
+                yield (%s_2, %sv_12, %si_27)
+              })
+              yield (continue = %sigue_15, next_s_2 = %s_4, next_sv_8 = %sv_15, next_si_23 = %si_30)
+            }
+            %sv_17 = store<V>(v, %s_5, %z, %sv_16)
+            %v_8 = cast<u32<wrap>>(%y_2)
+            %si_32 = store<I>(i, %s_5, %v_8, %si_31)
+            yield (%sv_17, %si_32)
+          }, else = {
+            yield (%sv_7, %si_22)
+          })
+          yield (continue = true, next_sv_4 = %sv_18, next_si_7 = %si_33)
+        }
+        yield (%sv_19, %si_34)
+      }, else = {
+        yield (%sv_3, %si_2)
+      })
+      yield (%q_2, %sv_20, %si_35)
+    }, else = {
+      yield (%p, %sv_2, %si_2)
+    })
+    yield (continue = %sigue, next_p = %p_2, next_sv_2 = %sv_21, next_si_2 = %si_36)
+  }
+  return (%sv_22, %si_37)
+}
+
+fn bo_vacia<V, I>(k: u64<wrap>, v: slice<V, mut, f32<ieee754>>, i: slice<I, mut, u32<wrap>>, sv: st<V>, si: st<I>) -> (sv': st<V>, si': st<I>)
+where disjoint(V, I)
+{
+  (%sv_4, %si_4) = theta_while(max = k, init = (sv, si)) |%j, (%sv_2, %si_2)| {
+    %v_2 = cast<f32<ieee754>>(-1.000000:f64<ieee754>)
+    %v_3 = f32.mul<ieee754>(%v_2, 340282346638528859811704183484516925440.000000:f32<ieee754>)
+    %sv_3 = store<V>(v, %j, %v_3, %sv_2)
+    %v_4 = cast<u32<wrap>>(%j)
+    %si_3 = store<I>(i, %j, %v_4, %si_2)
+    yield (continue = true, next_sv_2 = %sv_3, next_si_2 = %si_3)
+  }
+  return (%sv_4, %si_4)
+}
+
+; Para cada uno de los `n` huecos, dónde empiezan en los logits los `t` trozos de máximo mayor, del mayor al menor. `pm`: el mayor de cada
+; trozo, `nc` por hueco. El último puede ser corto: se toma entero desde más atrás.
+fn bo_trozos<PM, INI, V>(n: u64<wrap>, t: u64<wrap>, nc: u64<wrap>, voc: u64<wrap>, pm: slice<PM, shr, f32<ieee754>>, ini: slice<INI, mut, u32<wrap>>, v: slice<V, mut, f32<ieee754>>, sini: st<INI>, sv: st<V>) -> (sini': st<INI>, sv': st<V>)
+where disjoint(PM, INI, V)
+{
+  (%sini_9, %sv_5) = theta_while(max = n, init = (sini, sv)) |%e, (%sini_2, %sv_2)| {
+    %v_2 = u64.mul<wrap>(%e, t)
+    %z = slice.sub(ini, %v_2, t)
+    (%sv_3, %sini_3) = call bo_vacia<V, INI>(t, v, %z, %sv_2, %sini_2)
+    %a = u64.mul<wrap>(%e, nc)
+    %a_2 = u64.add<wrap>(%e, 1:u64<wrap>)
+    %a_3 = u64.mul<wrap>(%a_2, nc)
+    (%sv_4, %sini_4) = call bo_mete<PM, V, INI>(pm, %a, %a_3, 0:u64<wrap>, t, v, %z, %sv_3, %sini_3)
+    %sini_8 = theta_while(max = t, init = %sini_4) |%j, %sini_5| {
+      %v_3 = u64.mul<wrap>(%e, voc)
+      (%v_5, %sini_6) = load<INI>(%z, %j, %sini_5)
+      %v_4 = cast<u64<wrap>>(%v_5)
+      %v_6 = u64.mul<wrap>(%v_4, 64:u64<wrap>)
+      %v_7 = u64.sub<wrap>(voc, 64:u64<wrap>)
+      %v_8 = u64.min(%v_6, %v_7)
+      %v_9 = u64.add<wrap>(%v_3, %v_8)
+      %v_10 = cast<u32<wrap>>(%v_9)
+      %sini_7 = store<INI>(%z, %j, %v_10, %sini_6)
+      yield (continue = true, next_acc = %sini_7)
+    }
+    yield (continue = true, next_sini_2 = %sini_8, next_sv_2 = %sv_4)
+  }
+  return (%sini_9, %sv_5)
+}
+
+; Los tokens de `n` conversaciones, `k` huecos cada una, uno detrás de otro: cada uno cambia lo que prefiere el siguiente (`ant` y `sig`, `r` números en
+; bf16 por token, y `ph`, `r` por hueco). `z`: los logits, enteros o, con `juntos`, solo los trozos de `ini`. Con `corta`, acaba en el primer hueco en
+; el que la probabilidad de que valgan el mejor y todos los de antes baja de ahí. `ancla`: el último token de cada una. `temp`: 0, el mayor.
+; `azar`, un número por hueco. Deja en `tok` los tokens, en `van` cuántos por conversación y, con temperatura, en `cq` y `q` entre cuáles se
+; eligió cada uno y con qué probabilidad, `top` por hueco.
+fn bo_propone<ANC, TEM, AZA, Z, INI, PH, ANT, SIG, TOK, VAN, CQ, Q, V>(n: u64<wrap>, k: u64<wrap>, top: u64<wrap>, t: u64<wrap>, voc: u64<wrap>, r: u64<wrap>, escala: f32<ieee754>, tope_: f32<ieee754>, corta: f64<ieee754>, juntos: bool, ancla: slice<ANC, shr, u32<wrap>>, temp: slice<TEM, shr, f64<ieee754>>, azar: slice<AZA, shr, f64<ieee754>>, z: slice<Z, shr, f32<ieee754>>, ini: slice<INI, shr, u32<wrap>>, ph: slice<PH, shr, f32<ieee754>>, ant: slice<ANT, shr, u16<wrap>>, sig: slice<SIG, shr, u16<wrap>>, tok: slice<TOK, mut, u32<wrap>>, van: slice<VAN, mut, u64<wrap>>, cq: slice<CQ, mut, u32<wrap>>, q: slice<Q, mut, f64<ieee754>>, v: slice<V, mut, f32<ieee754>>, stok: st<TOK>, svan: st<VAN>, scq: st<CQ>, sq: st<Q>, sv: st<V>) -> (stok': st<TOK>, svan': st<VAN>, scq': st<CQ>, sq': st<Q>, sv': st<V>)
+where disjoint(ANC, TEM, AZA, Z, INI, PH, ANT, SIG, TOK, VAN, CQ, Q, V)
+{
+  (%stok_8, %svan_4, %scq_15, %sq_15, %sv_26) = theta_while(max = n, init = (stok, svan, scq, sq, sv)) |%c, (%stok_2, %svan_2, %scq_2, %sq_2, %sv_2)| {
+    %antes = cast<u64<wrap>>(ancla[%c])
+    %tt = cast<f64<ieee754>>(temp[%c])
+    (%antes_7, %valen_5, %hay_5, %sigue_7, %stok_7, %scq_14, %sq_14, %sv_25) = theta_while(max = k, init = (%antes, 1.000000:f64<ieee754>, 0:u64<wrap>, true, %stok_2, %scq_2, %sq_2, %sv_2)) |%i, (%antes_2, %valen, %hay, %sigue, %stok_3, %scq_3, %sq_3, %sv_3)| {
+      %sigue_2 = u64.lt(%hay, k)
+      %sigue_3 = bool.and(%sigue, %sigue_2)
+      (%antes_6, %valen_4, %hay_4, %sigue_6, %stok_6, %scq_13, %sq_13, %sv_24) = gamma(%sigue_3, then = {
+        %e = u64.mul<wrap>(%c, k)
+        %e_2 = u64.add<wrap>(%e, %hay)
+        %v_2 = u64.mul<wrap>(%e_2, top)
+        %z_2 = slice.sub(cq, %v_2, top)
+        %v_3 = u64.mul<wrap>(%e_2, top)
+        %z_3 = slice.sub(q, %v_3, top)
+        (%sv_4, %scq_4) = call bo_vacia<V, CQ>(top, v, %z_2, %sv_3, %scq_3)
+        (%scq_7, %sv_7) = theta_while(max = t, init = (%scq_4, %sv_4)) |%j, (%scq_5, %sv_5)| {
+          %de = u64.mul<wrap>(%e_2, t)
+          %de_2 = u64.add<wrap>(%de, %j)
+          %de_3 = cast<u64<wrap>>(ini[%de_2])
+          %num = u64.mul<wrap>(%e_2, voc)
+          %num_2 = u64.sub<wrap>(%de_3, %num)
+          ; Del último trozo, que empieza más atrás, solo los que no están en otro.
+          %salta = u64.sub<wrap>(voc, 64:u64<wrap>)
+          %salta_2 = u64.eq(%num_2, %salta)
+          %salta_5 = gamma(%salta_2, then = {
+            %salta_3 = u64.rem<wrap>(voc, 64:u64<wrap>)
+            %salta_4 = u64.ne(%salta_3, 0:u64<wrap>)
+            yield %salta_4
+          }, else = {
+            yield false
+          })
+          %salta_8 = gamma(%salta_5, then = {
+            %salta_6 = u64.rem<wrap>(voc, 64:u64<wrap>)
+            %salta_7 = u64.sub<wrap>(64:u64<wrap>, %salta_6)
+            yield %salta_7
+          }, else = {
+            yield 0:u64<wrap>
+          })
+          %esta = u64.mul<wrap>(%e_2, t)
+          %esta_2 = u64.add<wrap>(%esta, %j)
+          %esta_3 = u64.mul<wrap>(%esta_2, 64:u64<wrap>)
+          %esta_4 = select(juntos, %esta_3, %de_3)
+          %a = u64.add<wrap>(%esta_4, %salta_8)
+          %a_2 = u64.add<wrap>(%esta_4, 64:u64<wrap>)
+          %a_3 = u64.add<wrap>(%num_2, %salta_8)
+          (%sv_6, %scq_6) = call bo_mete<Z, V, CQ>(z, %a, %a_2, %a_3, top, v, %z_2, %sv_5, %scq_5)
+          yield (continue = true, next_scq_5 = %scq_6, next_sv_5 = %sv_6)
+        }
+        %v_4 = u64.mul<wrap>(%antes_2, r)
+        %z_4 = slice.sub(ant, %v_4, r)
+        %v_5 = u64.mul<wrap>(%e_2, r)
+        %z_5 = slice.sub(ph, %v_5, r)
+        (%mejor_3, %scq_10, %sv_13) = theta_while(max = top, init = (0:u64<wrap>, %scq_7, %sv_7)) |%j_2, (%mejor, %scq_8, %sv_8)| {
+          (%v_7, %scq_9) = load<CQ>(%z_2, %j_2, %scq_8)
+          %v_6 = cast<u64<wrap>>(%v_7)
+          %v_8 = u64.mul<wrap>(%v_6, r)
+          %z_6 = slice.sub(sig, %v_8, r)
+          (%a_4, %sv_9) = load<V>(v, %j_2, %sv_8)
+          %v_9 = call bo_acaba(%a_4, escala, tope_)
+          %v_10 = call bo_afinidad<ANT, SIG, PH>(%z_4, %z_6, %z_5, r)
+          %v_11 = f32.add<ieee754>(%v_9, %v_10)
+          %sv_10 = store<V>(v, %j_2, %v_11, %sv_9)
+          (%si, %sv_11) = load<V>(v, %j_2, %sv_10)
+          (%si_2, %sv_12) = load<V>(v, %mejor, %sv_11)
+          %si_3 = f32.gt(%si, %si_2)
+          %mejor_2 = gamma(%si_3, then = {
+            yield %j_2
+          }, else = {
+            yield %mejor
+          })
+          yield (continue = true, next_mejor = %mejor_2, next_scq_8 = %scq_9, next_sv_8 = %sv_12)
+        }
+        (%vm, %sv_14) = load<V>(v, %mejor_3, %sv_13)
+        %si_4 = f64.gt(corta, 0.000000:f64<ieee754>)
+        (%valen_3, %sigue_5, %sv_18) = gamma(%si_4, then = {
+          (%suma_4, %sv_17) = theta_while(max = top, init = (0.000000:f64<ieee754>, %sv_14)) |%j_3, (%suma, %sv_15)| {
+            (%a_5, %sv_16) = load<V>(v, %j_3, %sv_15)
+            %a_6 = f32.sub<ieee754>(%a_5, %vm)
+            %a_7 = cast<f64<ieee754>>(%a_6)
+            %suma_2 = call bo_exp(%a_7)
+            %suma_3 = f64.add<ieee754>(%suma, %suma_2)
+            yield (continue = true, next_suma = %suma_3, next_sv_15 = %sv_16)
+          }
+          %valen_2 = f64.div<ieee754>(%valen, %suma_4)
+          %sigue_4 = f64.ge(%valen_2, corta)
+          yield (%valen_2, %sigue_4, %sv_17)
+        }, else = {
+          yield (%valen, %sigue, %sv_14)
+        })
+        (%antes_5, %hay_3, %mejor_9, %stok_5, %scq_12, %sq_12, %sv_23) = gamma(%sigue_5, then = {
+          %si_5 = f64.gt(%tt, 0.000000:f64<ieee754>)
+          (%mejor_8, %sq_11, %sv_22) = gamma(%si_5, then = {
+            (%suma_7, %sq_6, %sv_21) = theta_while(max = top, init = (0.000000:f64<ieee754>, %sq_3, %sv_18)) |%j_4, (%suma_5, %sq_4, %sv_19)| {
+              (%a_8, %sv_20) = load<V>(v, %j_4, %sv_19)
+              %a_9 = f32.sub<ieee754>(%a_8, %vm)
+              %a_10 = cast<f64<ieee754>>(%a_9)
+              %a_11 = f64.div<ieee754>(%a_10, %tt)
+              %g = call bo_exp(%a_11)
+              %sq_5 = store<Q>(%z_3, %j_4, %g, %sq_4)
+              %suma_6 = f64.add<ieee754>(%suma_5, %g)
+              yield (continue = true, next_suma_5 = %suma_6, next_sq_4 = %sq_5, next_sv_19 = %sv_20)
+            }
+            %u = cast<f64<ieee754>>(azar[%e_2])
+            %mejor_4 = u64.sub<wrap>(top, 1:u64<wrap>)
+            (%mejor_7, %ac_3, %falta_3, %sq_10) = theta_while(max = top, init = (%mejor_4, 0.000000:f64<ieee754>, true, %sq_6)) |%j_5, (%mejor_5, %ac, %falta, %sq_7)| {
+              (%g_2, %sq_8) = load<Q>(%z_3, %j_5, %sq_7)
+              %g_3 = f64.div<ieee754>(%g_2, %suma_7)
+              %sq_9 = store<Q>(%z_3, %j_5, %g_3, %sq_8)
+              %ac_2 = f64.add<ieee754>(%ac, %g_3)
+              %si_6 = f64.gt(%ac_2, %u)
+              %si_7 = bool.and(%falta, %si_6)
+              (%mejor_6, %falta_2) = gamma(%si_7, then = {
+                yield (%j_5, false)
+              }, else = {
+                yield (%mejor_5, %falta)
+              })
+              yield (continue = true, next_mejor_5 = %mejor_6, next_ac = %ac_2, next_falta = %falta_2, next_sq_7 = %sq_9)
+            }
+            yield (%mejor_7, %sq_10, %sv_21)
+          }, else = {
+            yield (%mejor_3, %sq_3, %sv_18)
+          })
+          (%antes_4, %scq_11) = load<CQ>(%z_2, %mejor_8, %scq_10)
+          %antes_3 = cast<u64<wrap>>(%antes_4)
+          %v_12 = cast<u32<wrap>>(%antes_3)
+          %stok_4 = store<TOK>(tok, %e_2, %v_12, %stok_3)
+          %hay_2 = u64.add<wrap>(%hay, 1:u64<wrap>)
+          yield (%antes_3, %hay_2, %mejor_8, %stok_4, %scq_11, %sq_11, %sv_22)
+        }, else = {
+          yield (%antes_2, %hay, %mejor_3, %stok_3, %scq_10, %sq_3, %sv_18)
+        })
+        yield (%antes_5, %valen_3, %hay_3, %sigue_5, %stok_5, %scq_12, %sq_12, %sv_23)
+      }, else = {
+        yield (%antes_2, %valen, %hay, %sigue, %stok_3, %scq_3, %sq_3, %sv_3)
+      })
+      yield (continue = %sigue_3, next_antes_2 = %antes_6, next_valen = %valen_4, next_hay = %hay_4, next_sigue = %sigue_6, next_stok_3 = %stok_6, next_scq_3 = %scq_13, next_sq_3 = %sq_13, next_sv_3 = %sv_24)
+    }
+    %svan_3 = store<VAN>(van, %c, %hay_5, %svan_2)
+    yield (continue = true, next_stok_2 = %stok_7, next_svan_2 = %svan_3, next_scq_2 = %scq_14, next_sq_2 = %sq_14, next_sv_2 = %sv_25)
+  }
+  return (%stok_8, %svan_4, %scq_15, %sq_15, %sv_26)
+}

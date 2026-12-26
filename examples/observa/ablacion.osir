@@ -1,0 +1,16 @@
+module prueba.variable v1
+fn variable<A, B>(a: slice<A, shr, f32<ieee754>>, y: slice<B, mut, f32<ieee754>>, dim: u64<wrap>, sa: st<A>, sb: st<B>) -> (sa': st<A>, sb': st<B>)
+where disjoint(A, B)
+{
+  %ancho = u64.mul<wrap>(dim, 2:u64<wrap>)
+  %sb1 = par_for<B>(out = (y, sb)) |%i| {
+    %s = fold<+, f32<ieee754>>(0:u64<wrap>..%ancho, init = 0.0:f32<ieee754>) |%j| {
+      %m = u64.mul<wrap>(%i, %ancho)
+      %p = u64.add<wrap>(%m, %j)
+      %w = f32.mul<ieee754>(a[%p], a[%p])
+      yield %w
+    }
+    yield %s
+  }
+  return (sa, %sb1)
+}

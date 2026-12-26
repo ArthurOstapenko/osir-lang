@@ -1,0 +1,28 @@
+module guia.primero v1
+
+; z[i] = a · x[i] + y[i]. Los slices que se leen y el que se escribe son regiones
+; disjuntas (lo comprueba el verificador y lo aprovecha el backend), y las longitudes
+; iguales se comprueban una vez al entrar.
+fn axpy<RX, RY, RO>(x: slice<RX, shr, f32<ieee754>>, y: slice<RY, shr, f32<ieee754>>, z: slice<RO, mut, f32<ieee754>>, a: f32<ieee754>, sx: st<RX>, sz: st<RO>) -> (sx': st<RX>, sz': st<RO>)
+where disjoint(RX, RO), disjoint(RY, RO), len(x) == len(z), len(y) == len(z)
+{
+  (%p, %q) = par_map<RX, RO>(in = (x, sx), out = (z, sz)) |%i, %v| {
+    %m = f32.mul<ieee754>(a, %v)
+    %s = f32.add<ieee754>(%m, y[%i])
+    yield %s
+  }
+  return (%p, %q)
+}
+
+; Suma de cuadrados. `reassoc(ulp=4)` permite sumar en otro orden (en vectores y entre
+; hilos) con un error acotado; con `ieee754` se suma en orden, uno tras otro.
+fn sum_sq<R>(x: slice<R, shr, f32<ieee754>>, s: st<R>) -> (r: f32<ieee754>, s': st<R>)
+{
+  %n = slice.len(x)
+  %acc = fold<+, f32<reassoc(ulp=4)>>(0..%n, init = 0.0:f32<reassoc(ulp=4)>) |%k| {
+    %p = f32.mul<reassoc(ulp=4)>(x[%k], x[%k])
+    yield %p
+  }
+  %r = cast<f32<ieee754>>(%acc)
+  return (%r, s)
+}

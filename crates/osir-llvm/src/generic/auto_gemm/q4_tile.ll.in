@@ -1,0 +1,166 @@
+; 16 output columns × 64 weights. Expand both nibbles, then transpose in
+; groups of eight. Each 6x16 dot still covers exactly one group: distributing
+; either scale inside the dot would change infinities and the meaning of xs.
+define internal void @osir.q4.tile(ptr readonly %x, ptr readonly %xs, ptr readonly %q, ptr readonly %sc, ptr readonly %mn, ptr readonly %d, ptr readonly %dm, ptr noalias %y, i64 %k, i64 %n, i64 %rows, i64 %lo, i64 %hi) noinline nounwind {
+entry:
+  %unpacked = alloca [1024 x float], align 32
+  %packed = alloca [1024 x float], align 32
+  %acc = alloca [768 x float], align 32
+  %dots = alloca [96 x float], align 32
+  %scales = alloca [32 x float], align 32
+  %mins = alloca [32 x float], align 32
+  %groups = lshr i64 %k, 5
+  %pairs = lshr i64 %k, 6
+  %empty = icmp uge i64 %lo, %hi
+  br i1 %empty, label %done, label %panel
+panel:
+  %p = phi i64 [%lo, %entry], [%pn, %next]
+  %o = mul i64 %p, 16
+  br label %batch
+batch:
+  %start = phi i64 [0, %panel], [%stop, %batchend]
+  %proposed = add i64 %start, 48
+  %stop = call i64 @llvm.umin.i64(i64 %proposed, i64 %rows)
+  br label %pair
+pair:
+  %t = phi i64 [0, %batch], [%tn, %pairend]
+  %g0 = mul i64 %t, 2
+  br label %expand
+expand:
+  %i = phi i64 [0, %pair], [%in, %expand]
+  %col = add i64 %o, %i
+  %base = mul i64 %col, %pairs
+  %idx = add i64 %base, %t
+  %super = lshr i64 %idx, 2
+  %dp = getelementptr inbounds float, ptr %d, i64 %super
+  %dmp = getelementptr inbounds float, ptr %dm, i64 %super
+  %dv = load float, ptr %dp, align 4
+  %dmv = load float, ptr %dmp, align 4
+  %qoff = mul i64 %idx, 32
+  %qp = getelementptr inbounds i8, ptr %q, i64 %qoff
+  %bytes = load <32 x i8>, ptr %qp, align 1
+  %low = and <32 x i8> %bytes, <$MASK>
+  %high = lshr <32 x i8> %bytes, <$SHIFT>
+  %lf = uitofp <32 x i8> %low to <32 x float>
+  %hf = uitofp <32 x i8> %high to <32 x float>
+  %bo = mul i64 %i, 64
+  %l = getelementptr inbounds float, ptr %unpacked, i64 %bo
+  %h = getelementptr inbounds float, ptr %l, i64 32
+  store <32 x float> %lf, ptr %l, align 32
+  store <32 x float> %hf, ptr %h, align 32
+  %gi = mul i64 %idx, 2
+  %scp = getelementptr inbounds i8, ptr %sc, i64 %gi
+  %mnp = getelementptr inbounds i8, ptr %mn, i64 %gi
+  %scv = load <2 x i8>, ptr %scp, align 1
+  %mnv = load <2 x i8>, ptr %mnp, align 1
+  %scf = uitofp <2 x i8> %scv to <2 x float>
+  %mnf = uitofp <2 x i8> %mnv to <2 x float>
+  %d0 = insertelement <2 x float> poison, float %dv, i64 0
+  %d2 = insertelement <2 x float> %d0, float %dv, i64 1
+  %dm0 = insertelement <2 x float> poison, float %dmv, i64 0
+  %dm2 = insertelement <2 x float> %dm0, float %dmv, i64 1
+  %s = fmul <2 x float> %scf, %d2
+  %m = fmul <2 x float> %mnf, %dm2
+  %s0 = extractelement <2 x float> %s, i64 0
+  %s1 = extractelement <2 x float> %s, i64 1
+  %m0 = extractelement <2 x float> %m, i64 0
+  %m1 = extractelement <2 x float> %m, i64 1
+  %sp0 = getelementptr inbounds float, ptr %scales, i64 %i
+  %sp1 = getelementptr inbounds float, ptr %sp0, i64 16
+  %mp0 = getelementptr inbounds float, ptr %mins, i64 %i
+  %mp1 = getelementptr inbounds float, ptr %mp0, i64 16
+  store float %s0, ptr %sp0, align 4
+  store float %s1, ptr %sp1, align 4
+  store float %m0, ptr %mp0, align 4
+  store float %m1, ptr %mp1, align 4
+  %in = add i64 %i, 1
+  %full = icmp eq i64 %in, 16
+  br i1 %full, label %transpose, label %expand
+transpose:
+  call void @$PACK(ptr %unpacked, i64 64, i64 16, i64 64, ptr %packed, i64 16)
+  br label %group
+group:
+  %bit = phi i64 [0, %transpose], [%bn, %groupend]
+  %g = add i64 %g0, %bit
+  %first = icmp eq i64 %g, 0
+  %c = mul i64 %g, 32
+  %poff = mul i64 %bit, 512
+  %bp = getelementptr inbounds float, ptr %packed, i64 %poff
+  %voff = mul i64 %bit, 16
+  %sp = getelementptr inbounds float, ptr %scales, i64 %voff
+  %mp = getelementptr inbounds float, ptr %mins, i64 %voff
+  %scale = load <16 x float>, ptr %sp, align 32
+  %min = load <16 x float>, ptr %mp, align 32
+  br label %tile
+tile:
+  %r = phi i64 [%start, %group], [%rn, %tileend]
+  %xb = mul i64 %r, %k
+  %xi = add i64 %xb, %c
+  %xp = getelementptr inbounds float, ptr %x, i64 %xi
+  store [96 x float] zeroinitializer, ptr %dots, align 32
+  call void @$MK(ptr %xp, i64 %k, i64 6, i64 1, ptr %bp, i64 32, ptr %dots)
+  br label %epilogue
+epilogue:
+  %rr = phi i64 [0, %tile], [%rrn, %add]
+  %row = add i64 %r, %rr
+  %xsbase = mul i64 %row, %groups
+  %xsi = add i64 %xsbase, %g
+  %xsp = getelementptr inbounds float, ptr %xs, i64 %xsi
+  %xsv = load float, ptr %xsp, align 4
+  %xv = insertelement <16 x float> poison, float %xsv, i64 0
+  %xvec = shufflevector <16 x float> %xv, <16 x float> poison, <16 x i32> zeroinitializer
+  %offset = mul i64 %rr, 16
+  %addr = getelementptr inbounds float, ptr %dots, i64 %offset
+  %dot = load <16 x float>, ptr %addr, align 32
+  %pos = fmul contract <16 x float> %scale, %dot
+  %neg = fmul contract <16 x float> %min, %xvec
+  %term = fsub contract <16 x float> %pos, %neg
+  %local = sub i64 %row, %start
+  %yi = mul i64 %local, 16
+  %yp = getelementptr inbounds float, ptr %acc, i64 %yi
+  br i1 %first, label %add, label %read
+read:
+  %prior = load <16 x float>, ptr %yp, align 4
+  br label %add
+add:
+  %prev = phi <16 x float> [zeroinitializer, %epilogue], [%prior, %read]
+  %result = fadd <16 x float> %prev, %term
+  store <16 x float> %result, ptr %yp, align 4
+  %rrn = add i64 %rr, 1
+  %complete = icmp eq i64 %rrn, 6
+  br i1 %complete, label %tileend, label %epilogue
+tileend:
+  %rn = add i64 %r, 6
+  %end = icmp eq i64 %rn, %stop
+  br i1 %end, label %groupend, label %tile
+groupend:
+  %bn = add i64 %bit, 1
+  %both = icmp eq i64 %bn, 2
+  br i1 %both, label %pairend, label %group
+pairend:
+  %tn = add i64 %t, 1
+  %last = icmp eq i64 %tn, %pairs
+  br i1 %last, label %copy, label %pair
+copy:
+  %rrr = phi i64 [%start, %pairend], [%nextrow, %copy]
+  %rel = sub i64 %rrr, %start
+  %apos = mul i64 %rel, 16
+  %ap = getelementptr inbounds float, ptr %acc, i64 %apos
+  %value = load <16 x float>, ptr %ap, align 32
+  %yb = mul i64 %rrr, %n
+  %yi2 = add i64 %yb, %o
+  %yp2 = getelementptr inbounds float, ptr %y, i64 %yi2
+  store <16 x float> %value, ptr %yp2, align 4
+  %nextrow = add i64 %rrr, 1
+  %copied = icmp eq i64 %nextrow, %stop
+  br i1 %copied, label %batchend, label %copy
+batchend:
+  %finished = icmp eq i64 %stop, %rows
+  br i1 %finished, label %next, label %batch
+next:
+  %pn = add i64 %p, 1
+  %all = icmp eq i64 %pn, %hi
+  br i1 %all, label %done, label %panel
+done:
+  ret void
+}

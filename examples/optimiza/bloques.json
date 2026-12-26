@@ -1,0 +1,10 @@
+{
+  "osir_workload": 1,
+  "description": "osirc optimize examples/bloques.osir --workload examples/optimiza/bloques.json --objective memory --budget 60s -o build/bloques.perfil",
+  "cwd": "../..",
+  "cases": [
+    {"name": "tuberia", "command": ["sh", "-c", "cat spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md | \"$0\"", "{program}"]},
+    {"name": "ocho", "command": ["sh", "-c", "cat spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md spec/*.md | \"$0\"", "{program}"], "parallel": 8},
+    {"name": "fichero", "stdin": "spec/tensor.md", "holdout": true}
+  ]
+}

@@ -1,0 +1,17 @@
+module example.reuse_attention v1
+tensor project = contract_tensor(specialize(4, 4), f32)
+schedule keep { reuse(auto,rows(1,17,128)) }
+tensor selected using keep = graph(4) {
+    shared = relu(x)
+    query = project(shared)
+    key = project(shared)
+    value = project(shared)
+    context = attention(query, key, value)
+    residual = add(context, shared)
+    normalized = layernorm(residual)
+    active = gelu(normalized)
+    result = softmax(active)
+    gather(result, rows)
+    require_selected(query)
+    require_selected(residual)
+}

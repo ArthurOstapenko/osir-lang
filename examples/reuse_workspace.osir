@@ -1,0 +1,10 @@
+module example.workspace v1
+tensor up = contract_tensor(specialize(4,8),f32)
+schedule separate { reuse(buffers,2097152) }
+schedule shared { reuse(workspace,2097152) }
+pipeline original using separate = graph(4) {
+    a = add(x,x) b = mul(a,x) c = up(b) y = mul(c,c) output(y)
+}
+pipeline packed using shared = graph(4) {
+    a = add(x,x) b = mul(a,x) c = up(b) y = mul(c,c) output(y)
+}

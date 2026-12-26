@@ -1,0 +1,6 @@
+module example.dependencies v1
+schedule keep { reuse(dependencies,65536) }
+pipeline run using keep = graph(8) { v = attention(x,x,x) output(v) }
+workload repeated { rows(32,32,32,32,32,32,32,32) repetition(1.0) }
+schedule compare { autotune(algorithms(keep),workload(repeated)) }
+pipeline measured using compare = graph(8) { v = attention(x,x,x) output(v) }

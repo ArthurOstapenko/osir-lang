@@ -1,0 +1,13 @@
+module example.dispatch_budgets v1
+
+tensor project = contract_tensor(specialize(32,64),f32,fuse(bias))
+schedule serial { parallel(1) }
+schedule pool { parallel(4) }
+pipeline one using serial = graph(32) { y = project(x) output(y) }
+pipeline many using pool = graph(32) { y = project(x) output(y) }
+
+; The i-th budget is paired with the i-th call, even for repeated sizes.
+workload requests { rows(4,256,7,128) }
+pipeline by_threads = dispatch(autotune(threads(1,4,2,4),workload(requests)),one,many)
+pipeline by_cache = dispatch(autotune(l2(131072,524288,131072,262144),workload(requests)),one,many)
+pipeline by_rows = dispatch(autotune(rows,workload(requests)),one,many)

@@ -1,0 +1,317 @@
+module osir.entrena.arbol v1
+
+; Suma de los gradientes de `k` trozos de un lote en un árbol fijo, para que dé los mismos bits con
+; uno, dos o más equipos y con el lote repartido como sea. `k` es una potencia de dos. El árbol es el
+; de sumar por pares: en el nivel 1, el trozo 0 con el 1, el 2 con el 3...; en el nivel 2, (0+1) con
+; (2+3), y así hasta la raíz. Cada equipo suma lo que puede sin salir de sus trozos y manda solo esas
+; sumas, las ramas enteras más altas que tiene. Los demás nudos los suma cada equipo por su cuenta, en
+; el mismo orden que todos.
+;
+; Los nudos van en `t`, de `s` números cada uno: primero los `k` del nivel 0 (los trozos), luego los
+; k/2 del nivel 1... y la raíz la última, en el nudo 2k - 2. `mk` dice cuáles están: 1 si sí, 0 si no.
+; Una rama es el nudo (l, j), que suma los trozos [j·2^l, (j+1)·2^l).
+
+; Dónde empieza el nivel l.
+fn ar_base(k: u64<wrap>, l: u64<wrap>) -> (b: u64<wrap>)
+{
+  %d = u64.shl<wrap>(k, 1:u64<wrap>)
+  %e = u64.shr<wrap>(%d, l)
+  %b = u64.sub<wrap>(%d, %e)
+  return (%b)
+}
+
+; Los niveles por encima de los trozos: log2 k.
+fn ar_niveles(k: u64<wrap>) -> (l: u64<wrap>)
+{
+  %l = theta_while(max = 64:u64<wrap>, init = 0:u64<wrap>) |%i, %n| {
+    %a = u64.shl<wrap>(2:u64<wrap>, %n)
+    %cabe = u64.le(%a, k)
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    %n2 = select(%cabe, %n1, %n)
+    yield (continue = %cabe, next_acc = %n2)
+  }
+  return (%l)
+}
+
+; La rama más alta que empieza en el trozo `de` y no pasa de `a`: su nivel.
+fn ar_rama(de: u64<wrap>, a: u64<wrap>) -> (l: u64<wrap>)
+{
+  %l = theta_while(max = 63:u64<wrap>, init = 0:u64<wrap>) |%i, %n| {
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    %ancho = u64.shl<wrap>(1:u64<wrap>, %n1)
+    %m = u64.sub<wrap>(%ancho, 1:u64<wrap>)
+    %r = u64.and<wrap>(de, %m)
+    %alineada = u64.eq(%r, 0:u64<wrap>)
+    %fin = u64.add<wrap>(de, %ancho)
+    %cabe = u64.le(%fin, a)
+    %sube = bool.and(%alineada, %cabe)
+    %n2 = select(%sube, %n1, %n)
+    yield (continue = %sube, next_acc = %n2)
+  }
+  return (%l)
+}
+
+; Cuántas ramas enteras hacen falta para los trozos [de, a): las que manda un equipo con esos trozos.
+fn ar_cuenta(de: u64<wrap>, a: u64<wrap>) -> (n: u64<wrap>)
+{
+  %max = u64.sub<wrap>(a, de)
+  (%p9, %n9) = theta_while(max = %max, init = (de, 0:u64<wrap>)) |%i, (%p, %n)| {
+    %queda = u64.lt(%p, a)
+    %l = call ar_rama(%p, a)
+    %ancho = u64.shl<wrap>(1:u64<wrap>, %l)
+    %p1 = u64.add<wrap>(%p, %ancho)
+    %n1 = u64.add<wrap>(%n, 1:u64<wrap>)
+    %p2 = select(%queda, %p1, %p)
+    %n2 = select(%queda, %n1, %n)
+    %sigue = u64.lt(%p2, a)
+    yield (continue = %sigue, next_p = %p2, next_n = %n2)
+  }
+  return (%n9)
+}
+
+fn ar_copia<X, Y>(x: slice<X, shr, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s = par_for<Y>(out = (y, sy)) |%i| {
+    yield x[%i]
+  }
+  return (%s)
+}
+
+; y = x[da ..] + x[db ..], los dos de `len(y)` números.
+fn ar_mas<X, Y>(x: slice<X, shr, f32<ieee754>>, da: u64<wrap>, db: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s = par_for<Y>(out = (y, sy)) |%i| {
+    %a = u64.add<wrap>(da, %i)
+    %b = u64.add<wrap>(db, %i)
+    %v = f32.add<ieee754>(x[%a], x[%b])
+    yield %v
+  }
+  return (%s)
+}
+
+; Deja en `mk` solo los trozos [de, a).
+fn ar_hojas<K>(mk: slice<K, mut, u8<wrap>>, de: u64<wrap>, a: u64<wrap>, sk: st<K>) -> (sk': st<K>)
+{
+  %s = par_for<K>(out = (mk, sk)) |%i| {
+    %x = u64.ge(%i, de)
+    %y = u64.lt(%i, a)
+    %z = bool.and(%x, %y)
+    %v = select(%z, 1:u8<wrap>, 0:u8<wrap>)
+    yield %v
+  }
+  return (%s)
+}
+
+; Suma de abajo arriba todo nudo que falte y tenga sus dos hijos, siempre el de la izquierda más el de
+; la derecha. Con todos los trozos, deja la raíz; con solo unos, las ramas enteras que salen de ellos.
+fn ar_suma<T, K>(t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, k: u64<wrap>, s: u64<wrap>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(T, K)
+{
+  (%t1, %k1) = call ar_suma_parte<T, K>(t, mk, k, s, 0:u64<wrap>, s, st, sk)
+  return (%t1, %k1)
+}
+
+; Lo mismo con solo los números [desde, desde + cuantos) de cada nudo. Como la suma va número a
+; número, sumar las partes por separado da los mismos bits que todo junto; `mk` es de esa parte.
+fn ar_suma_parte<T, K>(t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, k: u64<wrap>, s: u64<wrap>, desde: u64<wrap>, cuantos: u64<wrap>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(T, K)
+{
+  %niveles = call ar_niveles(k)
+  (%t9, %k9) = theta_while(max = %niveles, init = (st, sk)) |%i, (%ts, %ks)| {
+    %l = u64.add<wrap>(%i, 1:u64<wrap>)
+    %l0 = u64.sub<wrap>(%l, 1:u64<wrap>)
+    %abajo = call ar_base(k, %l0)
+    %aqui = call ar_base(k, %l)
+    %nudos = u64.shr<wrap>(k, %l)
+    (%ts9, %ks9) = theta_while(max = %nudos, init = (%ts, %ks)) |%j, (%tj, %kj)| {
+      %nudo = u64.add<wrap>(%aqui, %j)
+      %j2 = u64.shl<wrap>(%j, 1:u64<wrap>)
+      %h0 = u64.add<wrap>(%abajo, %j2)
+      %h1 = u64.add<wrap>(%h0, 1:u64<wrap>)
+      (%ya, %kj1) = load<K>(mk, %nudo, %kj)
+      (%m0, %kj2) = load<K>(mk, %h0, %kj1)
+      (%m1, %kj3) = load<K>(mk, %h1, %kj2)
+      %falta = u8.eq(%ya, 0:u8<wrap>)
+      %c0 = u8.eq(%m0, 1:u8<wrap>)
+      %c1 = u8.eq(%m1, 1:u8<wrap>)
+      %d = bool.and(%c0, %c1)
+      %toca = bool.and(%falta, %d)
+      (%tj1, %kj4) = gamma(%toca, then = {
+        %corte = u64.mul<wrap>(%aqui, s)
+        (%lo, %hi, %slo, %shi) = region.split<T -> T1, T2>(t, %corte, %tj)
+        %rel0 = u64.mul<wrap>(%j, s)
+        %rel = u64.add<wrap>(%rel0, desde)
+        %y = slice.sub(%hi, %rel, cuantos)
+        %da0 = u64.mul<wrap>(%h0, s)
+        %da = u64.add<wrap>(%da0, desde)
+        %db0 = u64.mul<wrap>(%h1, s)
+        %db = u64.add<wrap>(%db0, desde)
+        (%shi1, %slo1) = call ar_mas<T1, T2>(%lo, %da, %db, %y, %shi) lend(%slo)
+        %tj2 = region.join<T1, T2 -> T>(%slo1, %shi1)
+        %kj5 = store<K>(mk, %nudo, 1:u8<wrap>, %kj3)
+        yield (%tj2, %kj5)
+      }, else = {
+        yield (%tj, %kj3)
+      })
+      yield (continue = true, next_tj = %tj1, next_kj = %kj4)
+    }
+    yield (continue = true, next_ts = %ts9, next_ks = %ks9)
+  }
+  return (%t9, %k9)
+}
+
+; Copia las ramas enteras de los trozos [de, a), de izquierda a derecha, en r[hueco·s ..), una tras
+; otra. Es lo que manda el equipo que tiene esos trozos.
+fn ar_empaqueta<T, R>(t: slice<T, shr, f32<ieee754>>, k: u64<wrap>, s: u64<wrap>, de: u64<wrap>, a: u64<wrap>, r: slice<R, mut, f32<ieee754>>, hueco: u64<wrap>, sr: st<R>) -> (sr': st<R>)
+where disjoint(T, R)
+{
+  %sr1 = call ar_empaqueta_parte<T, R>(t, k, s, 0:u64<wrap>, s, de, a, r, hueco, sr)
+  return (%sr1)
+}
+
+; Lo mismo con los números [desde, desde + cuantos) de cada rama, en r[hueco·cuantos ..).
+fn ar_empaqueta_parte<T, R>(t: slice<T, shr, f32<ieee754>>, k: u64<wrap>, s: u64<wrap>, desde: u64<wrap>, cuantos: u64<wrap>, de: u64<wrap>, a: u64<wrap>, r: slice<R, mut, f32<ieee754>>, hueco: u64<wrap>, sr: st<R>) -> (sr': st<R>)
+where disjoint(T, R)
+{
+  %max = u64.sub<wrap>(a, de)
+  (%p9, %h9, %s9) = theta_while(max = %max, init = (de, hueco, sr)) |%i, (%p, %h, %ss)| {
+    %queda = u64.lt(%p, a)
+    (%p1, %h1, %ss1) = gamma(%queda, then = {
+      %l = call ar_rama(%p, a)
+      %b = call ar_base(k, %l)
+      %j = u64.shr<wrap>(%p, %l)
+      %nudo = u64.add<wrap>(%b, %j)
+      %dn0 = u64.mul<wrap>(%nudo, s)
+      %dn = u64.add<wrap>(%dn0, desde)
+      %x = slice.sub(t, %dn, cuantos)
+      %dr = u64.mul<wrap>(%h, cuantos)
+      %y = slice.sub(r, %dr, cuantos)
+      %ss2 = call ar_copia<T, R>(%x, %y, %ss)
+      %ancho = u64.shl<wrap>(1:u64<wrap>, %l)
+      %p2 = u64.add<wrap>(%p, %ancho)
+      %h2 = u64.add<wrap>(%h, 1:u64<wrap>)
+      yield (%p2, %h2, %ss2)
+    }, else = {
+      yield (%p, %h, %ss)
+    })
+    %sigue = u64.lt(%p1, a)
+    yield (continue = %sigue, next_p = %p1, next_h = %h1, next_ss = %ss1)
+  }
+  return (%s9)
+}
+
+; Lo contrario: pone en su nudo cada rama de los trozos [de, a) que llega en r[hueco·s ..), y la marca.
+fn ar_desempaqueta<R, T, K>(r: slice<R, shr, f32<ieee754>>, k: u64<wrap>, s: u64<wrap>, de: u64<wrap>, a: u64<wrap>, hueco: u64<wrap>, t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(R, T), disjoint(R, K), disjoint(T, K)
+{
+  (%t1, %k1) = call ar_desempaqueta_parte<R, T, K>(r, k, s, 0:u64<wrap>, s, de, a, hueco, t, mk, st, sk)
+  return (%t1, %k1)
+}
+
+; Lo mismo con los números [desde, desde + cuantos) de cada rama, que llegan en r[hueco·cuantos ..).
+fn ar_desempaqueta_parte<R, T, K>(r: slice<R, shr, f32<ieee754>>, k: u64<wrap>, s: u64<wrap>, desde: u64<wrap>, cuantos: u64<wrap>, de: u64<wrap>, a: u64<wrap>, hueco: u64<wrap>, t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(R, T), disjoint(R, K), disjoint(T, K)
+{
+  %max = u64.sub<wrap>(a, de)
+  (%p9, %h9, %t9, %k9) = theta_while(max = %max, init = (de, hueco, st, sk)) |%i, (%p, %h, %ts, %ks)| {
+    %queda = u64.lt(%p, a)
+    (%p1, %h1, %ts1, %ks1) = gamma(%queda, then = {
+      %l = call ar_rama(%p, a)
+      %b = call ar_base(k, %l)
+      %j = u64.shr<wrap>(%p, %l)
+      %nudo = u64.add<wrap>(%b, %j)
+      %dr = u64.mul<wrap>(%h, cuantos)
+      %x = slice.sub(r, %dr, cuantos)
+      %dn0 = u64.mul<wrap>(%nudo, s)
+      %dn = u64.add<wrap>(%dn0, desde)
+      %y = slice.sub(t, %dn, cuantos)
+      %ts2 = call ar_copia<R, T>(%x, %y, %ts)
+      %ks2 = store<K>(mk, %nudo, 1:u8<wrap>, %ks)
+      %ancho = u64.shl<wrap>(1:u64<wrap>, %l)
+      %p2 = u64.add<wrap>(%p, %ancho)
+      %h2 = u64.add<wrap>(%h, 1:u64<wrap>)
+      yield (%p2, %h2, %ts2, %ks2)
+    }, else = {
+      yield (%p, %h, %ts, %ks)
+    })
+    %sigue = u64.lt(%p1, a)
+    yield (continue = %sigue, next_p = %p1, next_h = %h1, next_ts = %ts1, next_ks = %ks1)
+  }
+  return (%t9, %k9)
+}
+
+; Mayor potencia de dos que divide todos los cortes, incluido el total K > 0.
+; El bit más bajo del OR es el menor de los bits bajos de los cortes no nulos.
+; Por debajo de ese nivel no hay ramas que combinar tras la reunión.
+fn ar_grano<LM>(lim: slice<LM, shr, u64<wrap>>) -> (c: u64<wrap>)
+{
+  %n = slice.len(lim)
+  %bits = fold<bitor, u64<wrap>>(0..%n, init = 0:u64<wrap>) |%i| {
+    yield lim[%i]
+  }
+  %neg = u64.sub<wrap>(0:u64<wrap>, %bits)
+  %c = u64.and<wrap>(%bits, %neg)
+  return (%c)
+}
+
+; Tres niveles del árbol en una pasada. Suma por pares en el mismo orden que
+; ar_mas, sin escribir las cuatro parejas ni las dos sumas intermedias.
+fn ar_ocho<X, Y>(x: slice<X, shr, f32<ieee754>>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %s = slice.len(y)
+  %s2 = u64.add<wrap>(%s, %s)
+  %s3 = u64.add<wrap>(%s2, %s)
+  %s4 = u64.add<wrap>(%s3, %s)
+  %s5 = u64.add<wrap>(%s4, %s)
+  %s6 = u64.add<wrap>(%s5, %s)
+  %s7 = u64.add<wrap>(%s6, %s)
+  %fin = par_for<Y>(out = (y, sy)) |%i| {
+    %i1 = u64.add<wrap>(%i, %s)
+    %i2 = u64.add<wrap>(%i, %s2)
+    %i3 = u64.add<wrap>(%i, %s3)
+    %i4 = u64.add<wrap>(%i, %s4)
+    %i5 = u64.add<wrap>(%i, %s5)
+    %i6 = u64.add<wrap>(%i, %s6)
+    %i7 = u64.add<wrap>(%i, %s7)
+    %a = f32.add<ieee754>(x[%i], x[%i1])
+    %b = f32.add<ieee754>(x[%i2], x[%i3])
+    %c = f32.add<ieee754>(x[%i4], x[%i5])
+    %d = f32.add<ieee754>(x[%i6], x[%i7])
+    %ab = f32.add<ieee754>(%a, %b)
+    %cd = f32.add<ieee754>(%c, %d)
+    %r = f32.add<ieee754>(%ab, %cd)
+    yield %r
+  }
+  return (%fin)
+}
+
+; Para quien dispone de todas las hojas y solo necesita la raíz. El nivel 3
+; y los superiores forman un árbol contiguo de k/8 hojas que termina en la
+; misma dirección. Las marcas y los niveles inferiores quedan como temporales.
+fn ar_raiz<T, K>(t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, k: u64<wrap>, s: u64<wrap>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(T, K)
+{
+  %grupos = u64.shr<wrap>(k, 3:u64<wrap>)
+  %hay = u64.ne(%grupos, 0:u64<wrap>)
+  %inicio = call ar_base(k, 3:u64<wrap>)
+  %corte = u64.mul<wrap>(%inicio, s)
+  %base = select(%hay, %corte, 0:u64<wrap>)
+  %hojas = select(%hay, %grupos, k)
+  (%lo, %hi, %sl, %sh) = region.split<T -> A, B>(t, %base, st)
+  (%sl1, %sh1) = theta_while(max = %grupos, init = (%sl, %sh)) |%j, (%sa, %sb)| {
+    %destino = u64.mul<wrap>(%j, s)
+    %origen = u64.shl<wrap>(%destino, 3:u64<wrap>)
+    %ocho = u64.shl<wrap>(s, 3:u64<wrap>)
+    %x = slice.sub(%lo, %origen, %ocho)
+    %y = slice.sub(%hi, %destino, s)
+    (%sb1, %sa1) = call ar_ocho<A, B>(%x, %y, %sb) lend(%sa)
+    yield (continue = true, next_sa = %sa1, next_sb = %sb1)
+  }
+  %sk1 = call ar_hojas<K>(mk, 0:u64<wrap>, %hojas, sk)
+  (%sh2, %sk2) = call ar_suma<B, K>(%hi, mk, %hojas, s, %sh1, %sk1)
+  %st1 = region.join<A, B -> T>(%sl1, %sh2)
+  return (%st1, %sk2)
+}

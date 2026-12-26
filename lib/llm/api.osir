@@ -1,0 +1,3378 @@
+module osir.llm.api v1
+
+; El servidor de un ejecutor de modelos con la API de OpenAI: /v1/completions, /v1/chat/completions, /v1/models y /health, con streaming. Un solo
+; hilo atiende a todos llamando una y otra vez a `api_vuelta`. Le entrega los tokens nuevos, y ella los manda, acepta clientes, lee sus
+; peticiones, las pasa a tokens y dice cuáles han llegado enteras y quién se ha ido. Sin nada que hacer duerme hasta que alguien escribe, vence un
+; plazo o avisa quien calcula. Nadie espera a nadie: un cliente que no lee lo suyo solo se retrasa él, y sus tokens se quedan apuntados.
+;
+; Toda la memoria la pone quien llama, a cero:
+;   z, u64: 32 números por conexión (abajo), y detrás los comunes: 0 el que escucha, 1 su puerto, 2 lo que hay que sumar al reloj para tener la
+;      hora, 3 y 4 la semilla de los identificadores, 5 cuántos avisos hay, 6 los bytes del token más largo, 7 hasta cuándo no aceptar, 8 las
+;      peticiones admitidas en esta llamada, 9 las de siempre, 10 a 12 lo que dice la plantilla, 13 el último error al cerrar, 32 a 63 si está
+;      ocupado cada hueco grande y, desde 64, los avisos: qué ha pasado y en qué conexión. 1, una petición lista; 2, falta pasar a tokens sus mensajes; 3, se ha ido.
+;   f, u64, lo que solo se lee: 0 cuántas conexiones, 1 el hueco de cada una, 2 cuántos huecos grandes, 3 lo que miden, 4 lo que mide la salida
+;      de una conexión, 5 el contexto, 6 el vocabulario, 7 la plantilla (0, ninguna conocida; 1, Qwen3.5; 2, Glimmer 1.5), 8 el cuerpo más grande, 9 si interesa
+;      saber cuánto ocupan las instrucciones de sistema, 10 si se dice cuántos tokens estaban ya leídos, 11 cuántas peticiones más caben, 12 si el
+;      motor vive, 13 cuántas están en marcha, 14 cuántas esperan, 15 si lleva borrador, 16 y 17 sus pasadas y sus tokens, 18 si hay
+;      instrucciones guardadas, 19 sus tokens y 20 cuántas veces han servido, 21 los nanosegundos que se espera a un cliente parado, y 22 un
+;      descriptor en el que quien calcula escribe algo cuando deja tokens nuevos, o 0, 23 los tokens <|start|>, <|message|> y <|eom|> de Glimmer, 21 bits cada
+;      uno, y 24 la fecha de hoy, como 20261224, para su plantilla. 26, cuántas conversaciones caben en la RAM (`--ram`), 27 cuántas se han guardado allí y 28 cuántas han vuelto.
+;   en y sa, bytes: lo que llega y lo que sale. En `en`, los huecos de las conexiones y luego los grandes, cada uno con 16 de margen.
+;   ids, u32: los tokens de cada conexión, entrada y salida seguidas: un contexto para cada una.
+;   num, f64: 4 por conexión: temperatura, top_p y presence_penalty.
+;   b, t, m, rec: las tablas del tokenizador (tokens.osir). `nom`, el nombre del modelo entre comillas, como en JSON.
+;   j, tx, ty, tk: para trabajar. Con un cuerpo de hasta n bytes: j, n + 4; tx, 38 n + 4096; ty, 65536, y tk, lo que se quiera: un texto de más
+;      de un tercio de lo que mide se rechaza.
+;
+; Una conexión: 0 en qué está (0 libre, 1 leyendo la cabecera, 2 el cuerpo, 3 esperando sus tokens, 4 contestando, 5 mandando lo último, 6
+; leyendo lo que sobra antes de cerrar), 1 su descriptor, 2 los bytes que ha mandado, 3 hasta dónde se han mirado o dónde empieza el cuerpo, 4 lo
+; que mide el cuerpo, 5 y 6 qué parte de la salida falta por mandar, 7 las marcas (1 chat, 2 streaming, 4 pide el uso al final, 8 en cada trozo,
+; 16 sigue abierta después, 32 queda cuerpo sin leer), 8 hasta cuándo se la espera, 9 los tokens de entrada, 10 los de salida, 11 los que ya son
+; texto, 12 los bytes de un carácter a medias, 13 por qué acabó (1 stop, 2 length), 14 y 15 su identificador, 16 cuándo se creó, 17 los tokens
+; que ya estaban leídos, 18 su hueco grande, 19 si ya se ha mandado el principio, 20 el límite de tokens, 21 top_k, 22 la semilla, 23 los
+; tokens de las instrucciones de sistema, 24 1 si trae semilla, 2 si no para en el fin de texto y 4 si no copia lo repetido, 25 dónde
+; está el cuerpo en `en`, y 26 y 27 a quién va lo que está escribiendo (0, aún no se sabe; 1, a sí mismo; 2, a quien pregunta) y los últimos bytes de donde lo dice.
+
+; --- El JSON de una petición
+; Si la clave `nom` pide algo que este servidor no hace. No lo pide si falta, si es null, una lista o un objeto vacíos, o lo de siempre, que según
+; `neutro` es: 0, nada más; 1, un uno; 2, un cero o false; 3, {"type": "text"}.
+fn api_pide_mas<X, J, NOM>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, neutro: u64<wrap>, w: st<world>) -> (si: bool, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("typetext")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %k = call json_clave<X, J, NOM>(x, j, 0:u64<wrap>, nom)
+  %q = u64.mul<wrap>(2:u64<wrap>, %k)
+  %q_2 = cast<u64<wrap>>(j[%q])
+  %q_3 = u64.and(%q_2, 255:u64<wrap>)
+  %vacio = u64.ge(%q_3, 7:u64<wrap>)
+  %vacio_5 = gamma(%vacio, then = {
+    %vacio_2 = call json_sigue<J>(j, %k)
+    %vacio_3 = u64.add<wrap>(%k, 1:u64<wrap>)
+    %vacio_4 = u64.eq(%vacio_2, %vacio_3)
+    yield %vacio_4
+  }, else = {
+    yield false
+  })
+  %bien = u64.eq(%k, 0:u64<wrap>)
+  %bien_2 = u64.eq(%q_3, 0:u64<wrap>)
+  %bien_3 = bool.or(%bien, %bien_2)
+  %bien_4 = bool.or(%bien_3, %vacio_5)
+  %si = bool.not(%bien_4)
+  %si_2 = u64.eq(neutro, 1:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %bien_29 = gamma(%si_3, then = {
+    %bien_5 = u64.eq(%q_3, 2:u64<wrap>)
+    %bien_12 = gamma(%bien_5, then = {
+      yield true
+    }, else = {
+      %bien_6 = u64.eq(%q_3, 3:u64<wrap>)
+      %bien_7 = u64.eq(%q_3, 4:u64<wrap>)
+      %bien_8 = bool.or(%bien_6, %bien_7)
+      %bien_11 = gamma(%bien_8, then = {
+        %bien_9 = call json_real<X, J>(x, j, %k)
+        %bien_10 = f64.eq(%bien_9, 1.000000:f64<ieee754>)
+        yield %bien_10
+      }, else = {
+        yield false
+      })
+      yield %bien_11
+    })
+    yield %bien_12
+  }, else = {
+    %si_4 = bool.not(%bien_4)
+    %si_5 = u64.eq(neutro, 2:u64<wrap>)
+    %si_6 = bool.and(%si_4, %si_5)
+    %bien_28 = gamma(%si_6, then = {
+      %bien_13 = u64.eq(%q_3, 1:u64<wrap>)
+      %bien_20 = gamma(%bien_13, then = {
+        yield true
+      }, else = {
+        %bien_14 = u64.eq(%q_3, 3:u64<wrap>)
+        %bien_15 = u64.eq(%q_3, 4:u64<wrap>)
+        %bien_16 = bool.or(%bien_14, %bien_15)
+        %bien_19 = gamma(%bien_16, then = {
+          %bien_17 = call json_real<X, J>(x, j, %k)
+          %bien_18 = f64.eq(%bien_17, 0.000000:f64<ieee754>)
+          yield %bien_18
+        }, else = {
+          yield false
+        })
+        yield %bien_19
+      })
+      yield %bien_20
+    }, else = {
+      %si_7 = bool.not(%bien_4)
+      %si_8 = u64.eq(neutro, 3:u64<wrap>)
+      %si_9 = bool.and(%si_7, %si_8)
+      %si_10 = u64.eq(%q_3, 8:u64<wrap>)
+      %si_11 = bool.and(%si_9, %si_10)
+      %bien_27 = gamma(%si_11, then = {
+        %a = u64.add<wrap>(%k, 1:u64<wrap>)
+        %z = call json_sigue<J>(j, %k)
+        (%bien_24, %a_6) = theta_while(max = %z, init = (true, %a)) |%i, (%bien_21, %a_2)| {
+          %sigue = u64.lt(%a_2, %z)
+          %sigue_2 = bool.and(%bien_21, %sigue)
+          (%bien_23, %a_5) = gamma(%sigue_2, then = {
+            %pal_2 = slice.sub(%pal, 0:u64<wrap>, 4:u64<wrap>)
+            %bien_22 = call json_es<X, J, PAL>(x, j, %a_2, %pal_2)
+            %a_3 = u64.add<wrap>(%a_2, 1:u64<wrap>)
+            %a_4 = call json_sigue<J>(j, %a_3)
+            yield (%bien_22, %a_4)
+          }, else = {
+            yield (%bien_21, %a_2)
+          })
+          yield (continue = %sigue_2, next_bien_21 = %bien_23, next_a_2 = %a_5)
+        }
+        %bien_26 = gamma(%bien_24, then = {
+          %pal_3 = slice.sub(%pal, 0:u64<wrap>, 4:u64<wrap>)
+          %a_7 = call json_clave<X, J, PAL>(x, j, %k, %pal_3)
+          %pal_4 = slice.sub(%pal, 4:u64<wrap>, 4:u64<wrap>)
+          %bien_25 = call json_es<X, J, PAL>(x, j, %a_7, %pal_4)
+          yield %bien_25
+        }, else = {
+          yield false
+        })
+        yield %bien_26
+      }, else = {
+        yield %bien_4
+      })
+      yield %bien_27
+    })
+    yield %bien_28
+  })
+  %si_12 = bool.not(%bien_29)
+  return (%si_12, %w0)
+}
+
+; `k` es siempre lo que mide el motivo por el que se rechaza la petición, que está en tx, o 0 si no hay ninguno. El primero que aparece es el que vale.
+fn api_prohibe<X, J, NOM, TX>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, neutro: u64<wrap>, k: u64<wrap>, tx: slice<TX, mut, u8<wrap>>, stx: st<TX>, w: st<world>) -> (k2: u64<wrap>, stx': st<TX>, w': st<world>)
+where disjoint(X, J, NOM, TX)
+{
+  (%pal, %tpal) = region.bytes<PAL>(": este servidor no lo atiende")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %si = u64.eq(k, 0:u64<wrap>)
+  (%k_4, %stx_5, %w_3) = gamma(%si, then = {
+    (%si_2, %w_2) = call api_pide_mas<X, J, NOM>(x, j, nom, neutro, %w0)
+    (%k_3, %stx_4) = gamma(%si_2, then = {
+      (%a, %stx_2) = call ht_pon<TX, NOM>(tx, 0:u64<wrap>, nom, stx)
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 29:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, %a, %pal_2, %stx_2)
+      yield (%k_2, %stx_3)
+    }, else = {
+      yield (k, stx)
+    })
+    yield (%k_3, %stx_4, %w_2)
+  }, else = {
+    yield (k, stx, %w0)
+  })
+  return (%k_4, %stx_5, %w_3)
+}
+
+; El entero `nom`, o `defecto` si falta. `minimo` y `maximo` tienen signo.
+fn api_entero<X, J, NOM, TX>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, defecto: u64<wrap>, minimo: u64<wrap>, maximo: u64<wrap>, k: u64<wrap>, tx: slice<TX, mut, u8<wrap>>, stx: st<TX>, w: st<world>) -> (v: u64<wrap>, k2: u64<wrap>, stx': st<TX>, w': st<world>)
+where disjoint(X, J, NOM, TX)
+{
+  (%pal, %tpal) = region.bytes<PAL>(": se espera un entero entre  y ")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %a = call json_clave<X, J, NOM>(x, j, 0:u64<wrap>, nom)
+  %si = u64.eq(k, 0:u64<wrap>)
+  %si_2 = u64.ne(%a, 0:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %si_8 = gamma(%si_3, then = {
+    %si_4 = u64.mul<wrap>(2:u64<wrap>, %a)
+    %si_5 = cast<u64<wrap>>(j[%si_4])
+    %si_6 = u64.and(%si_5, 255:u64<wrap>)
+    %si_7 = u64.ne(%si_6, 0:u64<wrap>)
+    yield %si_7
+  }, else = {
+    yield false
+  })
+  (%k_8, %v_3, %stx_10) = gamma(%si_8, then = {
+    (%y, %bien) = call json_entero<X, J>(x, j, %a)
+    %s = u64.shl<wrap>(1:u64<wrap>, 63:u64<wrap>)
+    %si_9 = u64.xor(%y, %s)
+    %si_10 = u64.xor(minimo, %s)
+    %si_11 = u64.ge(%si_9, %si_10)
+    %si_12 = bool.and(%bien, %si_11)
+    %si_13 = u64.xor(%y, %s)
+    %si_14 = u64.xor(maximo, %s)
+    %si_15 = u64.le(%si_13, %si_14)
+    %si_16 = bool.and(%si_12, %si_15)
+    (%k_7, %v_2, %stx_9) = gamma(%si_16, then = {
+      yield (k, %y, stx)
+    }, else = {
+      (%a_2, %stx_2) = call ht_pon<TX, NOM>(tx, 0:u64<wrap>, nom, stx)
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 28:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, %a_2, %pal_2, %stx_2)
+      %si_17 = u64.shr<wrap>(minimo, 63:u64<wrap>)
+      %si_18 = u64.eq(%si_17, 1:u64<wrap>)
+      (%k_4, %stx_5) = gamma(%si_18, then = {
+        %v = cast<u8<wrap>>(45:u64<wrap>)
+        %stx_4 = store<TX>(tx, %k_2, %v, %stx_3)
+        %k_3 = u64.add<wrap>(%k_2, 1:u64<wrap>)
+        yield (%k_3, %stx_4)
+      }, else = {
+        yield (%k_2, %stx_3)
+      })
+      %a_3 = u64.shr<wrap>(minimo, 63:u64<wrap>)
+      %a_4 = u64.eq(%a_3, 1:u64<wrap>)
+      %a_5 = u64.sub<wrap>(0:u64<wrap>, minimo)
+      %a_6 = select(%a_4, %a_5, minimo)
+      (%k_5, %stx_6) = call ht_num<TX>(tx, %k_4, %a_6, %stx_5)
+      %pal_3 = slice.sub(%pal, 28:u64<wrap>, 3:u64<wrap>)
+      (%a_7, %stx_7) = call ht_pon<TX, PAL>(tx, %k_5, %pal_3, %stx_6)
+      (%k_6, %stx_8) = call ht_num<TX>(tx, %a_7, maximo, %stx_7)
+      yield (%k_6, defecto, %stx_8)
+    })
+    yield (%k_7, %v_2, %stx_9)
+  }, else = {
+    yield (k, defecto, stx)
+  })
+  return (%v_3, %k_8, %stx_10, %w0)
+}
+
+; El número `nom`, que tiene que estar entre los dos. `cual` dice cómo se escriben: 0, 0 y 100; 1, 1e-06 y 1; 2, -2 y 2.
+fn api_real<X, J, NOM, TX>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, defecto: f64<ieee754>, minimo: f64<ieee754>, maximo: f64<ieee754>, cual: u64<wrap>, k: u64<wrap>, tx: slice<TX, mut, u8<wrap>>, stx: st<TX>, w: st<world>) -> (v: f64<ieee754>, k2: u64<wrap>, stx': st<TX>, w': st<world>)
+where disjoint(X, J, NOM, TX)
+{
+  (%pal, %tpal) = region.bytes<PAL>(": se espera un número entre 0 y 1001e-06 y 1-2 y 2")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %a = call json_clave<X, J, NOM>(x, j, 0:u64<wrap>, nom)
+  %q = u64.mul<wrap>(2:u64<wrap>, %a)
+  %q_2 = cast<u64<wrap>>(j[%q])
+  %q_3 = u64.and(%q_2, 255:u64<wrap>)
+  %si = u64.eq(k, 0:u64<wrap>)
+  %si_2 = u64.ne(%a, 0:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %si_4 = u64.ne(%q_3, 0:u64<wrap>)
+  %si_5 = bool.and(%si_3, %si_4)
+  (%k_9, %v_2, %stx_10) = gamma(%si_5, then = {
+    %y = u64.eq(%q_3, 3:u64<wrap>)
+    %y_2 = u64.eq(%q_3, 4:u64<wrap>)
+    %y_3 = bool.or(%y, %y_2)
+    %y_5 = gamma(%y_3, then = {
+      %y_4 = call json_real<X, J>(x, j, %a)
+      yield %y_4
+    }, else = {
+      yield defecto
+    })
+    %si_6 = u64.eq(%q_3, 3:u64<wrap>)
+    %si_7 = u64.eq(%q_3, 4:u64<wrap>)
+    %si_8 = bool.or(%si_6, %si_7)
+    %si_9 = f64.ge(%y_5, minimo)
+    %si_10 = bool.and(%si_8, %si_9)
+    %si_11 = f64.le(%y_5, maximo)
+    %si_12 = bool.and(%si_10, %si_11)
+    (%k_8, %v, %stx_9) = gamma(%si_12, then = {
+      yield (k, %y_5, stx)
+    }, else = {
+      (%a_2, %stx_2) = call ht_pon<TX, NOM>(tx, 0:u64<wrap>, nom, stx)
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 29:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, %a_2, %pal_2, %stx_2)
+      %si_13 = u64.eq(cual, 0:u64<wrap>)
+      (%k_7, %stx_8) = gamma(%si_13, then = {
+        %pal_3 = slice.sub(%pal, 29:u64<wrap>, 7:u64<wrap>)
+        (%k_3, %stx_4) = call ht_pon<TX, PAL>(tx, %k_2, %pal_3, %stx_3)
+        yield (%k_3, %stx_4)
+      }, else = {
+        %si_14 = u64.eq(cual, 1:u64<wrap>)
+        (%k_6, %stx_7) = gamma(%si_14, then = {
+          %pal_4 = slice.sub(%pal, 36:u64<wrap>, 9:u64<wrap>)
+          (%k_4, %stx_5) = call ht_pon<TX, PAL>(tx, %k_2, %pal_4, %stx_3)
+          yield (%k_4, %stx_5)
+        }, else = {
+          %pal_5 = slice.sub(%pal, 45:u64<wrap>, 6:u64<wrap>)
+          (%k_5, %stx_6) = call ht_pon<TX, PAL>(tx, %k_2, %pal_5, %stx_3)
+          yield (%k_5, %stx_6)
+        })
+        yield (%k_6, %stx_7)
+      })
+      yield (%k_7, defecto, %stx_8)
+    })
+    yield (%k_8, %v, %stx_9)
+  }, else = {
+    yield (k, defecto, stx)
+  })
+  return (%v_2, %k_9, %stx_10, %w0)
+}
+
+; --- Los tokens de una petición
+; Los tokens de los n bytes de tx, en tk. `suelto`: no es un chat, y lleva delante lo que el modelo pide que lleve todo texto.
+fn api_tokens<B, T, M, REC, TX, TK>(n: u64<wrap>, suelto: bool, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, srec: st<REC>, stx: st<TX>, stk: st<TK>, w: st<world>) -> (hay: u64<wrap>, k: u64<wrap>, srec': st<REC>, stx': st<TX>, stk': st<TK>, w': st<world>)
+where disjoint(B, T, M, REC, TX, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("el prompt es demasiado largo")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %si = u64.mul<wrap>(3:u64<wrap>, n)
+  %si_2 = u64.add<wrap>(%si, 17:u64<wrap>)
+  %si_3 = slice.len(tk)
+  %si_4 = u64.gt(%si_2, %si_3)
+  (%hay_4, %k_2, %srec_5, %stx_9, %stk_5, %w_5) = gamma(%si_4, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 28:u64<wrap>)
+    (%k, %stx_2) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_2, stx)
+    yield (0:u64<wrap>, %k, srec, %stx_2, stk, %w0)
+  }, else = {
+    %stx_5 = theta_while(max = 16:u64<wrap>, init = stx) |%i, %stx_3| {
+      %i_2 = u64.add<wrap>(n, %i)
+      %v = cast<u8<wrap>>(0:u64<wrap>)
+      %stx_4 = store<TX>(tx, %i_2, %v, %stx_3)
+      yield (continue = true, next_acc = %stx_4)
+    }
+    (%hay_3, %srec_4, %stx_8, %stk_4, %w_4) = gamma(suelto, then = {
+      (%hay, %srec_2, %stk_2, %w_2, %stx_6) = call tk_entrada<TX, B, T, M, REC, TK>(tx, n, b, t, m, rec, tk, srec, stk, %w0) lend(%stx_5)
+      yield (%hay, %srec_2, %stx_6, %stk_2, %w_2)
+    }, else = {
+      (%hay_2, %srec_3, %stk_3, %w_3, %stx_7) = call tk_codifica<TX, B, T, M, REC, TK>(tx, n, b, t, m, rec, tk, srec, stk, %w0) lend(%stx_5)
+      yield (%hay_2, %srec_3, %stx_7, %stk_3, %w_3)
+    })
+    yield (%hay_3, 0:u64<wrap>, %srec_4, %stx_8, %stk_4, %w_4)
+  })
+  return (%hay_4, %k_2, %srec_5, %stx_9, %stk_5, %w_5)
+}
+
+; Los de un chat. `otro` dice que la plantilla no es de las que hay aquí, o que lleva algo que no se sabe escribir igual, y `sis`, cuántos de los
+; primeros son las instrucciones de sistema: los que saldrían aunque el usuario dijera otra cosa.
+fn api_chat<X, J, F, RES, B, T, M, REC, TX, TK>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, f: slice<F, shr, u64<wrap>>, res: slice<RES, mut, u64<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sres: st<RES>, srec: st<REC>, stx: st<TX>, stk: st<TK>, w: st<world>) -> (hay: u64<wrap>, k: u64<wrap>, sis: u64<wrap>, otro: bool, sres': st<RES>, srec': st<REC>, stx': st<TX>, stk': st<TK>, w': st<world>)
+where disjoint(X, J, F, RES, B, T, M, REC, TX, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("messageschat_template_kwargsmessages: se espera una lista de mensajeschat_template_kwargs: se espera un objetoenable_thinkingreasoning_effortmessages: la plantilla de chat los rechaza: el contenido tiene que ser texto; los argumentos de una herramienta, un objeto; su respuesta tiene que decir de cuál es; y reasoning_effort es low, medium, high o xhighmessages: la plantilla de chat los rechaza: tiene que haber una pregunta del usuario; el mensaje de sistema, solo el primero y sin imágenes; y los papeles son system, user, assistant y tool, con su contenido en texto<|im_start|>user\n<|start|>user<|message|>")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 8:u64<wrap>)
+  %ms = call json_clave<X, J, PAL>(x, j, 0:u64<wrap>, %pal_2)
+  %bien = u64.ne(%ms, 0:u64<wrap>)
+  %bien_10 = gamma(%bien, then = {
+    %bien_2 = u64.mul<wrap>(2:u64<wrap>, %ms)
+    %bien_3 = cast<u64<wrap>>(j[%bien_2])
+    %bien_4 = u64.and(%bien_3, 255:u64<wrap>)
+    %bien_5 = u64.eq(%bien_4, 7:u64<wrap>)
+    %bien_9 = gamma(%bien_5, then = {
+      %bien_6 = call json_sigue<J>(j, %ms)
+      %bien_7 = u64.add<wrap>(%ms, 1:u64<wrap>)
+      %bien_8 = u64.gt(%bien_6, %bien_7)
+      yield %bien_8
+    }, else = {
+      yield false
+    })
+    yield %bien_9
+  }, else = {
+    yield false
+  })
+  %q = u64.add<wrap>(%ms, 1:u64<wrap>)
+  %fin = call json_sigue<J>(j, %ms)
+  (%bien_17, %q_5) = theta_while(max = %fin, init = (%bien_10, %q)) |%i, (%bien_11, %q_2)| {
+    %sigue = u64.lt(%q_2, %fin)
+    %sigue_2 = bool.and(%bien_11, %sigue)
+    (%bien_16, %q_4) = gamma(%sigue_2, then = {
+      %bien_12 = u64.mul<wrap>(2:u64<wrap>, %q_2)
+      %bien_13 = cast<u64<wrap>>(j[%bien_12])
+      %bien_14 = u64.and(%bien_13, 255:u64<wrap>)
+      %bien_15 = u64.eq(%bien_14, 8:u64<wrap>)
+      %q_3 = call json_sigue<J>(j, %q_2)
+      yield (%bien_15, %q_3)
+    }, else = {
+      yield (%bien_11, %q_2)
+    })
+    yield (continue = %sigue_2, next_bien_11 = %bien_16, next_q_2 = %q_4)
+  }
+  %pal_3 = slice.sub(%pal, 8:u64<wrap>, 20:u64<wrap>)
+  %op = call json_clave<X, J, PAL>(x, j, 0:u64<wrap>, %pal_3)
+  %hay_op = call pl_cierto<X, J>(x, j, %op)
+  %si = bool.not(%bien_17)
+  (%hay_7, %k_11, %sis_11, %otro_10, %sres_10, %srec_10, %stx_23, %stk_15, %w_13) = gamma(%si, then = {
+    %pal_4 = slice.sub(%pal, 28:u64<wrap>, 41:u64<wrap>)
+    (%k, %stx_2) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_4, stx)
+    yield (0:u64<wrap>, %k, 0:u64<wrap>, false, sres, srec, %stx_2, stk, %w0)
+  }, else = {
+    %si_6 = gamma(%hay_op, then = {
+      %si_2 = u64.mul<wrap>(2:u64<wrap>, %op)
+      %si_3 = cast<u64<wrap>>(j[%si_2])
+      %si_4 = u64.and(%si_3, 255:u64<wrap>)
+      %si_5 = u64.ne(%si_4, 8:u64<wrap>)
+      yield %si_5
+    }, else = {
+      yield false
+    })
+    (%hay_6, %k_10, %sis_10, %otro_9, %sres_9, %srec_9, %stx_22, %stk_14, %w_12) = gamma(%si_6, then = {
+      %pal_5 = slice.sub(%pal, 69:u64<wrap>, 41:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_5, stx)
+      yield (0:u64<wrap>, %k_2, 0:u64<wrap>, false, sres, srec, %stx_3, stk, %w0)
+    }, else = {
+      %otro = cast<u64<wrap>>(f[7:u64<wrap>])
+      %otro_2 = u64.eq(%otro, 0:u64<wrap>)
+      %a = u64.add<wrap>(%op, 1:u64<wrap>)
+      %z = call json_sigue<J>(j, %op)
+      (%otro_6, %piensa_10, %a_6) = theta_while(max = %z, init = (%otro_2, 0:u64<wrap>, %a)) |%i_2, (%otro_3, %piensa, %a_2)| {
+        %sigue_3 = u64.lt(%a_2, %z)
+        %sigue_4 = bool.and(%hay_op, %sigue_3)
+        %sigue_7 = gamma(%sigue_4, then = {
+          %sigue_5 = cast<u64<wrap>>(f[7:u64<wrap>])
+          %sigue_6 = u64.eq(%sigue_5, 1:u64<wrap>)
+          yield %sigue_6
+        }, else = {
+          yield false
+        })
+        (%otro_5, %piensa_9, %a_5) = gamma(%sigue_7, then = {
+          %pal_6 = slice.sub(%pal, 110:u64<wrap>, 15:u64<wrap>)
+          %si_7 = call json_es<X, J, PAL>(x, j, %a_2, %pal_6)
+          (%otro_4, %piensa_8) = gamma(%si_7, then = {
+            %piensa_2 = u64.mul<wrap>(2:u64<wrap>, %a_2)
+            %piensa_3 = u64.add<wrap>(%piensa_2, 2:u64<wrap>)
+            %piensa_4 = cast<u64<wrap>>(j[%piensa_3])
+            %piensa_5 = u64.and(%piensa_4, 255:u64<wrap>)
+            %piensa_6 = u64.eq(%piensa_5, 2:u64<wrap>)
+            %piensa_7 = select(%piensa_6, 1:u64<wrap>, 0:u64<wrap>)
+            yield (%otro_3, %piensa_7)
+          }, else = {
+            yield (true, %piensa)
+          })
+          %a_3 = u64.add<wrap>(%a_2, 1:u64<wrap>)
+          %a_4 = call json_sigue<J>(j, %a_3)
+          yield (%otro_4, %piensa_8, %a_4)
+        }, else = {
+          yield (%otro_3, %piensa, %a_2)
+        })
+        yield (continue = %sigue_7, next_otro_3 = %otro_5, next_piensa = %piensa_9, next_a_2 = %a_5)
+      }
+      %si_8 = bool.not(%otro_6)
+      (%hay_5, %k_9, %sis_9, %otro_8, %sres_8, %srec_8, %stx_21, %stk_13, %w_11) = gamma(%si_8, then = {
+        %si_9 = cast<u64<wrap>>(f[7:u64<wrap>])
+        %si_10 = u64.eq(%si_9, 1:u64<wrap>)
+        (%sres_4, %stx_6, %w_4) = gamma(%si_10, then = {
+          (%stx_4, %sres_2, %w_2) = call pl_qwen35<X, J, TX, RES>(x, j, %ms, %piensa_10, tx, res, stx, sres, %w0)
+          yield (%sres_2, %stx_4, %w_2)
+        }, else = {
+          %a_7 = select(%hay_op, %op, 0:u64<wrap>)
+          %pal_7 = slice.sub(%pal, 125:u64<wrap>, 16:u64<wrap>)
+          %a_8 = call json_clave<X, J, PAL>(x, j, 0:u64<wrap>, %pal_7)
+          %a_9 = cast<u64<wrap>>(f[24:u64<wrap>])
+          (%stx_5, %sres_3, %w_3) = call pl_glimmer<X, J, TX, RES>(x, j, %ms, %a_7, %a_8, %a_9, tx, res, stx, sres, %w0)
+          yield (%sres_3, %stx_5, %w_3)
+        })
+        (%n, %sres_5) = load<RES>(res, 0:u64<wrap>, %sres_4)
+        (%falla, %sres_6) = load<RES>(res, 1:u64<wrap>, %sres_5)
+        (%s, %sres_7) = load<RES>(res, 2:u64<wrap>, %sres_6)
+        %otro_7 = u64.eq(%falla, 2:u64<wrap>)
+        %si_11 = u64.eq(%falla, 1:u64<wrap>)
+        %si_14 = gamma(%si_11, then = {
+          %si_12 = cast<u64<wrap>>(f[7:u64<wrap>])
+          %si_13 = u64.eq(%si_12, 2:u64<wrap>)
+          yield %si_13
+        }, else = {
+          yield false
+        })
+        (%hay_4, %k_8, %sis_8, %srec_7, %stx_20, %stk_12, %w_10) = gamma(%si_14, then = {
+          %pal_8 = slice.sub(%pal, 141:u64<wrap>, 213:u64<wrap>)
+          (%k_3, %stx_7) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_8, %stx_6)
+          yield (0:u64<wrap>, %k_3, 0:u64<wrap>, srec, %stx_7, stk, %w_4)
+        }, else = {
+          %si_15 = u64.eq(%falla, 1:u64<wrap>)
+          (%hay_3, %k_7, %sis_7, %srec_6, %stx_19, %stk_11, %w_9) = gamma(%si_15, then = {
+            %pal_9 = slice.sub(%pal, 354:u64<wrap>, 217:u64<wrap>)
+            (%k_4, %stx_8) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_9, %stx_6)
+            yield (0:u64<wrap>, %k_4, 0:u64<wrap>, srec, %stx_8, stk, %w_4)
+          }, else = {
+            %si_16 = u64.eq(%falla, 0:u64<wrap>)
+            (%hay_2, %k_6, %sis_6, %srec_5, %stx_18, %stk_10, %w_8) = gamma(%si_16, then = {
+              (%hay, %k_5, %srec_2, %stx_9, %stk_2, %w_5) = call api_tokens<B, T, M, REC, TX, TK>(%n, false, b, t, m, rec, tx, tk, srec, %stx_6, stk, %w_4)
+              %si_17 = u64.eq(%k_5, 0:u64<wrap>)
+              %si_18 = u64.ne(%s, 0:u64<wrap>)
+              %si_19 = bool.and(%si_17, %si_18)
+              %si_22 = gamma(%si_19, then = {
+                %si_20 = cast<u64<wrap>>(f[9:u64<wrap>])
+                %si_21 = u64.ne(%si_20, 0:u64<wrap>)
+                yield %si_21
+              }, else = {
+                yield false
+              })
+              (%sis_5, %srec_4, %stx_17, %stk_9, %w_7) = gamma(%si_22, then = {
+                ; Hasta donde empieza lo que dice el usuario. Su primera letra puede juntarse con el salto de antes.
+                %si_23 = cast<u64<wrap>>(f[7:u64<wrap>])
+                %si_24 = u64.eq(%si_23, 1:u64<wrap>)
+                (%l_7, %stx_12) = gamma(%si_24, then = {
+                  %a_10 = u64.add<wrap>(%s, 17:u64<wrap>)
+                  %pal_10 = slice.sub(%pal, 571:u64<wrap>, 17:u64<wrap>)
+                  (%l, %stx_10) = call ht_es<TX, PAL>(tx, %s, %a_10, %pal_10) lend(%stx_9)
+                  %l_2 = select(%l, 17:u64<wrap>, 12:u64<wrap>)
+                  %l_3 = u64.add<wrap>(%s, %l_2)
+                  yield (%l_3, %stx_10)
+                }, else = {
+                  %a_11 = u64.add<wrap>(%s, 24:u64<wrap>)
+                  %pal_11 = slice.sub(%pal, 588:u64<wrap>, 24:u64<wrap>)
+                  (%l_4, %stx_11) = call ht_es<TX, PAL>(tx, %s, %a_11, %pal_11) lend(%stx_9)
+                  %l_5 = select(%l_4, 24:u64<wrap>, 9:u64<wrap>)
+                  %l_6 = u64.add<wrap>(%s, %l_5)
+                  yield (%l_6, %stx_11)
+                })
+                %stx_15 = theta_while(max = 16:u64<wrap>, init = %stx_12) |%i_3, %stx_13| {
+                  %i_4 = u64.add<wrap>(%l_7, %i_3)
+                  %v = cast<u8<wrap>>(0:u64<wrap>)
+                  %stx_14 = store<TX>(tx, %i_4, %v, %stx_13)
+                  yield (continue = true, next_acc = %stx_14)
+                }
+                %v_2 = slice.len(tk)
+                %v_3 = u64.sub<wrap>(%v_2, %hay)
+                %z_2 = slice.sub(tk, %hay, %v_3)
+                (%n2, %srec_3, %stk_3, %w_6, %stx_16) = call tk_codifica<TX, B, T, M, REC, TK>(tx, %l_7, b, t, m, rec, %z_2, %srec_2, %stk_2, %w_5) lend(%stx_15)
+                (%sis_4, %stk_8) = theta_while(max = %n2, init = (0:u64<wrap>, %stk_3)) |%i_5, (%sis, %stk_4)| {
+                  %sigue_8 = u64.lt(%sis, %n2)
+                  %sigue_9 = u64.lt(%sis, %hay)
+                  %sigue_10 = bool.and(%sigue_8, %sigue_9)
+                  (%sigue_17, %stk_7) = gamma(%sigue_10, then = {
+                    (%sigue_12, %stk_5) = load<TK>(tk, %sis, %stk_4)
+                    %sigue_11 = cast<u64<wrap>>(%sigue_12)
+                    %sigue_13 = u64.add<wrap>(%hay, %sis)
+                    (%sigue_15, %stk_6) = load<TK>(tk, %sigue_13, %stk_5)
+                    %sigue_14 = cast<u64<wrap>>(%sigue_15)
+                    %sigue_16 = u64.eq(%sigue_11, %sigue_14)
+                    yield (%sigue_16, %stk_6)
+                  }, else = {
+                    yield (false, %stk_4)
+                  })
+                  %sis_3 = gamma(%sigue_17, then = {
+                    %sis_2 = u64.add<wrap>(%sis, 1:u64<wrap>)
+                    yield %sis_2
+                  }, else = {
+                    yield %sis
+                  })
+                  yield (continue = %sigue_17, next_sis = %sis_3, next_stk_4 = %stk_7)
+                }
+                yield (%sis_4, %srec_3, %stx_16, %stk_8, %w_6)
+              }, else = {
+                yield (0:u64<wrap>, %srec_2, %stx_9, %stk_2, %w_5)
+              })
+              yield (%hay, %k_5, %sis_5, %srec_4, %stx_17, %stk_9, %w_7)
+            }, else = {
+              yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, srec, %stx_6, stk, %w_4)
+            })
+            yield (%hay_2, %k_6, %sis_6, %srec_5, %stx_18, %stk_10, %w_8)
+          })
+          yield (%hay_3, %k_7, %sis_7, %srec_6, %stx_19, %stk_11, %w_9)
+        })
+        yield (%hay_4, %k_8, %sis_8, %otro_7, %sres_7, %srec_7, %stx_20, %stk_12, %w_10)
+      }, else = {
+        yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, %otro_6, sres, srec, stx, stk, %w0)
+      })
+      yield (%hay_5, %k_9, %sis_9, %otro_8, %sres_8, %srec_8, %stx_21, %stk_13, %w_11)
+    })
+    yield (%hay_6, %k_10, %sis_10, %otro_9, %sres_9, %srec_9, %stx_22, %stk_14, %w_12)
+  })
+  return (%hay_7, %k_11, %sis_11, %otro_10, %sres_10, %srec_10, %stx_23, %stk_15, %w_13)
+}
+
+; Los de `prompt`: un texto o una lista de tokens.
+fn api_prompt<X, J, B, T, M, REC, TX, TK>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, voc: u64<wrap>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, srec: st<REC>, stx: st<TX>, stk: st<TK>, w: st<world>) -> (hay: u64<wrap>, k: u64<wrap>, srec': st<REC>, stx': st<TX>, stk': st<TK>, w': st<world>)
+where disjoint(X, J, B, T, M, REC, TX, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("promptprompt: hay medio carácter UTF-16 sueltoprompt: se espera un texto o una lista de tokens del vocabulario")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 6:u64<wrap>)
+  %p = call json_clave<X, J, PAL>(x, j, 0:u64<wrap>, %pal_2)
+  %q = u64.mul<wrap>(2:u64<wrap>, %p)
+  %q_2 = cast<u64<wrap>>(j[%q])
+  %q_3 = u64.and(%q_2, 255:u64<wrap>)
+  %bien = u64.ne(%p, 0:u64<wrap>)
+  %bien_2 = u64.ge(%q_3, 5:u64<wrap>)
+  %bien_3 = bool.and(%bien, %bien_2)
+  %bien_4 = u64.le(%q_3, 7:u64<wrap>)
+  %bien_5 = bool.and(%bien_3, %bien_4)
+  %si = u64.lt(%q_3, 7:u64<wrap>)
+  %si_2 = bool.and(%bien_5, %si)
+  (%hay_8, %k_4, %bien_15, %srec_4, %stx_6, %stk_9, %w_4) = gamma(%si_2, then = {
+    (%n, %mal, %stx_2) = call json_texto<X, J, TX>(x, j, %p, tx, 0:u64<wrap>, stx)
+    %si_3 = u64.ne(%mal, 0:u64<wrap>)
+    (%hay_2, %k_3, %srec_3, %stx_5, %stk_3, %w_3) = gamma(%si_3, then = {
+      %pal_3 = slice.sub(%pal, 6:u64<wrap>, 41:u64<wrap>)
+      (%k, %stx_3) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_3, %stx_2)
+      yield (0:u64<wrap>, %k, srec, %stx_3, stk, %w0)
+    }, else = {
+      (%hay, %k_2, %srec_2, %stx_4, %stk_2, %w_2) = call api_tokens<B, T, M, REC, TX, TK>(%n, true, b, t, m, rec, tx, tk, srec, %stx_2, stk, %w0)
+      yield (%hay, %k_2, %srec_2, %stx_4, %stk_2, %w_2)
+    })
+    yield (%hay_2, %k_3, %bien_5, %srec_3, %stx_5, %stk_3, %w_3)
+  }, else = {
+    (%hay_7, %bien_14, %stk_8) = gamma(%bien_5, then = {
+      %a = u64.add<wrap>(%p, 1:u64<wrap>)
+      %z = call json_sigue<J>(j, %p)
+      %bien_6 = u64.sub<wrap>(%z, %a)
+      %bien_7 = slice.len(tk)
+      %bien_8 = u64.le(%bien_6, %bien_7)
+      (%hay_6, %bien_13, %a_5, %stk_7) = theta_while(max = %z, init = (0:u64<wrap>, %bien_8, %a, stk)) |%i, (%hay_3, %bien_9, %a_2, %stk_4)| {
+        %sigue = u64.lt(%a_2, %z)
+        %sigue_2 = bool.and(%bien_9, %sigue)
+        (%hay_5, %bien_12, %a_4, %stk_6) = gamma(%sigue_2, then = {
+          (%v, %es) = call json_entero<X, J>(x, j, %a_2)
+          %bien_10 = u64.lt(%v, voc)
+          %bien_11 = bool.and(%es, %bien_10)
+          %v_2 = cast<u32<wrap>>(%v)
+          %stk_5 = store<TK>(tk, %hay_3, %v_2, %stk_4)
+          %hay_4 = u64.add<wrap>(%hay_3, 1:u64<wrap>)
+          %a_3 = u64.add<wrap>(%a_2, 1:u64<wrap>)
+          yield (%hay_4, %bien_11, %a_3, %stk_5)
+        }, else = {
+          yield (%hay_3, %bien_9, %a_2, %stk_4)
+        })
+        yield (continue = %sigue_2, next_hay_3 = %hay_5, next_bien_9 = %bien_12, next_a_2 = %a_4, next_stk_4 = %stk_6)
+      }
+      yield (%hay_6, %bien_13, %stk_7)
+    }, else = {
+      yield (0:u64<wrap>, %bien_5, stk)
+    })
+    yield (%hay_7, 0:u64<wrap>, %bien_14, srec, stx, %stk_8, %w0)
+  })
+  %si_4 = bool.not(%bien_15)
+  (%k_6, %stx_8) = gamma(%si_4, then = {
+    %pal_4 = slice.sub(%pal, 47:u64<wrap>, 64:u64<wrap>)
+    (%k_5, %stx_7) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_4, %stx_6)
+    yield (%k_5, %stx_7)
+  }, else = {
+    yield (%k_4, %stx_6)
+  })
+  return (%hay_8, %k_6, %srec_4, %stx_8, %stk_9, %w_4)
+}
+
+; --- Lo que se escribe
+; Un identificador que no se repite.
+fn api_azar<>(v: u64<wrap>) -> (r: u64<wrap>)
+{
+  %a = u64.shr<wrap>(v, 30:u64<wrap>)
+  %a_2 = u64.xor(v, %a)
+  %a_3 = u64.mul<wrap>(%a_2, 13787848793156543929:u64<wrap>)
+  %b = u64.shr<wrap>(%a_3, 27:u64<wrap>)
+  %b_2 = u64.xor(%a_3, %b)
+  %b_3 = u64.mul<wrap>(%b_2, 10723151780598845931:u64<wrap>)
+  %r = u64.shr<wrap>(%b_3, 31:u64<wrap>)
+  %r_2 = u64.xor(%b_3, %r)
+  return (%r_2)
+}
+
+; Un aviso para quien calcula.
+fn api_avisa<Z, F>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, que: u64<wrap>, c: u64<wrap>, sz: st<Z>) -> (sz': st<Z>)
+where disjoint(Z, F)
+{
+  %g = cast<u64<wrap>>(f[0:u64<wrap>])
+  %g_2 = u64.mul<wrap>(%g, 32:u64<wrap>)
+  %n = u64.add<wrap>(%g_2, 5:u64<wrap>)
+  (%n_2, %sz_2) = load<Z>(z, %n, sz)
+  %i = u64.add<wrap>(%g_2, 64:u64<wrap>)
+  %i_2 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+  %i_3 = u64.add<wrap>(%i, %i_2)
+  %sz_3 = store<Z>(z, %i_3, que, %sz_2)
+  %i_4 = u64.add<wrap>(%g_2, 64:u64<wrap>)
+  %i_5 = u64.mul<wrap>(2:u64<wrap>, %n_2)
+  %i_6 = u64.add<wrap>(%i_4, %i_5)
+  %i_7 = u64.add<wrap>(%i_6, 1:u64<wrap>)
+  %sz_4 = store<Z>(z, %i_7, c, %sz_3)
+  %i_8 = u64.add<wrap>(%g_2, 5:u64<wrap>)
+  %v = u64.add<wrap>(%n_2, 1:u64<wrap>)
+  %sz_5 = store<Z>(z, %i_8, %v, %sz_4)
+  return (%sz_5)
+}
+
+; Pone la cabecera delante de los n bytes que ya hay en sa a 512 del principio de la conexión, y los junta. El cuerpo entero medirá `total`.
+fn api_responde<Z, F, SA>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, sa: slice<SA, mut, u8<wrap>>, c: u64<wrap>, n: u64<wrap>, total: u64<wrap>, cod: u64<wrap>, ahora: u64<wrap>, sz: st<Z>, ssa: st<SA>, w: st<world>) -> (sz': st<Z>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, F, SA)
+{
+  (%pal, %tpal) = region.bytes<PAL>("Content-Type: application/json\r\nContent-Length: \r\nRetry-After: 1\r\nConnection: close\r\n\r\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+  %s0_2 = u64.mul<wrap>(c, %s0)
+  %a = cast<u64<wrap>>(f[0:u64<wrap>])
+  %a_2 = u64.mul<wrap>(%a, 32:u64<wrap>)
+  %a_3 = u64.add<wrap>(%a_2, 2:u64<wrap>)
+  (%a_4, %sz_2) = load<Z>(z, %a_3, sz)
+  %a_5 = u64.add<wrap>(ahora, %a_4)
+  %a_6 = u64.div<wrap>(%a_5, 1000000000:u64<wrap>)
+  (%q, %ssa_2, %w_2) = call http_estado<SA>(sa, %s0_2, cod, %a_6, ssa, %w0)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 48:u64<wrap>)
+  (%a_7, %ssa_3) = call ht_pon<SA, PAL>(sa, %q, %pal_2, %ssa_2)
+  (%q_2, %ssa_4) = call ht_num<SA>(sa, %a_7, total, %ssa_3)
+  %si = u64.eq(cod, 503:u64<wrap>)
+  (%q_4, %ssa_6) = gamma(%si, then = {
+    %pal_3 = slice.sub(%pal, 48:u64<wrap>, 16:u64<wrap>)
+    (%q_3, %ssa_5) = call ht_pon<SA, PAL>(sa, %q_2, %pal_3, %ssa_4)
+    yield (%q_3, %ssa_5)
+  }, else = {
+    yield (%q_2, %ssa_4)
+  })
+  %si_2 = u64.add<wrap>(%o, 7:u64<wrap>)
+  (%si_3, %sz_3) = load<Z>(z, %si_2, %sz_2)
+  %si_4 = u64.and(%si_3, 16:u64<wrap>)
+  %si_5 = u64.eq(%si_4, 0:u64<wrap>)
+  (%q_6, %ssa_8) = gamma(%si_5, then = {
+    %pal_4 = slice.sub(%pal, 64:u64<wrap>, 19:u64<wrap>)
+    (%q_5, %ssa_7) = call ht_pon<SA, PAL>(sa, %q_4, %pal_4, %ssa_6)
+    yield (%q_5, %ssa_7)
+  }, else = {
+    yield (%q_4, %ssa_6)
+  })
+  %pal_5 = slice.sub(%pal, 83:u64<wrap>, 4:u64<wrap>)
+  (%q_7, %ssa_9) = call ht_pon<SA, PAL>(sa, %q_6, %pal_5, %ssa_8)
+  %ssa_13 = theta_while(max = n, init = %ssa_9) |%i, %ssa_10| {
+    %i_2 = u64.add<wrap>(%q_7, %i)
+    %v = u64.add<wrap>(%s0_2, 512:u64<wrap>)
+    %v_2 = u64.add<wrap>(%v, %i)
+    (%v_4, %ssa_11) = load<SA>(sa, %v_2, %ssa_10)
+    %v_3 = cast<u64<wrap>>(%v_4)
+    %v_5 = cast<u8<wrap>>(%v_3)
+    %ssa_12 = store<SA>(sa, %i_2, %v_5, %ssa_11)
+    yield (continue = true, next_acc = %ssa_12)
+  }
+  %i_3 = u64.add<wrap>(%o, 5:u64<wrap>)
+  %sz_4 = store<Z>(z, %i_3, 0:u64<wrap>, %sz_3)
+  %i_4 = u64.add<wrap>(%o, 6:u64<wrap>)
+  %v_6 = u64.add<wrap>(%q_7, n)
+  %v_7 = u64.sub<wrap>(%v_6, %s0_2)
+  %sz_5 = store<Z>(z, %i_4, %v_7, %sz_4)
+  %i_5 = u64.add<wrap>(%o, 8:u64<wrap>)
+  %v_8 = cast<u64<wrap>>(f[21:u64<wrap>])
+  %v_9 = u64.add<wrap>(ahora, %v_8)
+  %sz_6 = store<Z>(z, %i_5, %v_9, %sz_5)
+  return (%sz_6, %ssa_13, %w_2)
+}
+
+; {"error": {"message": ..., "code": ...}}, con los k bytes de tx.
+fn api_dice_error<SA, TX>(sa: slice<SA, mut, u8<wrap>>, q: u64<wrap>, tx: slice<TX, shr, u8<wrap>>, k: u64<wrap>, cod: u64<wrap>, ssa: st<SA>, w: st<world>) -> (q2: u64<wrap>, ssa': st<SA>, w': st<world>)
+where disjoint(SA, TX)
+{
+  (%pal, %tpal) = region.bytes<PAL>("{\"error\": {\"message\": , \"code\": }}")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 22:u64<wrap>)
+  (%a, %ssa_2) = call ht_pon<SA, PAL>(sa, q, %pal_2, ssa)
+  (%q_2, %ssa_3) = call json_cita<TX, SA>(tx, 0:u64<wrap>, k, sa, %a, %ssa_2)
+  %pal_3 = slice.sub(%pal, 22:u64<wrap>, 10:u64<wrap>)
+  (%a_2, %ssa_4) = call ht_pon<SA, PAL>(sa, %q_2, %pal_3, %ssa_3)
+  (%q_3, %ssa_5) = call ht_num<SA>(sa, %a_2, cod, %ssa_4)
+  %pal_4 = slice.sub(%pal, 32:u64<wrap>, 2:u64<wrap>)
+  (%q2, %ssa_6) = call ht_pon<SA, PAL>(sa, %q_3, %pal_4, %ssa_5)
+  return (%q2, %ssa_6, %w0)
+}
+
+; Rechaza la petición, y se cierra: puede quedar cuerpo sin leer.
+fn api_error<Z, F, SA, TX>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, sa: slice<SA, mut, u8<wrap>>, tx: slice<TX, shr, u8<wrap>>, c: u64<wrap>, k: u64<wrap>, cod: u64<wrap>, ahora: u64<wrap>, sz: st<Z>, ssa: st<SA>, w: st<world>) -> (sz': st<Z>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, F, SA, TX)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %d = cast<u64<wrap>>(f[4:u64<wrap>])
+  %d_2 = u64.mul<wrap>(c, %d)
+  %d_3 = u64.add<wrap>(%d_2, 512:u64<wrap>)
+  (%q, %ssa_2, %w_2) = call api_dice_error<SA, TX>(sa, %d_3, tx, k, cod, ssa, w)
+  %falta = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%falta_2, %sz_2) = load<Z>(z, %falta, sz)
+  %falta_3 = u64.lt(%falta_2, 2:u64<wrap>)
+  (%falta_12, %sz_6) = gamma(%falta_3, then = {
+    yield (true, %sz_2)
+  }, else = {
+    %falta_4 = u64.add<wrap>(%o, 2:u64<wrap>)
+    (%falta_5, %sz_3) = load<Z>(z, %falta_4, %sz_2)
+    %falta_6 = u64.add<wrap>(%o, 3:u64<wrap>)
+    (%falta_7, %sz_4) = load<Z>(z, %falta_6, %sz_3)
+    %falta_8 = u64.add<wrap>(%o, 4:u64<wrap>)
+    (%falta_9, %sz_5) = load<Z>(z, %falta_8, %sz_4)
+    %falta_10 = u64.add<wrap>(%falta_7, %falta_9)
+    %falta_11 = u64.lt(%falta_5, %falta_10)
+    yield (%falta_11, %sz_5)
+  })
+  %i = u64.add<wrap>(%o, 7:u64<wrap>)
+  %v = select(%falta_12, 32:u64<wrap>, 0:u64<wrap>)
+  %sz_7 = store<Z>(z, %i, %v, %sz_6)
+  %i_2 = u64.add<wrap>(%o, 0:u64<wrap>)
+  %sz_8 = store<Z>(z, %i_2, 5:u64<wrap>, %sz_7)
+  %a = u64.sub<wrap>(%q, %d_3)
+  %a_2 = u64.sub<wrap>(%q, %d_3)
+  (%sz_9, %ssa_3, %w_3) = call api_responde<Z, F, SA>(z, f, sa, c, %a, %a_2, cod, ahora, %sz_8, %ssa_2, %w_2)
+  return (%sz_9, %ssa_3, %w_3)
+}
+
+; El principio de una respuesta o de un trozo de ella, hasta la lista de `choices`.
+fn api_inicio<Z, SA, NOM>(z: slice<Z, shr, u64<wrap>>, sa: slice<SA, mut, u8<wrap>>, nom: slice<NOM, shr, u8<wrap>>, o: u64<wrap>, q: u64<wrap>, trozo: bool, ssa: st<SA>, w: st<world>) -> (q2: u64<wrap>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, SA, NOM)
+{
+  (%pal, %tpal) = region.bytes<PAL>("{\"id\": \"chatcmpl-\", \"created\": , \"model\": , \"object\": \"chat.completion.chunk\", \"choices\": [, \"object\": \"chat.completion\", \"choices\": [, \"object\": \"text_completion\", \"choices\": [")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %chat = u64.add<wrap>(o, 7:u64<wrap>)
+  %chat_2 = cast<u64<wrap>>(z[%chat])
+  %chat_3 = u64.and(%chat_2, 1:u64<wrap>)
+  %chat_4 = u64.ne(%chat_3, 0:u64<wrap>)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 8:u64<wrap>)
+  (%q_2, %ssa_2) = call ht_pon<SA, PAL>(sa, q, %pal_2, ssa)
+  (%q_5, %ssa_5) = gamma(%chat_4, then = {
+    %pal_3 = slice.sub(%pal, 8:u64<wrap>, 9:u64<wrap>)
+    (%q_3, %ssa_3) = call ht_pon<SA, PAL>(sa, %q_2, %pal_3, %ssa_2)
+    yield (%q_3, %ssa_3)
+  }, else = {
+    %pal_4 = slice.sub(%pal, 12:u64<wrap>, 5:u64<wrap>)
+    (%q_4, %ssa_4) = call ht_pon<SA, PAL>(sa, %q_2, %pal_4, %ssa_2)
+    yield (%q_4, %ssa_4)
+  })
+  %a = u64.add<wrap>(o, 14:u64<wrap>)
+  %a_2 = cast<u64<wrap>>(z[%a])
+  (%a_3, %ssa_6) = call ht_hex<SA>(sa, %q_5, %a_2, %ssa_5)
+  %a_4 = u64.add<wrap>(o, 15:u64<wrap>)
+  %a_5 = cast<u64<wrap>>(z[%a_4])
+  (%q_6, %ssa_7) = call ht_hex<SA>(sa, %a_3, %a_5, %ssa_6)
+  %pal_5 = slice.sub(%pal, 17:u64<wrap>, 14:u64<wrap>)
+  (%a_6, %ssa_8) = call ht_pon<SA, PAL>(sa, %q_6, %pal_5, %ssa_7)
+  %a_7 = u64.add<wrap>(o, 16:u64<wrap>)
+  %a_8 = cast<u64<wrap>>(z[%a_7])
+  (%q_7, %ssa_9) = call ht_num<SA>(sa, %a_6, %a_8, %ssa_8)
+  %pal_6 = slice.sub(%pal, 31:u64<wrap>, 11:u64<wrap>)
+  (%a_9, %ssa_10) = call ht_pon<SA, PAL>(sa, %q_7, %pal_6, %ssa_9)
+  (%q_8, %ssa_11) = call ht_pon<SA, NOM>(sa, %a_9, nom, %ssa_10)
+  %si = bool.and(%chat_4, trozo)
+  (%q_13, %ssa_16) = gamma(%si, then = {
+    %pal_7 = slice.sub(%pal, 42:u64<wrap>, 49:u64<wrap>)
+    (%q_9, %ssa_12) = call ht_pon<SA, PAL>(sa, %q_8, %pal_7, %ssa_11)
+    yield (%q_9, %ssa_12)
+  }, else = {
+    (%q_12, %ssa_15) = gamma(%chat_4, then = {
+      %pal_8 = slice.sub(%pal, 91:u64<wrap>, 43:u64<wrap>)
+      (%q_10, %ssa_13) = call ht_pon<SA, PAL>(sa, %q_8, %pal_8, %ssa_11)
+      yield (%q_10, %ssa_13)
+    }, else = {
+      %pal_9 = slice.sub(%pal, 134:u64<wrap>, 43:u64<wrap>)
+      (%q_11, %ssa_14) = call ht_pon<SA, PAL>(sa, %q_8, %pal_9, %ssa_11)
+      yield (%q_11, %ssa_14)
+    })
+    yield (%q_12, %ssa_15)
+  })
+  return (%q_13, %ssa_16, %w0)
+}
+
+; Cierra la lista y dice los tokens gastados, si `uso`, y cierra el objeto.
+fn api_usos<Z, F, SA>(z: slice<Z, shr, u64<wrap>>, f: slice<F, shr, u64<wrap>>, sa: slice<SA, mut, u8<wrap>>, o: u64<wrap>, q: u64<wrap>, uso: bool, ssa: st<SA>, w: st<world>) -> (q2: u64<wrap>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, F, SA)
+{
+  (%pal, %tpal) = region.bytes<PAL>("], \"usage\": {\"prompt_tokens\": , \"completion_tokens\": , \"total_tokens\": , \"prompt_tokens_details\": {\"cached_tokens\": }")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 1:u64<wrap>)
+  (%q_2, %ssa_2) = call ht_pon<SA, PAL>(sa, q, %pal_2, ssa)
+  (%q_10, %ssa_14) = gamma(uso, then = {
+    %pal_3 = slice.sub(%pal, 1:u64<wrap>, 29:u64<wrap>)
+    (%a, %ssa_3) = call ht_pon<SA, PAL>(sa, %q_2, %pal_3, %ssa_2)
+    %a_2 = u64.add<wrap>(o, 9:u64<wrap>)
+    %a_3 = cast<u64<wrap>>(z[%a_2])
+    (%q_3, %ssa_4) = call ht_num<SA>(sa, %a, %a_3, %ssa_3)
+    %pal_4 = slice.sub(%pal, 30:u64<wrap>, 23:u64<wrap>)
+    (%a_4, %ssa_5) = call ht_pon<SA, PAL>(sa, %q_3, %pal_4, %ssa_4)
+    %a_5 = u64.add<wrap>(o, 11:u64<wrap>)
+    %a_6 = cast<u64<wrap>>(z[%a_5])
+    (%q_4, %ssa_6) = call ht_num<SA>(sa, %a_4, %a_6, %ssa_5)
+    %pal_5 = slice.sub(%pal, 53:u64<wrap>, 18:u64<wrap>)
+    (%a_7, %ssa_7) = call ht_pon<SA, PAL>(sa, %q_4, %pal_5, %ssa_6)
+    %a_8 = u64.add<wrap>(o, 9:u64<wrap>)
+    %a_9 = cast<u64<wrap>>(z[%a_8])
+    %a_10 = u64.add<wrap>(o, 11:u64<wrap>)
+    %a_11 = cast<u64<wrap>>(z[%a_10])
+    %a_12 = u64.add<wrap>(%a_9, %a_11)
+    (%q_5, %ssa_8) = call ht_num<SA>(sa, %a_7, %a_12, %ssa_7)
+    %si = cast<u64<wrap>>(f[10:u64<wrap>])
+    %si_2 = u64.ne(%si, 0:u64<wrap>)
+    (%q_8, %ssa_12) = gamma(%si_2, then = {
+      %pal_6 = slice.sub(%pal, 71:u64<wrap>, 45:u64<wrap>)
+      (%a_13, %ssa_9) = call ht_pon<SA, PAL>(sa, %q_5, %pal_6, %ssa_8)
+      %a_14 = u64.add<wrap>(o, 17:u64<wrap>)
+      %a_15 = cast<u64<wrap>>(z[%a_14])
+      (%q_6, %ssa_10) = call ht_num<SA>(sa, %a_13, %a_15, %ssa_9)
+      %pal_7 = slice.sub(%pal, 116:u64<wrap>, 1:u64<wrap>)
+      (%q_7, %ssa_11) = call ht_pon<SA, PAL>(sa, %q_6, %pal_7, %ssa_10)
+      yield (%q_7, %ssa_11)
+    }, else = {
+      yield (%q_5, %ssa_8)
+    })
+    %pal_8 = slice.sub(%pal, 116:u64<wrap>, 1:u64<wrap>)
+    (%q_9, %ssa_13) = call ht_pon<SA, PAL>(sa, %q_8, %pal_8, %ssa_12)
+    yield (%q_9, %ssa_13)
+  }, else = {
+    yield (%q_2, %ssa_2)
+  })
+  %pal_9 = slice.sub(%pal, 116:u64<wrap>, 1:u64<wrap>)
+  (%q2, %ssa_15) = call ht_pon<SA, PAL>(sa, %q_10, %pal_9, %ssa_14)
+  return (%q2, %ssa_15, %w0)
+}
+
+; Lo que va detrás del texto: su comilla y por qué acaba, o null.
+fn api_motivo<SA>(sa: slice<SA, mut, u8<wrap>>, q: u64<wrap>, chat: bool, fin: u64<wrap>, ssa: st<SA>, w: st<world>) -> (q2: u64<wrap>, ssa': st<SA>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("\"}, \"finish_reason\": \"stop\"}\"length\"}null}")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 1:u64<wrap>)
+  (%q_2, %ssa_2) = call ht_pon<SA, PAL>(sa, q, %pal_2, ssa)
+  (%q_4, %ssa_4) = gamma(chat, then = {
+    %pal_3 = slice.sub(%pal, 1:u64<wrap>, 1:u64<wrap>)
+    (%q_3, %ssa_3) = call ht_pon<SA, PAL>(sa, %q_2, %pal_3, %ssa_2)
+    yield (%q_3, %ssa_3)
+  }, else = {
+    yield (%q_2, %ssa_2)
+  })
+  %pal_4 = slice.sub(%pal, 2:u64<wrap>, 19:u64<wrap>)
+  (%q_5, %ssa_5) = call ht_pon<SA, PAL>(sa, %q_4, %pal_4, %ssa_4)
+  %si = u64.eq(fin, 1:u64<wrap>)
+  (%q_10, %ssa_10) = gamma(%si, then = {
+    %pal_5 = slice.sub(%pal, 21:u64<wrap>, 7:u64<wrap>)
+    (%q_6, %ssa_6) = call ht_pon<SA, PAL>(sa, %q_5, %pal_5, %ssa_5)
+    yield (%q_6, %ssa_6)
+  }, else = {
+    %si_2 = u64.eq(fin, 2:u64<wrap>)
+    (%q_9, %ssa_9) = gamma(%si_2, then = {
+      %pal_6 = slice.sub(%pal, 28:u64<wrap>, 9:u64<wrap>)
+      (%q_7, %ssa_7) = call ht_pon<SA, PAL>(sa, %q_5, %pal_6, %ssa_5)
+      yield (%q_7, %ssa_7)
+    }, else = {
+      %pal_7 = slice.sub(%pal, 37:u64<wrap>, 5:u64<wrap>)
+      (%q_8, %ssa_8) = call ht_pon<SA, PAL>(sa, %q_5, %pal_7, %ssa_5)
+      yield (%q_8, %ssa_8)
+    })
+    yield (%q_9, %ssa_9)
+  })
+  return (%q_10, %ssa_10, %w0)
+}
+
+; Cuántos de los n bytes de x son el principio de un carácter que aún puede acabar bien.
+fn api_media<X>(x: slice<X, shr, u8<wrap>>, n: u64<wrap>) -> (k: u64<wrap>)
+{
+  (%i_5, %k_7, %sigue_10) = theta_while(max = 3:u64<wrap>, init = (1:u64<wrap>, 0:u64<wrap>, true)) |%i, (%i_2, %k, %sigue)| {
+    %sigue_2 = u64.lt(%i_2, 4:u64<wrap>)
+    %sigue_3 = bool.and(%sigue, %sigue_2)
+    %sigue_4 = u64.le(%i_2, n)
+    %sigue_5 = bool.and(%sigue_3, %sigue_4)
+    (%i_4, %k_6, %sigue_9) = gamma(%sigue_5, then = {
+      %a = u64.sub<wrap>(n, %i_2)
+      %a_2 = cast<u64<wrap>>(x[%a])
+      %si = u64.ge(%a_2, 194:u64<wrap>)
+      %si_2 = u64.lt(%a_2, 245:u64<wrap>)
+      %si_3 = bool.and(%si, %si_2)
+      %k_5 = gamma(%si_3, then = {
+        %falta = u64.lt(%a_2, 224:u64<wrap>)
+        %falta_2 = u64.lt(%a_2, 240:u64<wrap>)
+        %falta_3 = select(%falta_2, 3:u64<wrap>, 4:u64<wrap>)
+        %falta_4 = select(%falta, 2:u64<wrap>, %falta_3)
+        %s = u64.gt(%i_2, 1:u64<wrap>)
+        %s_5 = gamma(%s, then = {
+          %s_2 = u64.sub<wrap>(n, %i_2)
+          %s_3 = u64.add<wrap>(%s_2, 1:u64<wrap>)
+          %s_4 = cast<u64<wrap>>(x[%s_3])
+          yield %s_4
+        }, else = {
+          yield 0:u64<wrap>
+        })
+        %bien = u64.eq(%i_2, 1:u64<wrap>)
+        %bien_2 = u64.eq(%a_2, 224:u64<wrap>)
+        %bien_3 = u64.lt(%s_5, 160:u64<wrap>)
+        %bien_4 = bool.and(%bien_2, %bien_3)
+        %bien_5 = u64.eq(%a_2, 237:u64<wrap>)
+        %bien_6 = u64.ge(%s_5, 160:u64<wrap>)
+        %bien_7 = bool.and(%bien_5, %bien_6)
+        %bien_8 = bool.or(%bien_4, %bien_7)
+        %bien_9 = u64.eq(%a_2, 240:u64<wrap>)
+        %bien_10 = u64.lt(%s_5, 144:u64<wrap>)
+        %bien_11 = bool.and(%bien_9, %bien_10)
+        %bien_12 = bool.or(%bien_8, %bien_11)
+        %bien_13 = u64.eq(%a_2, 244:u64<wrap>)
+        %bien_14 = u64.ge(%s_5, 144:u64<wrap>)
+        %bien_15 = bool.and(%bien_13, %bien_14)
+        %bien_16 = bool.or(%bien_12, %bien_15)
+        %bien_17 = bool.not(%bien_16)
+        %bien_18 = bool.or(%bien, %bien_17)
+        %k_2 = u64.lt(%i_2, %falta_4)
+        %k_3 = bool.and(%k_2, %bien_18)
+        %k_4 = select(%k_3, %i_2, 0:u64<wrap>)
+        yield %k_4
+      }, else = {
+        yield %k
+      })
+      %sigue_6 = u64.ge(%a_2, 128:u64<wrap>)
+      %sigue_7 = u64.lt(%a_2, 192:u64<wrap>)
+      %sigue_8 = bool.and(%sigue_6, %sigue_7)
+      %i_3 = u64.add<wrap>(%i_2, 1:u64<wrap>)
+      yield (%i_3, %k_5, %sigue_8)
+    }, else = {
+      yield (%i_2, %k, %sigue)
+    })
+    yield (continue = %sigue_5, next_i_2 = %i_4, next_k = %k_6, next_sigue = %sigue_9)
+  }
+  return (%k_7)
+}
+
+; A quién va un token de la respuesta de Glimmer: 0, a nadie, porque es de la estructura; 1, a sí mismo, que es lo que piensa; 2, a quien pregunta.
+; Cada trozo es «<|start|>assistant to=self<|message|>…<|eom|>», y el primero empieza ya en « to=».
+fn api_rumbo<Z, F, B, T>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, o: u64<wrap>, id: u64<wrap>, sz: st<Z>) -> (va: u64<wrap>, sz': st<Z>)
+where disjoint(Z, F, B, T)
+{
+  %ca = cast<u64<wrap>>(f[23:u64<wrap>])
+  %va = u64.add<wrap>(o, 26:u64<wrap>)
+  (%va_2, %sz_2) = load<Z>(z, %va, sz)
+  %si = u64.and(%ca, 2097151:u64<wrap>)
+  %si_2 = u64.eq(id, %si)
+  %si_3 = u64.shr<wrap>(%ca, 42:u64<wrap>)
+  %si_4 = u64.eq(id, %si_3)
+  %si_5 = bool.or(%si_2, %si_4)
+  (%va_4, %sz_11) = gamma(%si_5, then = {
+    %i = u64.add<wrap>(o, 26:u64<wrap>)
+    %sz_3 = store<Z>(z, %i, 0:u64<wrap>, %sz_2)
+    %i_2 = u64.add<wrap>(o, 27:u64<wrap>)
+    %sz_4 = store<Z>(z, %i_2, 0:u64<wrap>, %sz_3)
+    yield (0:u64<wrap>, %sz_4)
+  }, else = {
+    %si_6 = u64.shr<wrap>(%ca, 21:u64<wrap>)
+    %si_7 = u64.and(%si_6, 2097151:u64<wrap>)
+    %si_8 = u64.eq(id, %si_7)
+    (%va_3, %sz_10) = gamma(%si_8, then = {
+      ; «to=self»
+      %i_3 = u64.add<wrap>(o, 26:u64<wrap>)
+      %v = u64.add<wrap>(o, 27:u64<wrap>)
+      (%v_2, %sz_5) = load<Z>(z, %v, %sz_2)
+      %v_3 = u64.shr<wrap>(%v_2, 8:u64<wrap>)
+      %v_4 = u64.eq(%v_3, 28829630605389684:u64<wrap>)
+      %v_5 = select(%v_4, 1:u64<wrap>, 2:u64<wrap>)
+      %sz_6 = store<Z>(z, %i_3, %v_5, %sz_5)
+      yield (0:u64<wrap>, %sz_6)
+    }, else = {
+      %si_9 = u64.eq(%va_2, 0:u64<wrap>)
+      %si_12 = gamma(%si_9, then = {
+        %si_10 = cast<u64<wrap>>(t[0:u64<wrap>])
+        %si_11 = u64.lt(id, %si_10)
+        yield %si_11
+      }, else = {
+        yield false
+      })
+      %sz_9 = gamma(%si_12, then = {
+        %a = u64.mul<wrap>(2:u64<wrap>, id)
+        %a_2 = u64.add<wrap>(64:u64<wrap>, %a)
+        %a_3 = cast<u64<wrap>>(t[%a_2])
+        %e = u64.mul<wrap>(2:u64<wrap>, id)
+        %e_2 = u64.add<wrap>(65:u64<wrap>, %e)
+        %e_3 = cast<u64<wrap>>(t[%e_2])
+        %r = u64.add<wrap>(o, 27:u64<wrap>)
+        (%r_2, %sz_7) = load<Z>(z, %r, %sz_2)
+        %si_13 = u64.shr<wrap>(%e_3, 31:u64<wrap>)
+        %si_14 = u64.eq(%si_13, 0:u64<wrap>)
+        %r_10 = gamma(%si_14, then = {
+          %v_6 = u64.sub<wrap>(%e_3, %a_3)
+          %r_9 = theta_while(max = %v_6, init = %r_2) |%i_4, %r_3| {
+            %r_4 = u64.shr<wrap>(%r_3, 8:u64<wrap>)
+            %r_5 = u64.add<wrap>(%a_3, %i_4)
+            %r_6 = cast<u64<wrap>>(b[%r_5])
+            %r_7 = u64.shl<wrap>(%r_6, 56:u64<wrap>)
+            %r_8 = u64.or(%r_4, %r_7)
+            yield (continue = true, next_acc = %r_8)
+          }
+          yield %r_9
+        }, else = {
+          yield %r_2
+        })
+        %i_5 = u64.add<wrap>(o, 27:u64<wrap>)
+        %sz_8 = store<Z>(z, %i_5, %r_10, %sz_7)
+        yield %sz_8
+      }, else = {
+        yield %sz_2
+      })
+      yield (%va_2, %sz_9)
+    })
+    yield (%va_3, %sz_10)
+  })
+  return (%va_4, %sz_11)
+}
+
+; Los siguientes tokens de una respuesta que van al mismo sitio, como mucho k: desde cuál, cuántos, a dónde (1 o 2; 0, no hay) y si ahí acaba el trozo.
+; Se salta los de la estructura.
+fn api_tramo<Z, F, IDS, B, T>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, ids: slice<IDS, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, c: u64<wrap>, k: u64<wrap>, sz: st<Z>) -> (de: u64<wrap>, n: u64<wrap>, va: u64<wrap>, cierra: bool, sz': st<Z>)
+where disjoint(Z, F, IDS, B, T)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %g = cast<u64<wrap>>(f[5:u64<wrap>])
+  %g_2 = u64.mul<wrap>(c, %g)
+  %g_3 = u64.add<wrap>(%o, 9:u64<wrap>)
+  (%g_4, %sz_2) = load<Z>(z, %g_3, sz)
+  %g_5 = u64.add<wrap>(%g_2, %g_4)
+  %i = u64.add<wrap>(%o, 11:u64<wrap>)
+  (%i_2, %sz_3) = load<Z>(z, %i, %sz_2)
+  %fin = u64.add<wrap>(%o, 10:u64<wrap>)
+  (%fin_2, %sz_4) = load<Z>(z, %fin, %sz_3)
+  (%i_7, %de_5, %n_5, %va_7, %cierra_5, %sz_12) = theta_while(max = 18446744073709551615:u64<wrap>, init = (%i_2, %i_2, 0:u64<wrap>, 0:u64<wrap>, false, %sz_4)) |%i_3, (%i_4, %de, %n, %va, %cierra, %sz_5)| {
+    %sigue = u64.lt(%i_4, %fin_2)
+    %sigue_2 = u64.lt(%n, k)
+    %sigue_3 = bool.and(%sigue, %sigue_2)
+    %sigue_4 = bool.not(%cierra)
+    %sigue_5 = bool.and(%sigue_3, %sigue_4)
+    (%i_6, %de_4, %n_4, %va_6, %cierra_4, %sz_11) = gamma(%sigue_5, then = {
+      %antes = u64.add<wrap>(%o, 26:u64<wrap>)
+      (%antes_2, %sz_6) = load<Z>(z, %antes, %sz_5)
+      %a = u64.add<wrap>(%g_5, %i_4)
+      %a_2 = cast<u64<wrap>>(ids[%a])
+      (%r, %sz_7) = call api_rumbo<Z, F, B, T>(z, f, b, t, %o, %a_2, %sz_6)
+      %si = u64.ne(%r, 0:u64<wrap>)
+      (%de_3, %n_3, %va_5, %cierra_3, %sz_10) = gamma(%si, then = {
+        %si_2 = u64.eq(%n, 0:u64<wrap>)
+        (%de_2, %va_2) = gamma(%si_2, then = {
+          yield (%i_4, %r)
+        }, else = {
+          yield (%de, %va)
+        })
+        %n_2 = u64.add<wrap>(%n, 1:u64<wrap>)
+        yield (%de_2, %n_2, %va_2, %cierra, %sz_7)
+      }, else = {
+        %si_3 = u64.ne(%n, 0:u64<wrap>)
+        (%si_8, %sz_9) = gamma(%si_3, then = {
+          yield (true, %sz_7)
+        }, else = {
+          %si_4 = u64.add<wrap>(%o, 12:u64<wrap>)
+          (%si_5, %sz_8) = load<Z>(z, %si_4, %sz_7)
+          %si_6 = u64.shr<wrap>(%si_5, 32:u64<wrap>)
+          %si_7 = u64.ne(%si_6, 0:u64<wrap>)
+          yield (%si_7, %sz_8)
+        })
+        (%va_4, %cierra_2) = gamma(%si_8, then = {
+          %si_9 = u64.eq(%n, 0:u64<wrap>)
+          %va_3 = gamma(%si_9, then = {
+            yield %antes_2
+          }, else = {
+            yield %va
+          })
+          yield (%va_3, true)
+        }, else = {
+          yield (%va, %cierra)
+        })
+        yield (%de, %n, %va_4, %cierra_2, %sz_9)
+      })
+      %i_5 = u64.add<wrap>(%i_4, 1:u64<wrap>)
+      yield (%i_5, %de_3, %n_3, %va_5, %cierra_3, %sz_10)
+    }, else = {
+      yield (%i_4, %de, %n, %va, %cierra, %sz_5)
+    })
+    yield (continue = %sigue_5, next_i_4 = %i_6, next_de = %de_4, next_n = %n_4, next_va = %va_6, next_cierra = %cierra_4, next_sz_5 = %sz_11)
+  }
+  %i_8 = u64.add<wrap>(%o, 11:u64<wrap>)
+  %sz_13 = store<Z>(z, %i_8, %i_7, %sz_12)
+  return (%de_5, %n_5, %va_7, %cierra_5, %sz_13)
+}
+
+; Los k tokens de una respuesta que hay desde el `d`, como texto JSON sin comillas, en sa desde q, que no es 0. Un carácter a medias espera al resto,
+; menos si son los últimos.
+fn api_trozo<Z, F, IDS, B, T, TX, TY, SA>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, ids: slice<IDS, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, c: u64<wrap>, d: u64<wrap>, k: u64<wrap>, ultimo: bool, q: u64<wrap>, sz: st<Z>, stx: st<TX>, sty: st<TY>, ssa: st<SA>) -> (q2: u64<wrap>, sz': st<Z>, stx': st<TX>, sty': st<TY>, ssa': st<SA>)
+where disjoint(Z, F, IDS, B, T, TX, TY, SA)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %a = u64.add<wrap>(%o, 12:u64<wrap>)
+  (%a_2, %sz_2) = load<Z>(z, %a, sz)
+  %na = u64.shr<wrap>(%a_2, 32:u64<wrap>)
+  %stx_4 = theta_while(max = 3:u64<wrap>, init = stx) |%i, %stx_2| {
+    %v = u64.mul<wrap>(8:u64<wrap>, %i)
+    %v_2 = u64.shr<wrap>(%a_2, %v)
+    %v_3 = u64.and(%v_2, 255:u64<wrap>)
+    %v_4 = cast<u8<wrap>>(%v_3)
+    %stx_3 = store<TX>(tx, %i, %v_4, %stx_2)
+    yield (continue = true, next_acc = %stx_3)
+  }
+  %v_5 = cast<u64<wrap>>(f[5:u64<wrap>])
+  %v_6 = u64.mul<wrap>(c, %v_5)
+  %v_7 = u64.add<wrap>(%o, 9:u64<wrap>)
+  (%v_8, %sz_3) = load<Z>(z, %v_7, %sz_2)
+  %v_9 = u64.add<wrap>(%v_6, %v_8)
+  %v_10 = u64.add<wrap>(%v_9, d)
+  %z_2 = slice.sub(ids, %v_10, k)
+  %v_11 = slice.len(tx)
+  %v_12 = u64.sub<wrap>(%v_11, %na)
+  %z_3 = slice.sub(tx, %na, %v_12)
+  (%n, %stx_5) = call tk_descodifica<IDS, B, T, TX>(%z_2, k, b, t, 1:u64<wrap>, %z_3, %stx_4)
+  %n_2 = u64.add<wrap>(%na, %n)
+  (%queda_2, %stx_7) = gamma(ultimo, then = {
+    yield (0:u64<wrap>, %stx_5)
+  }, else = {
+    (%queda, %stx_6) = call api_media<TX>(tx, %n_2) lend(%stx_5)
+    yield (%queda, %stx_6)
+  })
+  %e = u64.sub<wrap>(%n_2, %queda_2)
+  %v_13 = u64.shl<wrap>(%queda_2, 32:u64<wrap>)
+  (%v_21, %stx_10) = theta_while(max = %queda_2, init = (%v_13, %stx_7)) |%i_2, (%v_14, %stx_8)| {
+    %v_15 = u64.add<wrap>(%e, %i_2)
+    (%v_17, %stx_9) = load<TX>(tx, %v_15, %stx_8)
+    %v_16 = cast<u64<wrap>>(%v_17)
+    %v_18 = u64.mul<wrap>(8:u64<wrap>, %i_2)
+    %v_19 = u64.shl<wrap>(%v_16, %v_18)
+    %v_20 = u64.or(%v_14, %v_19)
+    yield (continue = true, next_v_14 = %v_20, next_stx_8 = %stx_9)
+  }
+  %i_3 = u64.add<wrap>(%o, 12:u64<wrap>)
+  %sz_4 = store<Z>(z, %i_3, %v_21, %sz_3)
+  (%r, %sty_2, %stx_11) = call tk_arregla<TX, TY>(tx, %e, ty, sty) lend(%stx_10)
+  %antes = u64.sub<wrap>(q, 1:u64<wrap>)
+  (%antes_3, %ssa_2) = load<SA>(sa, %antes, ssa)
+  %antes_2 = cast<u64<wrap>>(%antes_3)
+  %a_3 = u64.sub<wrap>(q, 1:u64<wrap>)
+  (%q_2, %ssa_3, %sty_3) = call json_cita<TY, SA>(ty, 0:u64<wrap>, %r, sa, %a_3, %ssa_2) lend(%sty_2)
+  %q_3 = u64.sub<wrap>(%q_2, 1:u64<wrap>)
+  %i_4 = u64.sub<wrap>(q, 1:u64<wrap>)
+  %v_22 = cast<u8<wrap>>(%antes_2)
+  %ssa_4 = store<SA>(sa, %i_4, %v_22, %ssa_3)
+  return (%q_3, %sz_4, %stx_11, %sty_3, %ssa_4)
+}
+
+; Vuelve al principio de la respuesta.
+fn api_vuelve<Z>(z: slice<Z, mut, u64<wrap>>, o: u64<wrap>, sz: st<Z>) -> (sz': st<Z>)
+{
+  %i = u64.add<wrap>(o, 11:u64<wrap>)
+  %sz_2 = store<Z>(z, %i, 0:u64<wrap>, sz)
+  %i_2 = u64.add<wrap>(o, 12:u64<wrap>)
+  %sz_3 = store<Z>(z, %i_2, 0:u64<wrap>, %sz_2)
+  %i_3 = u64.add<wrap>(o, 26:u64<wrap>)
+  %sz_4 = store<Z>(z, %i_3, 0:u64<wrap>, %sz_3)
+  %i_4 = u64.add<wrap>(o, 27:u64<wrap>)
+  %sz_5 = store<Z>(z, %i_4, 0:u64<wrap>, %sz_4)
+  return (%sz_5)
+}
+
+; Lo siguiente que hay que mandar de una respuesta, con la salida vacía. En streaming, un trozo con los tokens que haya. Si no, espera a tenerla
+; entera: primero mide el texto, porque su tamaño va delante, y luego lo escribe por partes. Con Glimmer, lo que piensa va en `reasoning_content`; en
+; una respuesta entera sale primero todo lo que ha pensado (la fase 2) y después lo que dice (la 1).
+fn api_produce<Z, F, IDS, B, T, TX, TY, SA, NOM>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, ids: slice<IDS, shr, u32<wrap>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, nom: slice<NOM, shr, u8<wrap>>, c: u64<wrap>, ahora: u64<wrap>, sz: st<Z>, stx: st<TX>, sty: st<TY>, ssa: st<SA>, w: st<world>) -> (sz': st<Z>, stx': st<TX>, sty': st<TY>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, F, IDS, B, T, TX, TY, SA, NOM)
+{
+  (%pal, %tpal) = region.bytes<PAL>("data: {\"index\": 0, \"delta\": {\"reasoning_content\": \"{\"index\": 0, \"delta\": {\"content\": \"{\"index\": 0, \"text\": \"\n\ndata: [DONE]\n\n{\"index\": 0, \"message\": {\"role\": \"assistant\", \"reasoning_content\": \"{\"index\": 0, \"message\": {\"role\": \"assistant\", \"content\": \"")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+  %s0_2 = u64.mul<wrap>(c, %s0)
+  %ma = u64.add<wrap>(%o, 7:u64<wrap>)
+  (%ma_2, %sz_2) = load<Z>(z, %ma, sz)
+  %chat = u64.and(%ma_2, 1:u64<wrap>)
+  %chat_2 = u64.ne(%chat, 0:u64<wrap>)
+  %canales_3 = gamma(%chat_2, then = {
+    %canales = cast<u64<wrap>>(f[7:u64<wrap>])
+    %canales_2 = u64.eq(%canales, 2:u64<wrap>)
+    yield %canales_2
+  }, else = {
+    yield false
+  })
+  %fin = u64.add<wrap>(%o, 13:u64<wrap>)
+  (%fin_2, %sz_3) = load<Z>(z, %fin, %sz_2)
+  %k = cast<u64<wrap>>(f[0:u64<wrap>])
+  %k_2 = u64.mul<wrap>(%k, 32:u64<wrap>)
+  %k_3 = u64.add<wrap>(%k_2, 6:u64<wrap>)
+  (%k_4, %sz_4) = load<Z>(z, %k_3, %sz_3)
+  %k_5 = u64.div<wrap>(6000:u64<wrap>, %k_4)
+  %k_6 = u64.max(1:u64<wrap>, %k_5)
+  %fase = u64.add<wrap>(%o, 19:u64<wrap>)
+  (%fase_2, %sz_5) = load<Z>(z, %fase, %sz_4)
+  %d = u64.add<wrap>(%o, 11:u64<wrap>)
+  (%d_2, %sz_6) = load<Z>(z, %d, %sz_5)
+  %n = u64.add<wrap>(%o, 10:u64<wrap>)
+  (%n_2, %sz_7) = load<Z>(z, %n, %sz_6)
+  %n_3 = u64.sub<wrap>(%n_2, %d_2)
+  %n_4 = u64.min(%n_3, %k_6)
+  %si = u64.and(%ma_2, 2:u64<wrap>)
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%sz_76, %stx_14, %sty_14, %ssa_45, %w_20) = gamma(%si_2, then = {
+    (%d_4, %n_6, %va_2, %cierra_2, %sz_10) = gamma(%canales_3, then = {
+      (%d_3, %n_5, %va, %cierra, %sz_8) = call api_tramo<Z, F, IDS, B, T>(z, f, ids, b, t, c, %k_6, %sz_7)
+      yield (%d_3, %n_5, %va, %cierra, %sz_8)
+    }, else = {
+      %i = u64.add<wrap>(%o, 11:u64<wrap>)
+      %v = u64.add<wrap>(%d_2, %n_4)
+      %sz_9 = store<Z>(z, %i, %v, %sz_7)
+      yield (%d_2, %n_4, 2:u64<wrap>, false, %sz_9)
+    })
+    %ult = u64.ne(%fin_2, 0:u64<wrap>)
+    (%ult_7, %sz_13) = gamma(%ult, then = {
+      %ult_2 = u64.add<wrap>(%o, 11:u64<wrap>)
+      (%ult_3, %sz_11) = load<Z>(z, %ult_2, %sz_10)
+      %ult_4 = u64.add<wrap>(%o, 10:u64<wrap>)
+      (%ult_5, %sz_12) = load<Z>(z, %ult_4, %sz_11)
+      %ult_6 = u64.eq(%ult_3, %ult_5)
+      yield (%ult_6, %sz_12)
+    }, else = {
+      yield (false, %sz_10)
+    })
+    %si_3 = u64.ne(%n_6, 0:u64<wrap>)
+    %si_4 = bool.or(%si_3, %cierra_2)
+    %si_5 = bool.or(%si_4, %ult_7)
+    (%sz_27, %stx_3, %sty_3, %ssa_20, %w_9) = gamma(%si_5, then = {
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 6:u64<wrap>)
+      (%a, %ssa_2) = call ht_pon<SA, PAL>(sa, %s0_2, %pal_2, ssa)
+      (%q, %ssa_3, %w_2, %sz_14) = call api_inicio<Z, SA, NOM>(z, sa, nom, %o, %a, true, %ssa_2, %w0) lend(%sz_13)
+      %si_6 = u64.eq(%va_2, 0:u64<wrap>)
+      (%va_5, %sz_16) = gamma(%si_6, then = {
+        %va_3 = u64.add<wrap>(%o, 26:u64<wrap>)
+        (%va_4, %sz_15) = load<Z>(z, %va_3, %sz_14)
+        yield (%va_4, %sz_15)
+      }, else = {
+        yield (%va_2, %sz_14)
+      })
+      %si_7 = u64.eq(%va_5, 1:u64<wrap>)
+      %si_8 = bool.and(%chat_2, %si_7)
+      (%q_6, %ssa_8) = gamma(%si_8, then = {
+        %pal_3 = slice.sub(%pal, 6:u64<wrap>, 45:u64<wrap>)
+        (%q_2, %ssa_4) = call ht_pon<SA, PAL>(sa, %q, %pal_3, %ssa_3)
+        yield (%q_2, %ssa_4)
+      }, else = {
+        (%q_5, %ssa_7) = gamma(%chat_2, then = {
+          %pal_4 = slice.sub(%pal, 51:u64<wrap>, 35:u64<wrap>)
+          (%q_3, %ssa_5) = call ht_pon<SA, PAL>(sa, %q, %pal_4, %ssa_3)
+          yield (%q_3, %ssa_5)
+        }, else = {
+          %pal_5 = slice.sub(%pal, 86:u64<wrap>, 22:u64<wrap>)
+          (%q_4, %ssa_6) = call ht_pon<SA, PAL>(sa, %q, %pal_5, %ssa_3)
+          yield (%q_4, %ssa_6)
+        })
+        yield (%q_5, %ssa_7)
+      })
+      %a_2 = bool.or(%ult_7, %cierra_2)
+      (%q_7, %sz_17, %stx_2, %sty_2, %ssa_9) = call api_trozo<Z, F, IDS, B, T, TX, TY, SA>(z, f, ids, b, t, tx, ty, sa, c, %d_4, %n_6, %a_2, %q_6, %sz_16, stx, sty, %ssa_8)
+      %a_3 = select(%ult_7, %fin_2, 0:u64<wrap>)
+      (%q_8, %ssa_10, %w_3) = call api_motivo<SA>(sa, %q_7, %chat_2, %a_3, %ssa_9, %w_2)
+      %a_4 = u64.and(%ma_2, 8:u64<wrap>)
+      %a_5 = u64.ne(%a_4, 0:u64<wrap>)
+      (%a_6, %ssa_11, %w_4, %sz_18) = call api_usos<Z, F, SA>(z, f, sa, %o, %q_8, %a_5, %ssa_10, %w_3) lend(%sz_17)
+      %pal_6 = slice.sub(%pal, 108:u64<wrap>, 2:u64<wrap>)
+      (%q_9, %ssa_12) = call ht_pon<SA, PAL>(sa, %a_6, %pal_6, %ssa_11)
+      (%q_14, %sz_23, %ssa_19, %w_8) = gamma(%ult_7, then = {
+        %si_9 = u64.and(%ma_2, 4:u64<wrap>)
+        %si_10 = u64.ne(%si_9, 0:u64<wrap>)
+        (%q_12, %sz_21, %ssa_17, %w_7) = gamma(%si_10, then = {
+          %pal_7 = slice.sub(%pal, 0:u64<wrap>, 6:u64<wrap>)
+          (%a_7, %ssa_13) = call ht_pon<SA, PAL>(sa, %q_9, %pal_7, %ssa_12)
+          (%q_10, %ssa_14, %w_5, %sz_19) = call api_inicio<Z, SA, NOM>(z, sa, nom, %o, %a_7, true, %ssa_13, %w_4) lend(%sz_18)
+          (%a_8, %ssa_15, %w_6, %sz_20) = call api_usos<Z, F, SA>(z, f, sa, %o, %q_10, true, %ssa_14, %w_5) lend(%sz_19)
+          %pal_8 = slice.sub(%pal, 108:u64<wrap>, 2:u64<wrap>)
+          (%q_11, %ssa_16) = call ht_pon<SA, PAL>(sa, %a_8, %pal_8, %ssa_15)
+          yield (%q_11, %sz_20, %ssa_16, %w_6)
+        }, else = {
+          yield (%q_9, %sz_18, %ssa_12, %w_4)
+        })
+        %pal_9 = slice.sub(%pal, 110:u64<wrap>, 14:u64<wrap>)
+        (%q_13, %ssa_18) = call ht_pon<SA, PAL>(sa, %q_12, %pal_9, %ssa_17)
+        %i_2 = u64.add<wrap>(%o, 0:u64<wrap>)
+        %sz_22 = store<Z>(z, %i_2, 5:u64<wrap>, %sz_21)
+        yield (%q_13, %sz_22, %ssa_18, %w_7)
+      }, else = {
+        yield (%q_9, %sz_18, %ssa_12, %w_4)
+      })
+      %i_3 = u64.add<wrap>(%o, 5:u64<wrap>)
+      %sz_24 = store<Z>(z, %i_3, 0:u64<wrap>, %sz_23)
+      %i_4 = u64.add<wrap>(%o, 6:u64<wrap>)
+      %v_2 = u64.sub<wrap>(%q_14, %s0_2)
+      %sz_25 = store<Z>(z, %i_4, %v_2, %sz_24)
+      %i_5 = u64.add<wrap>(%o, 8:u64<wrap>)
+      %v_3 = cast<u64<wrap>>(f[21:u64<wrap>])
+      %v_4 = u64.add<wrap>(ahora, %v_3)
+      %sz_26 = store<Z>(z, %i_5, %v_4, %sz_25)
+      yield (%sz_26, %stx_2, %sty_2, %ssa_19, %w_8)
+    }, else = {
+      yield (%sz_13, stx, sty, ssa, %w0)
+    })
+    yield (%sz_27, %stx_3, %sty_3, %ssa_20, %w_9)
+  }, else = {
+    %si_11 = u64.ne(%fin_2, 0:u64<wrap>)
+    %si_12 = u64.eq(%fase_2, 0:u64<wrap>)
+    %si_13 = bool.and(%si_11, %si_12)
+    (%sz_75, %stx_13, %sty_13, %ssa_44, %w_19) = gamma(%si_13, then = {
+      %max = u64.add<wrap>(%o, 10:u64<wrap>)
+      (%max_2, %sz_28) = load<Z>(z, %max, %sz_7)
+      (%d_11, %n_15, %va_10, %cierra_7, %total_5, %piensa_5, %sz_42, %stx_7, %sty_7, %ssa_24) = theta_while(max = %max_2, init = (%d_2, %n_4, 2:u64<wrap>, false, 0:u64<wrap>, 0:u64<wrap>, %sz_28, stx, sty, ssa)) |%i_6, (%d_5, %n_7, %va_6, %cierra_3, %total, %piensa, %sz_29, %stx_4, %sty_4, %ssa_21)| {
+        %sigue = u64.add<wrap>(%o, 11:u64<wrap>)
+        (%sigue_2, %sz_30) = load<Z>(z, %sigue, %sz_29)
+        %sigue_3 = u64.add<wrap>(%o, 10:u64<wrap>)
+        (%sigue_4, %sz_31) = load<Z>(z, %sigue_3, %sz_30)
+        %sigue_5 = u64.lt(%sigue_2, %sigue_4)
+        (%d_10, %n_14, %va_9, %cierra_6, %total_4, %piensa_4, %sz_41, %stx_6, %sty_6, %ssa_23) = gamma(%sigue_5, then = {
+          (%d_9, %n_13, %va_8, %cierra_5, %sz_36) = gamma(%canales_3, then = {
+            (%d_6, %n_8, %va_7, %cierra_4, %sz_32) = call api_tramo<Z, F, IDS, B, T>(z, f, ids, b, t, c, %k_6, %sz_31)
+            yield (%d_6, %n_8, %va_7, %cierra_4, %sz_32)
+          }, else = {
+            %d_7 = u64.add<wrap>(%o, 11:u64<wrap>)
+            (%d_8, %sz_33) = load<Z>(z, %d_7, %sz_31)
+            %n_9 = u64.add<wrap>(%o, 10:u64<wrap>)
+            (%n_10, %sz_34) = load<Z>(z, %n_9, %sz_33)
+            %n_11 = u64.sub<wrap>(%n_10, %d_8)
+            %n_12 = u64.min(%n_11, %k_6)
+            %i_7 = u64.add<wrap>(%o, 11:u64<wrap>)
+            %v_5 = u64.add<wrap>(%d_8, %n_12)
+            %sz_35 = store<Z>(z, %i_7, %v_5, %sz_34)
+            yield (%d_8, %n_12, %va_6, %cierra_3, %sz_35)
+          })
+          (%a_14, %sz_39) = gamma(%cierra_5, then = {
+            yield (true, %sz_36)
+          }, else = {
+            %a_9 = u64.add<wrap>(%o, 11:u64<wrap>)
+            (%a_10, %sz_37) = load<Z>(z, %a_9, %sz_36)
+            %a_11 = u64.add<wrap>(%o, 10:u64<wrap>)
+            (%a_12, %sz_38) = load<Z>(z, %a_11, %sz_37)
+            %a_13 = u64.eq(%a_10, %a_12)
+            yield (%a_13, %sz_38)
+          })
+          %a_15 = u64.add<wrap>(%s0_2, 1:u64<wrap>)
+          (%r, %sz_40, %stx_5, %sty_5, %ssa_22) = call api_trozo<Z, F, IDS, B, T, TX, TY, SA>(z, f, ids, b, t, tx, ty, sa, c, %d_9, %n_13, %a_14, %a_15, %sz_39, %stx_4, %sty_4, %ssa_21)
+          %r_2 = u64.add<wrap>(%s0_2, 1:u64<wrap>)
+          %r_3 = u64.sub<wrap>(%r, %r_2)
+          %si_14 = u64.eq(%va_8, 1:u64<wrap>)
+          (%total_3, %piensa_3) = gamma(%si_14, then = {
+            %piensa_2 = u64.add<wrap>(%piensa, %r_3)
+            yield (%total, %piensa_2)
+          }, else = {
+            %total_2 = u64.add<wrap>(%total, %r_3)
+            yield (%total_2, %piensa)
+          })
+          yield (%d_9, %n_13, %va_8, %cierra_5, %total_3, %piensa_3, %sz_40, %stx_5, %sty_5, %ssa_22)
+        }, else = {
+          yield (%d_5, %n_7, %va_6, %cierra_3, %total, %piensa, %sz_31, %stx_4, %sty_4, %ssa_21)
+        })
+        yield (continue = %sigue_5, next_d_5 = %d_10, next_n_7 = %n_14, next_va_6 = %va_9, next_cierra_3 = %cierra_6, next_total = %total_4, next_piensa = %piensa_4, next_sz_29 = %sz_41, next_stx_4 = %stx_6, next_sty_4 = %sty_6, next_ssa_21 = %ssa_23)
+      }
+      %d_12 = u64.add<wrap>(%s0_2, 512:u64<wrap>)
+      (%q_15, %ssa_25, %w_10, %sz_43) = call api_inicio<Z, SA, NOM>(z, sa, nom, %o, %d_12, false, %ssa_24, %w0) lend(%sz_42)
+      %si_15 = u64.ne(%piensa_5, 0:u64<wrap>)
+      (%total_8, %q_20, %ssa_30) = gamma(%si_15, then = {
+        %pal_10 = slice.sub(%pal, 124:u64<wrap>, 68:u64<wrap>)
+        (%q_16, %ssa_26) = call ht_pon<SA, PAL>(sa, %q_15, %pal_10, %ssa_25)
+        %total_6 = u64.add<wrap>(%piensa_5, 15:u64<wrap>)
+        %total_7 = u64.add<wrap>(%total_5, %total_6)
+        yield (%total_7, %q_16, %ssa_26)
+      }, else = {
+        (%q_19, %ssa_29) = gamma(%chat_2, then = {
+          %pal_11 = slice.sub(%pal, 192:u64<wrap>, 58:u64<wrap>)
+          (%q_17, %ssa_27) = call ht_pon<SA, PAL>(sa, %q_15, %pal_11, %ssa_25)
+          yield (%q_17, %ssa_27)
+        }, else = {
+          %pal_12 = slice.sub(%pal, 86:u64<wrap>, 22:u64<wrap>)
+          (%q_18, %ssa_28) = call ht_pon<SA, PAL>(sa, %q_15, %pal_12, %ssa_25)
+          yield (%q_18, %ssa_28)
+        })
+        yield (%total_5, %q_19, %ssa_29)
+      })
+      (%a_16, %ssa_31, %w_11) = call api_motivo<SA>(sa, %q_20, %chat_2, %fin_2, %ssa_30, %w_10)
+      (%cola, %ssa_32, %w_12, %sz_44) = call api_usos<Z, F, SA>(z, f, sa, %o, %a_16, true, %ssa_31, %w_11) lend(%sz_43)
+      %cola_2 = u64.sub<wrap>(%cola, %q_20)
+      %a_17 = u64.sub<wrap>(%q_20, %d_12)
+      %a_18 = u64.sub<wrap>(%q_20, %d_12)
+      %a_19 = u64.add<wrap>(%a_18, %total_8)
+      %a_20 = u64.add<wrap>(%a_19, %cola_2)
+      (%sz_45, %ssa_33, %w_13) = call api_responde<Z, F, SA>(z, f, sa, c, %a_17, %a_20, 200:u64<wrap>, ahora, %sz_44, %ssa_32, %w_12)
+      %sz_46 = call api_vuelve<Z>(z, %o, %sz_45)
+      %i_8 = u64.add<wrap>(%o, 19:u64<wrap>)
+      %v_6 = u64.ne(%piensa_5, 0:u64<wrap>)
+      %v_7 = select(%v_6, 2:u64<wrap>, 1:u64<wrap>)
+      %sz_47 = store<Z>(z, %i_8, %v_7, %sz_46)
+      yield (%sz_47, %stx_7, %sty_7, %ssa_33, %w_13)
+    }, else = {
+      %si_16 = u64.ne(%fin_2, 0:u64<wrap>)
+      (%sz_74, %stx_12, %sty_12, %ssa_43, %w_18) = gamma(%si_16, then = {
+        %q_21 = u64.add<wrap>(%s0_2, 1:u64<wrap>)
+        ; Con canales puede haber tokens que no dan texto en esta fase: se sigue hasta que haya algo que mandar.
+        (%d_19, %n_24, %va_15, %cierra_12, %q_25, %sz_62, %stx_11, %sty_11, %ssa_37) = theta_while(max = 18446744073709551615:u64<wrap>, init = (%d_2, %n_4, 2:u64<wrap>, false, %q_21, %sz_7, stx, sty, ssa)) |%i_9, (%d_13, %n_16, %va_11, %cierra_8, %q_22, %sz_48, %stx_8, %sty_8, %ssa_34)| {
+          %sigue_6 = u64.add<wrap>(%s0_2, 1:u64<wrap>)
+          %sigue_7 = u64.eq(%q_22, %sigue_6)
+          (%sigue_13, %sz_51) = gamma(%sigue_7, then = {
+            %sigue_8 = u64.add<wrap>(%o, 11:u64<wrap>)
+            (%sigue_9, %sz_49) = load<Z>(z, %sigue_8, %sz_48)
+            %sigue_10 = u64.add<wrap>(%o, 10:u64<wrap>)
+            (%sigue_11, %sz_50) = load<Z>(z, %sigue_10, %sz_49)
+            %sigue_12 = u64.lt(%sigue_9, %sigue_11)
+            yield (%sigue_12, %sz_50)
+          }, else = {
+            yield (false, %sz_48)
+          })
+          (%d_18, %n_23, %va_14, %cierra_11, %q_24, %sz_61, %stx_10, %sty_10, %ssa_36) = gamma(%sigue_13, then = {
+            (%d_17, %n_22, %va_13, %cierra_10, %sz_56) = gamma(%canales_3, then = {
+              (%d_14, %n_17, %va_12, %cierra_9, %sz_52) = call api_tramo<Z, F, IDS, B, T>(z, f, ids, b, t, c, %k_6, %sz_51)
+              yield (%d_14, %n_17, %va_12, %cierra_9, %sz_52)
+            }, else = {
+              %d_15 = u64.add<wrap>(%o, 11:u64<wrap>)
+              (%d_16, %sz_53) = load<Z>(z, %d_15, %sz_51)
+              %n_18 = u64.add<wrap>(%o, 10:u64<wrap>)
+              (%n_19, %sz_54) = load<Z>(z, %n_18, %sz_53)
+              %n_20 = u64.sub<wrap>(%n_19, %d_16)
+              %n_21 = u64.min(%n_20, %k_6)
+              %i_10 = u64.add<wrap>(%o, 11:u64<wrap>)
+              %v_8 = u64.add<wrap>(%d_16, %n_21)
+              %sz_55 = store<Z>(z, %i_10, %v_8, %sz_54)
+              yield (%d_16, %n_21, %va_11, %cierra_8, %sz_55)
+            })
+            (%a_26, %sz_59) = gamma(%cierra_10, then = {
+              yield (true, %sz_56)
+            }, else = {
+              %a_21 = u64.add<wrap>(%o, 11:u64<wrap>)
+              (%a_22, %sz_57) = load<Z>(z, %a_21, %sz_56)
+              %a_23 = u64.add<wrap>(%o, 10:u64<wrap>)
+              (%a_24, %sz_58) = load<Z>(z, %a_23, %sz_57)
+              %a_25 = u64.eq(%a_22, %a_24)
+              yield (%a_25, %sz_58)
+            })
+            (%r_4, %sz_60, %stx_9, %sty_9, %ssa_35) = call api_trozo<Z, F, IDS, B, T, TX, TY, SA>(z, f, ids, b, t, tx, ty, sa, c, %d_17, %n_22, %a_26, %q_22, %sz_59, %stx_8, %sty_8, %ssa_34)
+            %si_17 = bool.not(%canales_3)
+            %si_18 = u64.eq(%va_13, 1:u64<wrap>)
+            %si_19 = u64.eq(%fase_2, 2:u64<wrap>)
+            %si_20 = select(%si_18, 1:u64<wrap>, 0:u64<wrap>)
+            %si_21 = select(%si_19, 1:u64<wrap>, 0:u64<wrap>)
+            %si_22 = u64.eq(%si_20, %si_21)
+            %si_23 = bool.or(%si_17, %si_22)
+            %q_23 = gamma(%si_23, then = {
+              yield %r_4
+            }, else = {
+              yield %q_22
+            })
+            yield (%d_17, %n_22, %va_13, %cierra_10, %q_23, %sz_60, %stx_9, %sty_9, %ssa_35)
+          }, else = {
+            yield (%d_13, %n_16, %va_11, %cierra_8, %q_22, %sz_51, %stx_8, %sty_8, %ssa_34)
+          })
+          yield (continue = %sigue_13, next_d_13 = %d_18, next_n_16 = %n_23, next_va_11 = %va_14, next_cierra_8 = %cierra_11, next_q_22 = %q_24, next_sz_48 = %sz_61, next_stx_8 = %stx_10, next_sty_8 = %sty_10, next_ssa_34 = %ssa_36)
+        }
+        %si_24 = u64.add<wrap>(%o, 11:u64<wrap>)
+        (%si_25, %sz_63) = load<Z>(z, %si_24, %sz_62)
+        %si_26 = u64.add<wrap>(%o, 10:u64<wrap>)
+        (%si_27, %sz_64) = load<Z>(z, %si_26, %sz_63)
+        %si_28 = u64.eq(%si_25, %si_27)
+        (%q_29, %sz_70, %ssa_42, %w_17) = gamma(%si_28, then = {
+          %si_29 = u64.eq(%fase_2, 2:u64<wrap>)
+          (%q_28, %sz_69, %ssa_41, %w_16) = gamma(%si_29, then = {
+            %pal_13 = slice.sub(%pal, 235:u64<wrap>, 15:u64<wrap>)
+            (%q_26, %ssa_38) = call ht_pon<SA, PAL>(sa, %q_25, %pal_13, %ssa_37)
+            %sz_65 = call api_vuelve<Z>(z, %o, %sz_64)
+            %i_11 = u64.add<wrap>(%o, 19:u64<wrap>)
+            %sz_66 = store<Z>(z, %i_11, 1:u64<wrap>, %sz_65)
+            yield (%q_26, %sz_66, %ssa_38, %w0)
+          }, else = {
+            (%a_27, %ssa_39, %w_14) = call api_motivo<SA>(sa, %q_25, %chat_2, %fin_2, %ssa_37, %w0)
+            (%q_27, %ssa_40, %w_15, %sz_67) = call api_usos<Z, F, SA>(z, f, sa, %o, %a_27, true, %ssa_39, %w_14) lend(%sz_64)
+            %i_12 = u64.add<wrap>(%o, 0:u64<wrap>)
+            %sz_68 = store<Z>(z, %i_12, 5:u64<wrap>, %sz_67)
+            yield (%q_27, %sz_68, %ssa_40, %w_15)
+          })
+          yield (%q_28, %sz_69, %ssa_41, %w_16)
+        }, else = {
+          yield (%q_25, %sz_64, %ssa_37, %w0)
+        })
+        %i_13 = u64.add<wrap>(%o, 5:u64<wrap>)
+        %sz_71 = store<Z>(z, %i_13, 1:u64<wrap>, %sz_70)
+        %i_14 = u64.add<wrap>(%o, 6:u64<wrap>)
+        %v_9 = u64.sub<wrap>(%q_29, %s0_2)
+        %sz_72 = store<Z>(z, %i_14, %v_9, %sz_71)
+        %i_15 = u64.add<wrap>(%o, 8:u64<wrap>)
+        %v_10 = cast<u64<wrap>>(f[21:u64<wrap>])
+        %v_11 = u64.add<wrap>(ahora, %v_10)
+        %sz_73 = store<Z>(z, %i_15, %v_11, %sz_72)
+        yield (%sz_73, %stx_11, %sty_11, %ssa_42, %w_17)
+      }, else = {
+        yield (%sz_7, stx, sty, ssa, %w0)
+      })
+      yield (%sz_74, %stx_12, %sty_12, %ssa_43, %w_18)
+    })
+    yield (%sz_75, %stx_13, %sty_13, %ssa_44, %w_19)
+  })
+  return (%sz_76, %stx_14, %sty_14, %ssa_45, %w_20)
+}
+
+; --- Las conexiones
+; Dónde está en `en` lo que manda una conexión, y cuánto cabe.
+fn api_hueco<Z, F>(z: slice<Z, shr, u64<wrap>>, f: slice<F, shr, u64<wrap>>, c: u64<wrap>) -> (de: u64<wrap>, cabe: u64<wrap>)
+{
+  %g = u64.mul<wrap>(c, 32:u64<wrap>)
+  %g_2 = u64.add<wrap>(%g, 18:u64<wrap>)
+  %g_3 = cast<u64<wrap>>(z[%g_2])
+  %e = cast<u64<wrap>>(f[1:u64<wrap>])
+  %si = u64.eq(%g_3, 0:u64<wrap>)
+  (%de_11, %cabe_8) = gamma(%si, then = {
+    %de = u64.add<wrap>(%e, 16:u64<wrap>)
+    %de_2 = u64.mul<wrap>(c, %de)
+    yield (%de_2, %e)
+  }, else = {
+    %de_3 = cast<u64<wrap>>(f[0:u64<wrap>])
+    %de_4 = u64.add<wrap>(%e, 16:u64<wrap>)
+    %de_5 = u64.mul<wrap>(%de_3, %de_4)
+    %de_6 = u64.sub<wrap>(%g_3, 1:u64<wrap>)
+    %de_7 = cast<u64<wrap>>(f[3:u64<wrap>])
+    %de_8 = u64.add<wrap>(%de_7, 16:u64<wrap>)
+    %de_9 = u64.mul<wrap>(%de_6, %de_8)
+    %de_10 = u64.add<wrap>(%de_5, %de_9)
+    %cabe = u64.mul<wrap>(c, 32:u64<wrap>)
+    %cabe_2 = u64.add<wrap>(%cabe, 3:u64<wrap>)
+    %cabe_3 = cast<u64<wrap>>(z[%cabe_2])
+    %cabe_4 = u64.mul<wrap>(c, 32:u64<wrap>)
+    %cabe_5 = u64.add<wrap>(%cabe_4, 4:u64<wrap>)
+    %cabe_6 = cast<u64<wrap>>(z[%cabe_5])
+    %cabe_7 = u64.add<wrap>(%cabe_3, %cabe_6)
+    yield (%de_10, %cabe_7)
+  })
+  return (%de_11, %cabe_8)
+}
+
+; El cuerpo ya no hace falta: deja al principio lo que haya llegado detrás, que es de la petición siguiente.
+fn api_traga<Z, F, EN>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, c: u64<wrap>, sz: st<Z>, sen: st<EN>) -> (sz': st<Z>, sen': st<EN>)
+where disjoint(Z, F, EN)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  (%de, %cabe, %sz_2) = call api_hueco<Z, F>(z, f, c) lend(sz)
+  %a = u64.add<wrap>(%o, 3:u64<wrap>)
+  (%a_2, %sz_3) = load<Z>(z, %a, %sz_2)
+  %a_3 = u64.add<wrap>(%o, 4:u64<wrap>)
+  (%a_4, %sz_4) = load<Z>(z, %a_3, %sz_3)
+  %a_5 = u64.add<wrap>(%a_2, %a_4)
+  %n = u64.add<wrap>(%o, 2:u64<wrap>)
+  (%n_2, %sz_5) = load<Z>(z, %n, %sz_4)
+  %queda = u64.gt(%n_2, %a_5)
+  %queda_2 = u64.sub<wrap>(%n_2, %a_5)
+  %queda_3 = select(%queda, %queda_2, 0:u64<wrap>)
+  %si = u64.gt(%a_5, 0:u64<wrap>)
+  %sen_6 = gamma(%si, then = {
+    %sen_5 = theta_while(max = %queda_3, init = sen) |%i, %sen_2| {
+      %i_2 = u64.add<wrap>(%de, %i)
+      %v = u64.add<wrap>(%de, %a_5)
+      %v_2 = u64.add<wrap>(%v, %i)
+      (%v_4, %sen_3) = load<EN>(en, %v_2, %sen_2)
+      %v_3 = cast<u64<wrap>>(%v_4)
+      %v_5 = cast<u8<wrap>>(%v_3)
+      %sen_4 = store<EN>(en, %i_2, %v_5, %sen_3)
+      yield (continue = true, next_acc = %sen_4)
+    }
+    yield %sen_5
+  }, else = {
+    yield sen
+  })
+  %g = u64.add<wrap>(%o, 18:u64<wrap>)
+  (%g_2, %sz_6) = load<Z>(z, %g, %sz_5)
+  %si_2 = u64.ne(%g_2, 0:u64<wrap>)
+  %sz_9 = gamma(%si_2, then = {
+    %i_3 = cast<u64<wrap>>(f[0:u64<wrap>])
+    %i_4 = u64.mul<wrap>(%i_3, 32:u64<wrap>)
+    %i_5 = u64.add<wrap>(%i_4, 32:u64<wrap>)
+    %i_6 = u64.add<wrap>(%i_5, %g_2)
+    %i_7 = u64.sub<wrap>(%i_6, 1:u64<wrap>)
+    %sz_7 = store<Z>(z, %i_7, 0:u64<wrap>, %sz_6)
+    %i_8 = u64.add<wrap>(%o, 18:u64<wrap>)
+    %sz_8 = store<Z>(z, %i_8, 0:u64<wrap>, %sz_7)
+    yield %sz_8
+  }, else = {
+    yield %sz_6
+  })
+  %i_9 = u64.add<wrap>(%o, 2:u64<wrap>)
+  %sz_10 = store<Z>(z, %i_9, %queda_3, %sz_9)
+  %i_10 = u64.add<wrap>(%o, 3:u64<wrap>)
+  %sz_11 = store<Z>(z, %i_10, 0:u64<wrap>, %sz_10)
+  %i_11 = u64.add<wrap>(%o, 4:u64<wrap>)
+  %sz_12 = store<Z>(z, %i_11, 0:u64<wrap>, %sz_11)
+  return (%sz_12, %sen_6)
+}
+
+; Cierra la conexión. Si se estaba calculando lo suyo, lo dice.
+fn api_cierra<Z, F>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, c: u64<wrap>, sz: st<Z>, w: st<world>) -> (sz': st<Z>, w': st<world>)
+where disjoint(Z, F)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %i = cast<u64<wrap>>(f[0:u64<wrap>])
+  %i_2 = u64.mul<wrap>(%i, 32:u64<wrap>)
+  %i_3 = u64.add<wrap>(%i_2, 13:u64<wrap>)
+  %v = u64.add<wrap>(%o, 1:u64<wrap>)
+  (%v_2, %sz_2) = load<Z>(z, %v, sz)
+  %d = cast<u32<wrap>>(%v_2)
+  %d_2 = cast<i32<wrap>>(%d)
+  (%e, %w_2) = io.close(%d_2, w)
+  %v_3 = cast<u64<wrap>>(%e)
+  %sz_3 = store<Z>(z, %i_3, %v_3, %sz_2)
+  %g = u64.add<wrap>(%o, 18:u64<wrap>)
+  (%g_2, %sz_4) = load<Z>(z, %g, %sz_3)
+  %si = u64.ne(%g_2, 0:u64<wrap>)
+  %sz_6 = gamma(%si, then = {
+    %i_4 = cast<u64<wrap>>(f[0:u64<wrap>])
+    %i_5 = u64.mul<wrap>(%i_4, 32:u64<wrap>)
+    %i_6 = u64.add<wrap>(%i_5, 32:u64<wrap>)
+    %i_7 = u64.add<wrap>(%i_6, %g_2)
+    %i_8 = u64.sub<wrap>(%i_7, 1:u64<wrap>)
+    %sz_5 = store<Z>(z, %i_8, 0:u64<wrap>, %sz_4)
+    yield %sz_5
+  }, else = {
+    yield %sz_4
+  })
+  %si_2 = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%si_3, %sz_7) = load<Z>(z, %si_2, %sz_6)
+  %si_4 = u64.eq(%si_3, 4:u64<wrap>)
+  (%si_8, %sz_9) = gamma(%si_4, then = {
+    %si_5 = u64.add<wrap>(%o, 13:u64<wrap>)
+    (%si_6, %sz_8) = load<Z>(z, %si_5, %sz_7)
+    %si_7 = u64.eq(%si_6, 0:u64<wrap>)
+    yield (%si_7, %sz_8)
+  }, else = {
+    yield (false, %sz_7)
+  })
+  %sz_11 = gamma(%si_8, then = {
+    %sz_10 = call api_avisa<Z, F>(z, f, 3:u64<wrap>, c, %sz_9)
+    yield %sz_10
+  }, else = {
+    yield %sz_9
+  })
+  %i_9 = u64.add<wrap>(%o, 0:u64<wrap>)
+  %sz_12 = store<Z>(z, %i_9, 0:u64<wrap>, %sz_11)
+  return (%sz_12, %w_2)
+}
+
+; Entiende la petición que ya está entera, o la que esperaba sus tokens: `ext` son los que hay en tk, o 2^64 - 1 si los tiene que sacar ella.
+fn api_pide<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, ext: u64<wrap>, ahora: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("el cuerpo no es JSON válidose espera un objeto JSONbest_ofstoplogprobstop_logprobsechosuffixfrequency_penaltyrepetition_penaltymin_plogit_biastoolsresponse_formatel prompt está vacíoel prompt tiene  tokens y el contexto es de max_completion_tokensmax_tokenstemperaturetop_ptop_kpresence_penaltyseedrepetidasignore_eosstreamstream_optionsstream_options: se espera un objetoinclude_usagecontinuous_usage_statsdemasiadas peticiones en esperaContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\ndata: {\"index\": 0, \"delta\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": null}]}\n\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %g = cast<u64<wrap>>(f[0:u64<wrap>])
+  %g_2 = u64.mul<wrap>(%g, 32:u64<wrap>)
+  %ctx = cast<u64<wrap>>(f[5:u64<wrap>])
+  %n = u64.add<wrap>(%o, 4:u64<wrap>)
+  (%n_2, %sz_2) = load<Z>(z, %n, sz)
+  %chat = u64.add<wrap>(%o, 7:u64<wrap>)
+  (%chat_2, %sz_3) = load<Z>(z, %chat, %sz_2)
+  %chat_3 = u64.and(%chat_2, 1:u64<wrap>)
+  %chat_4 = u64.ne(%chat_3, 0:u64<wrap>)
+  %v = u64.add<wrap>(%o, 25:u64<wrap>)
+  (%v_2, %sz_4) = load<Z>(z, %v, %sz_3)
+  %v_3 = u64.add<wrap>(%n_2, 16:u64<wrap>)
+  %z_2 = slice.sub(en, %v_2, %v_3)
+  (%nod, %sj_2, %sen_2) = call json_lee<EN, J>(%z_2, %n_2, j, sj) lend(sen)
+  %v_4 = u64.max(%nod, 1:u64<wrap>)
+  %v_5 = u64.mul<wrap>(2:u64<wrap>, %v_4)
+  %z_3 = slice.sub(j, 0:u64<wrap>, %v_5)
+  %sis = u64.add<wrap>(%o, 23:u64<wrap>)
+  (%sis_2, %sz_5) = load<Z>(z, %sis, %sz_4)
+  %si = u64.eq(%nod, 0:u64<wrap>)
+  (%k_17, %sen_17, %sj_18, %stx_18, %w_16) = gamma(%si, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 28:u64<wrap>)
+    (%k, %stx_2) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_2, stx)
+    yield (%k, %sen_2, %sj_2, %stx_2, %w0)
+  }, else = {
+    (%si_2, %sj_3) = load<J>(%z_3, 0:u64<wrap>, %sj_2)
+    %si_3 = u64.and(%si_2, 255:u64<wrap>)
+    %si_4 = u64.ne(%si_3, 8:u64<wrap>)
+    (%k_16, %sen_16, %sj_17, %stx_17, %w_15) = gamma(%si_4, then = {
+      %pal_3 = slice.sub(%pal, 28:u64<wrap>, 24:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_3, stx)
+      yield (%k_2, %sen_2, %sj_3, %stx_3, %w0)
+    }, else = {
+      %pal_4 = slice.sub(%pal, 10:u64<wrap>, 1:u64<wrap>)
+      (%k_3, %stx_4, %w_2, %sen_3, %sj_4) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_4, 1:u64<wrap>, 0:u64<wrap>, tx, stx, %w0) lend(%sen_2, %sj_3)
+      %pal_5 = slice.sub(%pal, 52:u64<wrap>, 7:u64<wrap>)
+      (%k_4, %stx_5, %w_3, %sen_4, %sj_5) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_5, 1:u64<wrap>, %k_3, tx, %stx_4, %w_2) lend(%sen_3, %sj_4)
+      %pal_6 = slice.sub(%pal, 59:u64<wrap>, 4:u64<wrap>)
+      (%k_5, %stx_6, %w_4, %sen_5, %sj_6) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_6, 0:u64<wrap>, %k_4, tx, %stx_5, %w_3) lend(%sen_4, %sj_5)
+      %pal_7 = slice.sub(%pal, 63:u64<wrap>, 8:u64<wrap>)
+      (%k_6, %stx_7, %w_5, %sen_6, %sj_7) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_7, 2:u64<wrap>, %k_5, tx, %stx_6, %w_4) lend(%sen_5, %sj_6)
+      %pal_8 = slice.sub(%pal, 71:u64<wrap>, 12:u64<wrap>)
+      (%k_7, %stx_8, %w_6, %sen_7, %sj_8) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_8, 2:u64<wrap>, %k_6, tx, %stx_7, %w_5) lend(%sen_6, %sj_7)
+      %pal_9 = slice.sub(%pal, 83:u64<wrap>, 4:u64<wrap>)
+      (%k_8, %stx_9, %w_7, %sen_8, %sj_9) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_9, 2:u64<wrap>, %k_7, tx, %stx_8, %w_6) lend(%sen_7, %sj_8)
+      %pal_10 = slice.sub(%pal, 87:u64<wrap>, 6:u64<wrap>)
+      (%k_9, %stx_10, %w_8, %sen_9, %sj_10) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_10, 0:u64<wrap>, %k_8, tx, %stx_9, %w_7) lend(%sen_8, %sj_9)
+      %pal_11 = slice.sub(%pal, 93:u64<wrap>, 17:u64<wrap>)
+      (%k_10, %stx_11, %w_9, %sen_10, %sj_11) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_11, 2:u64<wrap>, %k_9, tx, %stx_10, %w_8) lend(%sen_9, %sj_10)
+      %pal_12 = slice.sub(%pal, 110:u64<wrap>, 18:u64<wrap>)
+      (%k_11, %stx_12, %w_10, %sen_11, %sj_12) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_12, 1:u64<wrap>, %k_10, tx, %stx_11, %w_9) lend(%sen_10, %sj_11)
+      %pal_13 = slice.sub(%pal, 128:u64<wrap>, 5:u64<wrap>)
+      (%k_12, %stx_13, %w_11, %sen_12, %sj_13) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_13, 2:u64<wrap>, %k_11, tx, %stx_12, %w_10) lend(%sen_11, %sj_12)
+      %pal_14 = slice.sub(%pal, 133:u64<wrap>, 10:u64<wrap>)
+      (%k_13, %stx_14, %w_12, %sen_13, %sj_14) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_14, 0:u64<wrap>, %k_12, tx, %stx_13, %w_11) lend(%sen_12, %sj_13)
+      %pal_15 = slice.sub(%pal, 143:u64<wrap>, 5:u64<wrap>)
+      (%k_14, %stx_15, %w_13, %sen_14, %sj_15) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_15, 0:u64<wrap>, %k_13, tx, %stx_14, %w_12) lend(%sen_13, %sj_14)
+      %pal_16 = slice.sub(%pal, 148:u64<wrap>, 15:u64<wrap>)
+      (%k_15, %stx_16, %w_14, %sen_15, %sj_16) = call api_prohibe<EN, J, PAL, TX>(%z_2, %z_3, %pal_16, 3:u64<wrap>, %k_14, tx, %stx_15, %w_13) lend(%sen_14, %sj_15)
+      yield (%k_15, %sen_15, %sj_16, %stx_16, %w_14)
+    })
+    yield (%k_16, %sen_16, %sj_17, %stx_17, %w_15)
+  })
+  %si_5 = u64.eq(%k_17, 0:u64<wrap>)
+  %si_6 = u64.ne(ext, 18446744073709551615:u64<wrap>)
+  %si_7 = bool.and(%si_5, %si_6)
+  (%k_22, %hay_5, %sis_5, %otro_3, %sz_8, %sen_22, %srec_6, %sj_23, %stx_23, %stk_6, %w_21) = gamma(%si_7, then = {
+    yield (%k_17, ext, %sis_2, false, %sz_5, %sen_17, srec, %sj_18, %stx_18, stk, %w_16)
+  }, else = {
+    %si_8 = u64.eq(%k_17, 0:u64<wrap>)
+    %si_9 = bool.and(%si_8, %chat_4)
+    (%k_21, %hay_4, %sis_4, %otro_2, %sz_7, %sen_21, %srec_5, %sj_22, %stx_22, %stk_5, %w_20) = gamma(%si_9, then = {
+      %v_6 = u64.add<wrap>(%g_2, 10:u64<wrap>)
+      %z_4 = slice.sub(z, %v_6, 3:u64<wrap>)
+      (%hay, %k_18, %sis_3, %otro, %sz_6, %srec_2, %stx_19, %stk_2, %w_17, %sen_18, %sj_19) = call api_chat<EN, J, F, Z, B, T, M, REC, TX, TK>(%z_2, %z_3, f, %z_4, b, t, m, rec, tx, tk, %sz_5, srec, %stx_18, stk, %w_16) lend(%sen_17, %sj_18)
+      yield (%k_18, %hay, %sis_3, %otro, %sz_6, %sen_18, %srec_2, %sj_19, %stx_19, %stk_2, %w_17)
+    }, else = {
+      %si_10 = u64.eq(%k_17, 0:u64<wrap>)
+      (%k_20, %hay_3, %sen_20, %srec_4, %sj_21, %stx_21, %stk_4, %w_19) = gamma(%si_10, then = {
+        %a = cast<u64<wrap>>(f[6:u64<wrap>])
+        (%hay_2, %k_19, %srec_3, %stx_20, %stk_3, %w_18, %sen_19, %sj_20) = call api_prompt<EN, J, B, T, M, REC, TX, TK>(%z_2, %z_3, %a, b, t, m, rec, tx, tk, srec, %stx_18, stk, %w_16) lend(%sen_17, %sj_18)
+        yield (%k_19, %hay_2, %sen_19, %srec_3, %sj_20, %stx_20, %stk_3, %w_18)
+      }, else = {
+        yield (%k_17, 0:u64<wrap>, %sen_17, srec, %sj_18, %stx_18, stk, %w_16)
+      })
+      yield (%k_20, %hay_3, %sis_2, false, %sz_5, %sen_20, %srec_4, %sj_21, %stx_21, %stk_4, %w_19)
+    })
+    yield (%k_21, %hay_4, %sis_4, %otro_2, %sz_7, %sen_21, %srec_5, %sj_22, %stx_22, %stk_5, %w_20)
+  })
+  %si_11 = u64.eq(%k_22, 0:u64<wrap>)
+  %si_12 = bool.not(%otro_3)
+  %si_13 = bool.and(%si_11, %si_12)
+  (%k_28, %stx_31) = gamma(%si_13, then = {
+    %si_14 = u64.eq(%hay_5, 0:u64<wrap>)
+    (%k_27, %stx_30) = gamma(%si_14, then = {
+      %pal_17 = slice.sub(%pal, 163:u64<wrap>, 22:u64<wrap>)
+      (%k_23, %stx_24) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_17, %stx_23)
+      yield (%k_23, %stx_24)
+    }, else = {
+      %si_15 = u64.ge(%hay_5, %ctx)
+      (%k_26, %stx_29) = gamma(%si_15, then = {
+        %pal_18 = slice.sub(%pal, 185:u64<wrap>, 16:u64<wrap>)
+        (%a_2, %stx_25) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_18, %stx_23)
+        (%k_24, %stx_26) = call ht_num<TX>(tx, %a_2, %hay_5, %stx_25)
+        %pal_19 = slice.sub(%pal, 201:u64<wrap>, 28:u64<wrap>)
+        (%a_3, %stx_27) = call ht_pon<TX, PAL>(tx, %k_24, %pal_19, %stx_26)
+        (%k_25, %stx_28) = call ht_num<TX>(tx, %a_3, %ctx, %stx_27)
+        yield (%k_25, %stx_28)
+      }, else = {
+        yield (%k_22, %stx_23)
+      })
+      yield (%k_26, %stx_29)
+    })
+    yield (%k_27, %stx_30)
+  }, else = {
+    yield (%k_22, %stx_23)
+  })
+  %si_16 = u64.eq(%k_28, 0:u64<wrap>)
+  %si_17 = bool.not(%otro_3)
+  %si_18 = bool.and(%si_16, %si_17)
+  (%k_37, %sz_13, %sen_39, %snum_5, %sj_45, %stx_40, %w_30) = gamma(%si_18, then = {
+    %libres = u64.sub<wrap>(%ctx, %hay_5)
+    %pal_20 = slice.sub(%pal, 229:u64<wrap>, 21:u64<wrap>)
+    (%a_4, %sen_23, %sj_24) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_20) lend(%sen_22, %sj_23)
+    %si_19 = u64.ne(%a_4, 0:u64<wrap>)
+    (%si_24, %sj_26) = gamma(%si_19, then = {
+      %si_20 = u64.mul<wrap>(2:u64<wrap>, %a_4)
+      (%si_21, %sj_25) = load<J>(%z_3, %si_20, %sj_24)
+      %si_22 = u64.and(%si_21, 255:u64<wrap>)
+      %si_23 = u64.ne(%si_22, 0:u64<wrap>)
+      yield (%si_23, %sj_25)
+    }, else = {
+      yield (false, %sj_24)
+    })
+    (%k_31, %lim_3, %sen_26, %sj_29, %stx_34, %w_24) = gamma(%si_24, then = {
+      %pal_21 = slice.sub(%pal, 229:u64<wrap>, 21:u64<wrap>)
+      (%lim, %k_29, %stx_32, %w_22, %sen_24, %sj_27) = call api_entero<EN, J, PAL, TX>(%z_2, %z_3, %pal_21, %libres, 1:u64<wrap>, %libres, %k_28, tx, %stx_31, %w_21) lend(%sen_23, %sj_26)
+      yield (%k_29, %lim, %sen_24, %sj_27, %stx_32, %w_22)
+    }, else = {
+      %pal_22 = slice.sub(%pal, 250:u64<wrap>, 10:u64<wrap>)
+      %a_5 = u64.min(16:u64<wrap>, %libres)
+      %a_6 = select(%chat_4, %libres, %a_5)
+      (%lim_2, %k_30, %stx_33, %w_23, %sen_25, %sj_28) = call api_entero<EN, J, PAL, TX>(%z_2, %z_3, %pal_22, %a_6, 1:u64<wrap>, %libres, %k_28, tx, %stx_31, %w_21) lend(%sen_23, %sj_26)
+      yield (%k_30, %lim_2, %sen_25, %sj_28, %stx_33, %w_23)
+    })
+    %i = u64.add<wrap>(%o, 20:u64<wrap>)
+    %sz_9 = store<Z>(z, %i, %lim_3, %sz_8)
+    %pal_23 = slice.sub(%pal, 260:u64<wrap>, 11:u64<wrap>)
+    (%r, %k_32, %stx_35, %w_25, %sen_27, %sj_30) = call api_real<EN, J, PAL, TX>(%z_2, %z_3, %pal_23, 0.000000:f64<ieee754>, 0.000000:f64<ieee754>, 100.000000:f64<ieee754>, 0:u64<wrap>, %k_31, tx, %stx_34, %w_24) lend(%sen_26, %sj_29)
+    %i_2 = u64.mul<wrap>(4:u64<wrap>, c)
+    %snum_2 = store<NUM>(num, %i_2, %r, snum)
+    %pal_24 = slice.sub(%pal, 271:u64<wrap>, 5:u64<wrap>)
+    (%r_2, %k_33, %stx_36, %w_26, %sen_28, %sj_31) = call api_real<EN, J, PAL, TX>(%z_2, %z_3, %pal_24, 1.000000:f64<ieee754>, 0.000001:f64<ieee754>, 1.000000:f64<ieee754>, 1:u64<wrap>, %k_32, tx, %stx_35, %w_25) lend(%sen_27, %sj_30)
+    %i_3 = u64.mul<wrap>(4:u64<wrap>, c)
+    %i_4 = u64.add<wrap>(%i_3, 1:u64<wrap>)
+    %snum_3 = store<NUM>(num, %i_4, %r_2, %snum_2)
+    %pal_25 = slice.sub(%pal, 276:u64<wrap>, 5:u64<wrap>)
+    (%y, %k_34, %stx_37, %w_27, %sen_29, %sj_32) = call api_entero<EN, J, PAL, TX>(%z_2, %z_3, %pal_25, 0:u64<wrap>, 18446744073709551615:u64<wrap>, 2147483648:u64<wrap>, %k_33, tx, %stx_36, %w_26) lend(%sen_28, %sj_31)
+    %i_5 = u64.add<wrap>(%o, 21:u64<wrap>)
+    %v_7 = u64.shr<wrap>(%y, 63:u64<wrap>)
+    %v_8 = u64.eq(%v_7, 1:u64<wrap>)
+    %v_9 = select(%v_8, 0:u64<wrap>, %y)
+    %sz_10 = store<Z>(z, %i_5, %v_9, %sz_9)
+    %pal_26 = slice.sub(%pal, 281:u64<wrap>, 16:u64<wrap>)
+    (%r_3, %k_35, %stx_38, %w_28, %sen_30, %sj_33) = call api_real<EN, J, PAL, TX>(%z_2, %z_3, %pal_26, 0.000000:f64<ieee754>, -2.000000:f64<ieee754>, 2.000000:f64<ieee754>, 2:u64<wrap>, %k_34, tx, %stx_37, %w_27) lend(%sen_29, %sj_32)
+    %i_6 = u64.mul<wrap>(4:u64<wrap>, c)
+    %i_7 = u64.add<wrap>(%i_6, 2:u64<wrap>)
+    %snum_4 = store<NUM>(num, %i_7, %r_3, %snum_3)
+    %pal_27 = slice.sub(%pal, 297:u64<wrap>, 4:u64<wrap>)
+    (%y_2, %k_36, %stx_39, %w_29, %sen_31, %sj_34) = call api_entero<EN, J, PAL, TX>(%z_2, %z_3, %pal_27, 0:u64<wrap>, 0:u64<wrap>, 9223372036854775807:u64<wrap>, %k_35, tx, %stx_38, %w_28) lend(%sen_30, %sj_33)
+    %i_8 = u64.add<wrap>(%o, 22:u64<wrap>)
+    %sz_11 = store<Z>(z, %i_8, %y_2, %sz_10)
+    %pal_28 = slice.sub(%pal, 297:u64<wrap>, 4:u64<wrap>)
+    (%a_7, %sen_32, %sj_35) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_28) lend(%sen_31, %sj_34)
+    %pal_29 = slice.sub(%pal, 301:u64<wrap>, 9:u64<wrap>)
+    (%r2, %sen_33, %sj_36) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_29) lend(%sen_32, %sj_35)
+    %i_9 = u64.add<wrap>(%o, 24:u64<wrap>)
+    %v_10 = u64.ne(%a_7, 0:u64<wrap>)
+    (%v_15, %sj_38) = gamma(%v_10, then = {
+      %v_11 = u64.mul<wrap>(2:u64<wrap>, %a_7)
+      (%v_12, %sj_37) = load<J>(%z_3, %v_11, %sj_36)
+      %v_13 = u64.and(%v_12, 255:u64<wrap>)
+      %v_14 = u64.ne(%v_13, 0:u64<wrap>)
+      yield (%v_14, %sj_37)
+    }, else = {
+      yield (false, %sj_36)
+    })
+    %v_16 = select(%v_15, 1:u64<wrap>, 0:u64<wrap>)
+    %pal_30 = slice.sub(%pal, 310:u64<wrap>, 10:u64<wrap>)
+    (%a_8, %sen_34, %sj_39) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_30) lend(%sen_33, %sj_38)
+    (%v_17, %sen_35, %sj_40) = call pl_cierto<EN, J>(%z_2, %z_3, %a_8) lend(%sen_34, %sj_39)
+    %v_18 = select(%v_17, 2:u64<wrap>, 0:u64<wrap>)
+    %v_19 = u64.or(%v_16, %v_18)
+    %v_20 = u64.ne(%r2, 0:u64<wrap>)
+    (%v_28, %sen_38, %sj_44) = gamma(%v_20, then = {
+      %v_21 = u64.mul<wrap>(2:u64<wrap>, %r2)
+      (%v_22, %sj_41) = load<J>(%z_3, %v_21, %sj_40)
+      %v_23 = u64.and(%v_22, 255:u64<wrap>)
+      %v_24 = u64.ne(%v_23, 0:u64<wrap>)
+      (%v_27, %sen_37, %sj_43) = gamma(%v_24, then = {
+        (%v_25, %sen_36, %sj_42) = call pl_cierto<EN, J>(%z_2, %z_3, %r2) lend(%sen_35, %sj_41)
+        %v_26 = bool.not(%v_25)
+        yield (%v_26, %sen_36, %sj_42)
+      }, else = {
+        yield (false, %sen_35, %sj_41)
+      })
+      yield (%v_27, %sen_37, %sj_43)
+    }, else = {
+      yield (false, %sen_35, %sj_40)
+    })
+    %v_29 = select(%v_28, 4:u64<wrap>, 0:u64<wrap>)
+    %v_30 = u64.or(%v_19, %v_29)
+    %sz_12 = store<Z>(z, %i_9, %v_30, %sz_11)
+    yield (%k_36, %sz_12, %sen_38, %snum_4, %sj_44, %stx_39, %w_29)
+  }, else = {
+    yield (%k_28, %sz_8, %sen_22, snum, %sj_23, %stx_31, %w_21)
+  })
+  %ma = u64.add<wrap>(%o, 7:u64<wrap>)
+  (%ma_2, %sz_14) = load<Z>(z, %ma, %sz_13)
+  %si_25 = u64.eq(%k_37, 0:u64<wrap>)
+  %si_26 = bool.not(%otro_3)
+  %si_27 = bool.and(%si_25, %si_26)
+  (%si_29, %sen_42, %sj_48) = gamma(%si_27, then = {
+    %pal_31 = slice.sub(%pal, 320:u64<wrap>, 6:u64<wrap>)
+    (%a_9, %sen_40, %sj_46) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_31) lend(%sen_39, %sj_45)
+    (%si_28, %sen_41, %sj_47) = call pl_cierto<EN, J>(%z_2, %z_3, %a_9) lend(%sen_40, %sj_46)
+    yield (%si_28, %sen_41, %sj_47)
+  }, else = {
+    yield (false, %sen_39, %sj_45)
+  })
+  (%k_41, %ma_14, %sen_51, %sj_58, %stx_44) = gamma(%si_29, then = {
+    %ma_3 = u64.or(%ma_2, 2:u64<wrap>)
+    %ma_4 = u64.xor(18446744073709551615:u64<wrap>, 16:u64<wrap>)
+    %ma_5 = u64.and(%ma_3, %ma_4)
+    %pal_32 = slice.sub(%pal, 326:u64<wrap>, 14:u64<wrap>)
+    (%a_10, %sen_43, %sj_49) = call json_clave<EN, J, PAL>(%z_2, %z_3, 0:u64<wrap>, %pal_32) lend(%sen_42, %sj_48)
+    (%si_30, %sen_44, %sj_50) = call pl_cierto<EN, J>(%z_2, %z_3, %a_10) lend(%sen_43, %sj_49)
+    (%k_40, %ma_13, %sen_50, %sj_57, %stx_43) = gamma(%si_30, then = {
+      %si_31 = u64.mul<wrap>(2:u64<wrap>, %a_10)
+      (%si_32, %sj_51) = load<J>(%z_3, %si_31, %sj_50)
+      %si_33 = u64.and(%si_32, 255:u64<wrap>)
+      %si_34 = u64.ne(%si_33, 8:u64<wrap>)
+      (%k_39, %ma_12, %sen_49, %sj_56, %stx_42) = gamma(%si_34, then = {
+        %pal_33 = slice.sub(%pal, 340:u64<wrap>, 35:u64<wrap>)
+        (%k_38, %stx_41) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_33, %stx_40)
+        yield (%k_38, %ma_5, %sen_44, %sj_51, %stx_41)
+      }, else = {
+        %pal_34 = slice.sub(%pal, 375:u64<wrap>, 13:u64<wrap>)
+        (%a_11, %sen_45, %sj_52) = call api_dentro<EN, J, PAL>(%z_2, %z_3, %a_10, %pal_34) lend(%sen_44, %sj_51)
+        (%ma_6, %sen_46, %sj_53) = call pl_cierto<EN, J>(%z_2, %z_3, %a_11) lend(%sen_45, %sj_52)
+        %ma_7 = select(%ma_6, 4:u64<wrap>, 0:u64<wrap>)
+        %pal_35 = slice.sub(%pal, 388:u64<wrap>, 22:u64<wrap>)
+        (%a_12, %sen_47, %sj_54) = call api_dentro<EN, J, PAL>(%z_2, %z_3, %a_10, %pal_35) lend(%sen_46, %sj_53)
+        (%ma_8, %sen_48, %sj_55) = call pl_cierto<EN, J>(%z_2, %z_3, %a_12) lend(%sen_47, %sj_54)
+        %ma_9 = select(%ma_8, 8:u64<wrap>, 0:u64<wrap>)
+        %ma_10 = u64.or(%ma_7, %ma_9)
+        %ma_11 = u64.or(%ma_5, %ma_10)
+        yield (%k_37, %ma_11, %sen_48, %sj_55, %stx_40)
+      })
+      yield (%k_39, %ma_12, %sen_49, %sj_56, %stx_42)
+    }, else = {
+      yield (%k_37, %ma_5, %sen_44, %sj_50, %stx_40)
+    })
+    yield (%k_40, %ma_13, %sen_50, %sj_57, %stx_43)
+  }, else = {
+    yield (%k_37, %ma_2, %sen_42, %sj_48, %stx_40)
+  })
+  %si_35 = u64.eq(%k_41, 0:u64<wrap>)
+  %si_36 = bool.not(%otro_3)
+  %si_37 = bool.and(%si_35, %si_36)
+  (%si_42, %sz_16) = gamma(%si_37, then = {
+    %si_38 = cast<u64<wrap>>(f[11:u64<wrap>])
+    %si_39 = u64.add<wrap>(%g_2, 8:u64<wrap>)
+    (%si_40, %sz_15) = load<Z>(z, %si_39, %sz_14)
+    %si_41 = u64.le(%si_38, %si_40)
+    yield (%si_41, %sz_15)
+  }, else = {
+    yield (false, %sz_14)
+  })
+  (%cod, %k_43, %stx_46) = gamma(%si_42, then = {
+    %pal_36 = slice.sub(%pal, 410:u64<wrap>, 31:u64<wrap>)
+    (%k_42, %stx_45) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_36, %stx_44)
+    yield (503:u64<wrap>, %k_42, %stx_45)
+  }, else = {
+    yield (400:u64<wrap>, %k_41, %stx_44)
+  })
+  %si_43 = u64.ne(%k_43, 0:u64<wrap>)
+  (%sz_49, %sen_54, %ssa_11, %sids_6, %stx_48, %stk_11, %w_37) = gamma(%si_43, then = {
+    (%sz_17, %ssa_2, %w_31, %stx_47) = call api_error<Z, F, SA, TX>(z, f, sa, tx, c, %k_43, %cod, ahora, %sz_16, ssa, %w_30) lend(%stx_46)
+    yield (%sz_17, %sen_51, %ssa_2, sids, %stx_47, %stk_6, %w_31)
+  }, else = {
+    (%sz_48, %sen_53, %ssa_10, %sids_5, %stk_10, %w_36) = gamma(%otro_3, then = {
+      %i_10 = u64.add<wrap>(%o, 0:u64<wrap>)
+      %sz_18 = store<Z>(z, %i_10, 3:u64<wrap>, %sz_16)
+      %sz_19 = call api_avisa<Z, F>(z, f, 2:u64<wrap>, c, %sz_18)
+      yield (%sz_19, %sen_51, ssa, sids, %stk_6, %w_30)
+    }, else = {
+      (%sids_4, %stk_9) = theta_while(max = %hay_5, init = (sids, %stk_6)) |%i_11, (%sids_2, %stk_7)| {
+        %i_12 = u64.mul<wrap>(c, %ctx)
+        %i_13 = u64.add<wrap>(%i_12, %i_11)
+        (%v_32, %stk_8) = load<TK>(tk, %i_11, %stk_7)
+        %v_31 = cast<u64<wrap>>(%v_32)
+        %v_33 = cast<u32<wrap>>(%v_31)
+        %sids_3 = store<IDS>(ids, %i_13, %v_33, %sids_2)
+        yield (continue = true, next_sids_2 = %sids_3, next_stk_7 = %stk_8)
+      }
+      (%sz_20, %sen_52) = call api_traga<Z, F, EN>(z, f, en, c, %sz_16, %sen_51)
+      %cuenta = u64.add<wrap>(%g_2, 9:u64<wrap>)
+      (%cuenta_2, %sz_21) = load<Z>(z, %cuenta, %sz_20)
+      %cuenta_3 = u64.add<wrap>(%cuenta_2, 1:u64<wrap>)
+      %i_14 = u64.add<wrap>(%g_2, 9:u64<wrap>)
+      %sz_22 = store<Z>(z, %i_14, %cuenta_3, %sz_21)
+      %i_15 = u64.add<wrap>(%g_2, 8:u64<wrap>)
+      %v_34 = u64.add<wrap>(%g_2, 8:u64<wrap>)
+      (%v_35, %sz_23) = load<Z>(z, %v_34, %sz_22)
+      %v_36 = u64.add<wrap>(%v_35, 1:u64<wrap>)
+      %sz_24 = store<Z>(z, %i_15, %v_36, %sz_23)
+      %i_16 = u64.add<wrap>(%o, 9:u64<wrap>)
+      %sz_25 = store<Z>(z, %i_16, %hay_5, %sz_24)
+      %i_17 = u64.add<wrap>(%o, 10:u64<wrap>)
+      %sz_26 = store<Z>(z, %i_17, 0:u64<wrap>, %sz_25)
+      %sz_27 = call api_vuelve<Z>(z, %o, %sz_26)
+      %i_18 = u64.add<wrap>(%o, 13:u64<wrap>)
+      %sz_28 = store<Z>(z, %i_18, 0:u64<wrap>, %sz_27)
+      %i_19 = u64.add<wrap>(%o, 17:u64<wrap>)
+      %sz_29 = store<Z>(z, %i_19, 0:u64<wrap>, %sz_28)
+      %i_20 = u64.add<wrap>(%o, 19:u64<wrap>)
+      %sz_30 = store<Z>(z, %i_20, 0:u64<wrap>, %sz_29)
+      %i_21 = u64.add<wrap>(%o, 23:u64<wrap>)
+      %sz_31 = store<Z>(z, %i_21, %sis_5, %sz_30)
+      %i_22 = u64.add<wrap>(%o, 7:u64<wrap>)
+      %sz_32 = store<Z>(z, %i_22, %ma_14, %sz_31)
+      %i_23 = u64.add<wrap>(%o, 14:u64<wrap>)
+      %a_13 = u64.add<wrap>(%g_2, 3:u64<wrap>)
+      (%a_14, %sz_33) = load<Z>(z, %a_13, %sz_32)
+      %a_15 = u64.mul<wrap>(%cuenta_3, 11400714819323198485:u64<wrap>)
+      %a_16 = u64.add<wrap>(%a_14, %a_15)
+      %v_37 = call api_azar(%a_16)
+      %sz_34 = store<Z>(z, %i_23, %v_37, %sz_33)
+      %i_24 = u64.add<wrap>(%o, 15:u64<wrap>)
+      %a_17 = u64.add<wrap>(%g_2, 3:u64<wrap>)
+      %a_18 = u64.add<wrap>(%a_17, 1:u64<wrap>)
+      (%a_19, %sz_35) = load<Z>(z, %a_18, %sz_34)
+      %a_20 = u64.mul<wrap>(%cuenta_3, 11400714819323198485:u64<wrap>)
+      %a_21 = u64.xor(%a_19, %a_20)
+      %v_38 = call api_azar(%a_21)
+      %sz_36 = store<Z>(z, %i_24, %v_38, %sz_35)
+      %hora = u64.add<wrap>(%g_2, 2:u64<wrap>)
+      (%hora_2, %sz_37) = load<Z>(z, %hora, %sz_36)
+      %hora_3 = u64.add<wrap>(ahora, %hora_2)
+      %hora_4 = u64.div<wrap>(%hora_3, 1000000000:u64<wrap>)
+      %i_25 = u64.add<wrap>(%o, 16:u64<wrap>)
+      %sz_38 = store<Z>(z, %i_25, %hora_4, %sz_37)
+      %i_26 = u64.add<wrap>(%o, 8:u64<wrap>)
+      %sz_39 = store<Z>(z, %i_26, 18446744073709551615:u64<wrap>, %sz_38)
+      %i_27 = u64.add<wrap>(%o, 0:u64<wrap>)
+      %sz_40 = store<Z>(z, %i_27, 4:u64<wrap>, %sz_39)
+      %si_44 = u64.and(%ma_14, 2:u64<wrap>)
+      %si_45 = u64.ne(%si_44, 0:u64<wrap>)
+      (%sz_46, %ssa_9, %w_35) = gamma(%si_45, then = {
+        %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+        %s0_2 = u64.mul<wrap>(c, %s0)
+        (%q, %ssa_3, %w_32) = call http_estado<SA>(sa, %s0_2, 200:u64<wrap>, %hora_4, ssa, %w_30)
+        %pal_37 = slice.sub(%pal, 441:u64<wrap>, 79:u64<wrap>)
+        (%q_2, %ssa_4) = call ht_pon<SA, PAL>(sa, %q, %pal_37, %ssa_3)
+        (%q_5, %sz_42, %ssa_8, %w_34) = gamma(%chat_4, then = {
+          %pal_38 = slice.sub(%pal, 520:u64<wrap>, 6:u64<wrap>)
+          (%a_22, %ssa_5) = call ht_pon<SA, PAL>(sa, %q_2, %pal_38, %ssa_4)
+          (%q_3, %ssa_6, %w_33, %sz_41) = call api_inicio<Z, SA, NOM>(z, sa, nom, %o, %a_22, true, %ssa_5, %w_32) lend(%sz_40)
+          %pal_39 = slice.sub(%pal, 526:u64<wrap>, 86:u64<wrap>)
+          (%q_4, %ssa_7) = call ht_pon<SA, PAL>(sa, %q_3, %pal_39, %ssa_6)
+          yield (%q_4, %sz_41, %ssa_7, %w_33)
+        }, else = {
+          yield (%q_2, %sz_40, %ssa_4, %w_32)
+        })
+        %i_28 = u64.add<wrap>(%o, 5:u64<wrap>)
+        %sz_43 = store<Z>(z, %i_28, 0:u64<wrap>, %sz_42)
+        %i_29 = u64.add<wrap>(%o, 6:u64<wrap>)
+        %v_39 = u64.sub<wrap>(%q_5, %s0_2)
+        %sz_44 = store<Z>(z, %i_29, %v_39, %sz_43)
+        %i_30 = u64.add<wrap>(%o, 8:u64<wrap>)
+        %v_40 = cast<u64<wrap>>(f[21:u64<wrap>])
+        %v_41 = u64.add<wrap>(ahora, %v_40)
+        %sz_45 = store<Z>(z, %i_30, %v_41, %sz_44)
+        yield (%sz_45, %ssa_8, %w_34)
+      }, else = {
+        yield (%sz_40, ssa, %w_30)
+      })
+      %sz_47 = call api_avisa<Z, F>(z, f, 1:u64<wrap>, c, %sz_46)
+      yield (%sz_47, %sen_52, %ssa_9, %sids_4, %stk_9, %w_35)
+    })
+    yield (%sz_48, %sen_53, %ssa_10, %sids_5, %stx_46, %stk_10, %w_36)
+  })
+  return (%sz_49, %sen_54, %ssa_11, %sids_6, %snum_5, %srec_6, %sj_58, %stx_48, sty, %stk_11, %w_37)
+}
+
+; El valor de la clave `nom` dentro del objeto a.
+fn api_dentro<X, J, NOM>(x: slice<X, shr, u8<wrap>>, j: slice<J, shr, u64<wrap>>, a: u64<wrap>, nom: slice<NOM, shr, u8<wrap>>) -> (k: u64<wrap>)
+{
+  %k = call json_clave<X, J, NOM>(x, j, a, nom)
+  return (%k)
+}
+
+; El estado del servidor, para quien lo vigila.
+fn api_salud<Z, F, SA>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, sa: slice<SA, mut, u8<wrap>>, c: u64<wrap>, ahora: u64<wrap>, sz: st<Z>, ssa: st<SA>, w: st<world>) -> (sz': st<Z>, ssa': st<SA>, w': st<world>)
+where disjoint(Z, F, SA)
+{
+  (%pal, %tpal) = region.bytes<PAL>("{\"listo\": true, \"en_marcha\": {\"listo\": false, \"en_marcha\": , \"esperan\": , \"borrador\": {\"pasadas\": , \"tokens\": }, \"prefijo\": {\"tokens\": , \"usos\": , \"ram\": {\"caben\": , \"guardadas\": , \"vueltas\": ")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %d = cast<u64<wrap>>(f[4:u64<wrap>])
+  %d_2 = u64.mul<wrap>(c, %d)
+  %d_3 = u64.add<wrap>(%d_2, 512:u64<wrap>)
+  %vivo = cast<u64<wrap>>(f[12:u64<wrap>])
+  %vivo_2 = u64.ne(%vivo, 0:u64<wrap>)
+  (%q_3, %ssa_4) = gamma(%vivo_2, then = {
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 29:u64<wrap>)
+    (%q, %ssa_2) = call ht_pon<SA, PAL>(sa, %d_3, %pal_2, ssa)
+    yield (%q, %ssa_2)
+  }, else = {
+    %pal_3 = slice.sub(%pal, 29:u64<wrap>, 30:u64<wrap>)
+    (%q_2, %ssa_3) = call ht_pon<SA, PAL>(sa, %d_3, %pal_3, ssa)
+    yield (%q_2, %ssa_3)
+  })
+  %a = cast<u64<wrap>>(f[13:u64<wrap>])
+  (%q_4, %ssa_5) = call ht_num<SA>(sa, %q_3, %a, %ssa_4)
+  %pal_4 = slice.sub(%pal, 59:u64<wrap>, 13:u64<wrap>)
+  (%a_2, %ssa_6) = call ht_pon<SA, PAL>(sa, %q_4, %pal_4, %ssa_5)
+  %a_3 = cast<u64<wrap>>(f[14:u64<wrap>])
+  %a_4 = cast<u64<wrap>>(f[0:u64<wrap>])
+  %a_5 = u64.mul<wrap>(%a_4, 32:u64<wrap>)
+  %a_6 = u64.add<wrap>(%a_5, 8:u64<wrap>)
+  (%a_7, %sz_2) = load<Z>(z, %a_6, sz)
+  %a_8 = u64.add<wrap>(%a_3, %a_7)
+  (%q_5, %ssa_7) = call ht_num<SA>(sa, %a_2, %a_8, %ssa_6)
+  %si = cast<u64<wrap>>(f[15:u64<wrap>])
+  %si_2 = u64.ne(%si, 0:u64<wrap>)
+  (%q_8, %ssa_13) = gamma(%si_2, then = {
+    %pal_5 = slice.sub(%pal, 72:u64<wrap>, 26:u64<wrap>)
+    (%a_9, %ssa_8) = call ht_pon<SA, PAL>(sa, %q_5, %pal_5, %ssa_7)
+    %a_10 = cast<u64<wrap>>(f[16:u64<wrap>])
+    (%q_6, %ssa_9) = call ht_num<SA>(sa, %a_9, %a_10, %ssa_8)
+    %pal_6 = slice.sub(%pal, 98:u64<wrap>, 12:u64<wrap>)
+    (%a_11, %ssa_10) = call ht_pon<SA, PAL>(sa, %q_6, %pal_6, %ssa_9)
+    %a_12 = cast<u64<wrap>>(f[17:u64<wrap>])
+    (%a_13, %ssa_11) = call ht_num<SA>(sa, %a_11, %a_12, %ssa_10)
+    %pal_7 = slice.sub(%pal, 110:u64<wrap>, 1:u64<wrap>)
+    (%q_7, %ssa_12) = call ht_pon<SA, PAL>(sa, %a_13, %pal_7, %ssa_11)
+    yield (%q_7, %ssa_12)
+  }, else = {
+    yield (%q_5, %ssa_7)
+  })
+  %si_3 = cast<u64<wrap>>(f[18:u64<wrap>])
+  %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+  (%q_11, %ssa_19) = gamma(%si_4, then = {
+    %pal_8 = slice.sub(%pal, 111:u64<wrap>, 24:u64<wrap>)
+    (%a_14, %ssa_14) = call ht_pon<SA, PAL>(sa, %q_8, %pal_8, %ssa_13)
+    %a_15 = cast<u64<wrap>>(f[19:u64<wrap>])
+    (%q_9, %ssa_15) = call ht_num<SA>(sa, %a_14, %a_15, %ssa_14)
+    %pal_9 = slice.sub(%pal, 135:u64<wrap>, 10:u64<wrap>)
+    (%a_16, %ssa_16) = call ht_pon<SA, PAL>(sa, %q_9, %pal_9, %ssa_15)
+    %a_17 = cast<u64<wrap>>(f[20:u64<wrap>])
+    (%a_18, %ssa_17) = call ht_num<SA>(sa, %a_16, %a_17, %ssa_16)
+    %pal_10 = slice.sub(%pal, 110:u64<wrap>, 1:u64<wrap>)
+    (%q_10, %ssa_18) = call ht_pon<SA, PAL>(sa, %a_18, %pal_10, %ssa_17)
+    yield (%q_10, %ssa_18)
+  }, else = {
+    yield (%q_8, %ssa_13)
+  })
+  ; Quien no lleva `--ram` puede no haber puesto estas casillas.
+  %si_5 = slice.len(f)
+  %si_6 = u64.ge(%si_5, 29:u64<wrap>)
+  %caben = gamma(%si_6, then = {
+    %caben_2 = cast<u64<wrap>>(f[26:u64<wrap>])
+    yield %caben_2
+  }, else = {
+    yield 0:u64<wrap>
+  })
+  %si_7 = u64.ne(%caben, 0:u64<wrap>)
+  (%q_16, %ssa_28) = gamma(%si_7, then = {
+    %pal_12 = slice.sub(%pal, 145:u64<wrap>, 19:u64<wrap>)
+    (%q_13, %ssa_22) = call ht_pon<SA, PAL>(sa, %q_11, %pal_12, %ssa_19)
+    (%q_14, %ssa_23) = call ht_num<SA>(sa, %q_13, %caben, %ssa_22)
+    %pal_13 = slice.sub(%pal, 164:u64<wrap>, 15:u64<wrap>)
+    (%q_15, %ssa_24) = call ht_pon<SA, PAL>(sa, %q_14, %pal_13, %ssa_23)
+    %a_22 = cast<u64<wrap>>(f[27:u64<wrap>])
+    (%q_17, %ssa_25) = call ht_num<SA>(sa, %q_15, %a_22, %ssa_24)
+    %pal_14 = slice.sub(%pal, 179:u64<wrap>, 13:u64<wrap>)
+    (%q_18, %ssa_26) = call ht_pon<SA, PAL>(sa, %q_17, %pal_14, %ssa_25)
+    %a_23 = cast<u64<wrap>>(f[28:u64<wrap>])
+    (%q_19, %ssa_27) = call ht_num<SA>(sa, %q_18, %a_23, %ssa_26)
+    %pal_15 = slice.sub(%pal, 110:u64<wrap>, 1:u64<wrap>)
+    (%q_20, %ssa_29) = call ht_pon<SA, PAL>(sa, %q_19, %pal_15, %ssa_27)
+    yield (%q_20, %ssa_29)
+  }, else = {
+    yield (%q_11, %ssa_19)
+  })
+  %pal_11 = slice.sub(%pal, 110:u64<wrap>, 1:u64<wrap>)
+  (%q_12, %ssa_20) = call ht_pon<SA, PAL>(sa, %q_16, %pal_11, %ssa_28)
+  %a_19 = u64.sub<wrap>(%q_12, %d_3)
+  %a_20 = u64.sub<wrap>(%q_12, %d_3)
+  %a_21 = select(%vivo_2, 200:u64<wrap>, 503:u64<wrap>)
+  (%sz_3, %ssa_21, %w_2) = call api_responde<Z, F, SA>(z, f, sa, c, %a_19, %a_20, %a_21, ahora, %sz_2, %ssa_20, %w0)
+  return (%sz_3, %ssa_21, %w_2)
+}
+
+; La cabecera ya ha llegado entera y ocupa hasta `fin`: decide qué hacer.
+fn api_ruta<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, p: u64<wrap>, fin: u64<wrap>, ahora: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("/v1/chat/completionsno se entiende la peticiónmétodo desconocido/health/v1/models{\"object\": \"list\", \"data\": [{\"id\": , \"object\": \"model\", \"owned_by\": \"osir\"}]}ruta desconocida/v1/completionsusa Content-Type: application/jsonfalta Content-Lengthel cuerpo tiene que ocupar entre 1 y  bytesHTTP/1.1 100 Continue\r\n\r\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %v = cast<u64<wrap>>(f[1:u64<wrap>])
+  %v_2 = u64.add<wrap>(%v, 16:u64<wrap>)
+  %v_3 = u64.mul<wrap>(c, %v_2)
+  %v_4 = cast<u64<wrap>>(f[1:u64<wrap>])
+  %v_5 = u64.add<wrap>(%v_4, 16:u64<wrap>)
+  %z_2 = slice.sub(en, %v_3, %v_5)
+  %z_3 = slice.sub(j, 0:u64<wrap>, 8:u64<wrap>)
+  (%sj_2, %w_2, %sen_2) = call http_cabeza<EN, J>(%z_2, p, fin, %z_3, sj, %w0) lend(sen)
+  (%mal, %sj_3) = load<J>(j, 0:u64<wrap>, %sj_2)
+  (%que, %sj_4) = load<J>(j, 1:u64<wrap>, %sj_3)
+  (%a, %sj_5) = load<J>(j, 2:u64<wrap>, %sj_4)
+  (%e, %sj_6) = load<J>(j, 3:u64<wrap>, %sj_5)
+  (%ver, %sj_7) = load<J>(j, 4:u64<wrap>, %sj_6)
+  (%largo, %sj_8) = load<J>(j, 5:u64<wrap>, %sj_7)
+  (%fl, %sj_9) = load<J>(j, 6:u64<wrap>, %sj_8)
+  %i = u64.add<wrap>(%o, 3:u64<wrap>)
+  %sz_2 = store<Z>(z, %i, fin, sz)
+  %i_2 = u64.add<wrap>(%o, 4:u64<wrap>)
+  %sz_3 = store<Z>(z, %i_2, 0:u64<wrap>, %sz_2)
+  %i_3 = u64.add<wrap>(%o, 23:u64<wrap>)
+  %sz_4 = store<Z>(z, %i_3, 0:u64<wrap>, %sz_3)
+  ; Un GET con cuerpo se contesta, pero no se sigue: lo que venga detrás no es otra petición.
+  %solo = u64.eq(%que, 1:u64<wrap>)
+  %solo_2 = u64.eq(%largo, 0:u64<wrap>)
+  %solo_3 = u64.eq(%largo, 18446744073709551615:u64<wrap>)
+  %solo_4 = bool.or(%solo_2, %solo_3)
+  %solo_5 = bool.and(%solo, %solo_4)
+  %solo_6 = u64.and(%fl, 16:u64<wrap>)
+  %solo_7 = u64.eq(%solo_6, 0:u64<wrap>)
+  %solo_8 = bool.and(%solo_5, %solo_7)
+  %sigue = u64.eq(%ver, 1:u64<wrap>)
+  %sigue_2 = u64.and(%fl, 2:u64<wrap>)
+  %sigue_3 = u64.eq(%sigue_2, 0:u64<wrap>)
+  %sigue_4 = bool.and(%sigue, %sigue_3)
+  %sigue_5 = u64.eq(%ver, 0:u64<wrap>)
+  %sigue_6 = u64.and(%fl, 6:u64<wrap>)
+  %sigue_7 = u64.eq(%sigue_6, 4:u64<wrap>)
+  %sigue_8 = bool.and(%sigue_5, %sigue_7)
+  %sigue_9 = bool.or(%sigue_4, %sigue_8)
+  %sigue_10 = u64.eq(%que, 2:u64<wrap>)
+  %sigue_11 = bool.or(%solo_8, %sigue_10)
+  %sigue_12 = bool.and(%sigue_9, %sigue_11)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 20:u64<wrap>)
+  (%chat, %sen_3) = call ht_es<EN, PAL>(%z_2, %a, %e, %pal_2) lend(%sen_2)
+  %i_4 = u64.add<wrap>(%o, 7:u64<wrap>)
+  %v_6 = select(%sigue_12, 16:u64<wrap>, 0:u64<wrap>)
+  %v_7 = select(%chat, 1:u64<wrap>, 0:u64<wrap>)
+  %v_8 = u64.or(%v_6, %v_7)
+  %v_9 = u64.eq(%que, 2:u64<wrap>)
+  %v_10 = bool.or(%solo_8, %v_9)
+  %v_11 = select(%v_10, 0:u64<wrap>, 32:u64<wrap>)
+  %v_12 = u64.or(%v_8, %v_11)
+  %sz_5 = store<Z>(z, %i_4, %v_12, %sz_4)
+  %si = u64.eq(%que, 2:u64<wrap>)
+  %si_2 = u64.eq(%mal, 0:u64<wrap>)
+  %si_3 = bool.and(%si, %si_2)
+  %si_4 = u64.lt(%largo, 18446744073709551614:u64<wrap>)
+  %si_5 = bool.and(%si_3, %si_4)
+  %si_6 = u64.and(%fl, 16:u64<wrap>)
+  %si_7 = u64.eq(%si_6, 0:u64<wrap>)
+  %si_8 = bool.and(%si_5, %si_7)
+  %sz_8 = gamma(%si_8, then = {
+    %i_5 = u64.add<wrap>(%o, 4:u64<wrap>)
+    %sz_6 = store<Z>(z, %i_5, %largo, %sz_5)
+    %i_6 = u64.add<wrap>(%o, 0:u64<wrap>)
+    %sz_7 = store<Z>(z, %i_6, 2:u64<wrap>, %sz_6)
+    yield %sz_7
+  }, else = {
+    yield %sz_5
+  })
+  %si_9 = u64.ne(%mal, 0:u64<wrap>)
+  (%cod_9, %k_17, %sz_26, %sen_11, %ssa_17, %stx_19, %w_9) = gamma(%si_9, then = {
+    %pal_3 = slice.sub(%pal, 20:u64<wrap>, 27:u64<wrap>)
+    (%k, %stx_2) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_3, stx)
+    yield (%mal, %k, %sz_8, %sen_3, ssa, %stx_2, %w_2)
+  }, else = {
+    %si_10 = u64.eq(%que, 3:u64<wrap>)
+    (%cod_8, %k_16, %sz_25, %sen_10, %ssa_16, %stx_18, %w_8) = gamma(%si_10, then = {
+      %pal_4 = slice.sub(%pal, 47:u64<wrap>, 19:u64<wrap>)
+      (%k_2, %stx_3) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_4, stx)
+      yield (501:u64<wrap>, %k_2, %sz_8, %sen_3, ssa, %stx_3, %w_2)
+    }, else = {
+      %si_11 = u64.eq(%que, 1:u64<wrap>)
+      (%cod_7, %k_15, %sz_24, %sen_9, %ssa_15, %stx_17, %w_7) = gamma(%si_11, then = {
+        %i_7 = u64.add<wrap>(%o, 0:u64<wrap>)
+        %sz_9 = store<Z>(z, %i_7, 2:u64<wrap>, %sz_8)
+        %pal_5 = slice.sub(%pal, 66:u64<wrap>, 7:u64<wrap>)
+        (%si_12, %sen_4) = call ht_es<EN, PAL>(%z_2, %a, %e, %pal_5) lend(%sen_3)
+        (%cod_2, %k_5, %sz_15, %sen_6, %ssa_8, %stx_6, %w_6) = gamma(%si_12, then = {
+          (%sz_10, %ssa_2, %w_3) = call api_salud<Z, F, SA>(z, f, sa, c, ahora, %sz_9, ssa, %w_2)
+          %i_8 = u64.add<wrap>(%o, 0:u64<wrap>)
+          %sz_11 = store<Z>(z, %i_8, 5:u64<wrap>, %sz_10)
+          yield (0:u64<wrap>, 0:u64<wrap>, %sz_11, %sen_4, %ssa_2, stx, %w_3)
+        }, else = {
+          %pal_6 = slice.sub(%pal, 73:u64<wrap>, 10:u64<wrap>)
+          (%si_13, %sen_5) = call ht_es<EN, PAL>(%z_2, %a, %e, %pal_6) lend(%sen_4)
+          (%cod, %k_4, %sz_14, %ssa_7, %stx_5, %w_5) = gamma(%si_13, then = {
+            %d = cast<u64<wrap>>(f[4:u64<wrap>])
+            %d_2 = u64.mul<wrap>(c, %d)
+            %d_3 = u64.add<wrap>(%d_2, 512:u64<wrap>)
+            %pal_7 = slice.sub(%pal, 83:u64<wrap>, 35:u64<wrap>)
+            (%a_2, %ssa_3) = call ht_pon<SA, PAL>(sa, %d_3, %pal_7, ssa)
+            (%q, %ssa_4) = call ht_pon<SA, NOM>(sa, %a_2, nom, %ssa_3)
+            %pal_8 = slice.sub(%pal, 118:u64<wrap>, 42:u64<wrap>)
+            (%q_2, %ssa_5) = call ht_pon<SA, PAL>(sa, %q, %pal_8, %ssa_4)
+            %a_3 = u64.sub<wrap>(%q_2, %d_3)
+            %a_4 = u64.sub<wrap>(%q_2, %d_3)
+            (%sz_12, %ssa_6, %w_4) = call api_responde<Z, F, SA>(z, f, sa, c, %a_3, %a_4, 200:u64<wrap>, ahora, %sz_9, %ssa_5, %w_2)
+            %i_9 = u64.add<wrap>(%o, 0:u64<wrap>)
+            %sz_13 = store<Z>(z, %i_9, 5:u64<wrap>, %sz_12)
+            yield (0:u64<wrap>, 0:u64<wrap>, %sz_13, %ssa_6, stx, %w_4)
+          }, else = {
+            %pal_9 = slice.sub(%pal, 160:u64<wrap>, 16:u64<wrap>)
+            (%k_3, %stx_4) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_9, stx)
+            yield (404:u64<wrap>, %k_3, %sz_9, ssa, %stx_4, %w_2)
+          })
+          yield (%cod, %k_4, %sz_14, %sen_5, %ssa_7, %stx_5, %w_5)
+        })
+        yield (%cod_2, %k_5, %sz_15, %sen_6, %ssa_8, %stx_6, %w_6)
+      }, else = {
+        %si_14 = bool.not(%chat)
+        (%si_17, %sen_8) = gamma(%si_14, then = {
+          %pal_10 = slice.sub(%pal, 176:u64<wrap>, 15:u64<wrap>)
+          (%si_15, %sen_7) = call ht_es<EN, PAL>(%z_2, %a, %e, %pal_10) lend(%sen_3)
+          %si_16 = bool.not(%si_15)
+          yield (%si_16, %sen_7)
+        }, else = {
+          yield (false, %sen_3)
+        })
+        (%cod_6, %k_14, %sz_23, %ssa_14, %stx_16) = gamma(%si_17, then = {
+          %pal_11 = slice.sub(%pal, 160:u64<wrap>, 16:u64<wrap>)
+          (%k_6, %stx_7) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_11, stx)
+          yield (404:u64<wrap>, %k_6, %sz_8, ssa, %stx_7)
+        }, else = {
+          %si_18 = u64.and(%fl, 1:u64<wrap>)
+          %si_19 = u64.eq(%si_18, 0:u64<wrap>)
+          (%cod_5, %k_13, %sz_22, %ssa_13, %stx_15) = gamma(%si_19, then = {
+            ; Exigir JSON impide además que una página web cualquiera lance peticiones desde el navegador.
+            %pal_12 = slice.sub(%pal, 191:u64<wrap>, 34:u64<wrap>)
+            (%k_7, %stx_8) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_12, stx)
+            yield (415:u64<wrap>, %k_7, %sz_8, ssa, %stx_8)
+          }, else = {
+            %si_20 = u64.and(%fl, 16:u64<wrap>)
+            %si_21 = u64.ne(%si_20, 0:u64<wrap>)
+            %si_22 = u64.ge(%largo, 18446744073709551614:u64<wrap>)
+            %si_23 = bool.or(%si_21, %si_22)
+            (%cod_4, %k_12, %sz_21, %ssa_12, %stx_14) = gamma(%si_23, then = {
+              %pal_13 = slice.sub(%pal, 225:u64<wrap>, 20:u64<wrap>)
+              (%k_8, %stx_9) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_13, stx)
+              yield (411:u64<wrap>, %k_8, %sz_8, ssa, %stx_9)
+            }, else = {
+              %si_24 = u64.eq(%largo, 0:u64<wrap>)
+              %si_27 = gamma(%si_24, then = {
+                yield true
+              }, else = {
+                %si_25 = cast<u64<wrap>>(f[8:u64<wrap>])
+                %si_26 = u64.gt(%largo, %si_25)
+                yield %si_26
+              })
+              (%cod_3, %k_11, %sz_20, %ssa_11, %stx_13) = gamma(%si_27, then = {
+                %pal_14 = slice.sub(%pal, 245:u64<wrap>, 37:u64<wrap>)
+                (%a_5, %stx_10) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_14, stx)
+                %a_6 = cast<u64<wrap>>(f[8:u64<wrap>])
+                (%k_9, %stx_11) = call ht_num<TX>(tx, %a_5, %a_6, %stx_10)
+                %pal_15 = slice.sub(%pal, 282:u64<wrap>, 6:u64<wrap>)
+                (%k_10, %stx_12) = call ht_pon<TX, PAL>(tx, %k_9, %pal_15, %stx_11)
+                yield (413:u64<wrap>, %k_10, %sz_8, ssa, %stx_12)
+              }, else = {
+                %si_28 = u64.eq(%ver, 1:u64<wrap>)
+                %si_29 = u64.and(%fl, 8:u64<wrap>)
+                %si_30 = u64.ne(%si_29, 0:u64<wrap>)
+                %si_31 = bool.and(%si_28, %si_30)
+                (%si_36, %sz_17) = gamma(%si_31, then = {
+                  %si_32 = u64.add<wrap>(%o, 2:u64<wrap>)
+                  (%si_33, %sz_16) = load<Z>(z, %si_32, %sz_8)
+                  %si_34 = u64.add<wrap>(fin, %largo)
+                  %si_35 = u64.lt(%si_33, %si_34)
+                  yield (%si_35, %sz_16)
+                }, else = {
+                  yield (false, %sz_8)
+                })
+                (%sz_19, %ssa_10) = gamma(%si_36, then = {
+                  %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+                  %s0_2 = u64.mul<wrap>(c, %s0)
+                  %i_10 = u64.add<wrap>(%o, 6:u64<wrap>)
+                  %pal_16 = slice.sub(%pal, 288:u64<wrap>, 25:u64<wrap>)
+                  (%v_13, %ssa_9) = call ht_pon<SA, PAL>(sa, %s0_2, %pal_16, ssa)
+                  %v_14 = u64.sub<wrap>(%v_13, %s0_2)
+                  %sz_18 = store<Z>(z, %i_10, %v_14, %sz_17)
+                  yield (%sz_18, %ssa_9)
+                }, else = {
+                  yield (%sz_17, ssa)
+                })
+                yield (0:u64<wrap>, 0:u64<wrap>, %sz_19, %ssa_10, stx)
+              })
+              yield (%cod_3, %k_11, %sz_20, %ssa_11, %stx_13)
+            })
+            yield (%cod_4, %k_12, %sz_21, %ssa_12, %stx_14)
+          })
+          yield (%cod_5, %k_13, %sz_22, %ssa_13, %stx_15)
+        })
+        yield (%cod_6, %k_14, %sz_23, %sen_8, %ssa_14, %stx_16, %w_2)
+      })
+      yield (%cod_7, %k_15, %sz_24, %sen_9, %ssa_15, %stx_17, %w_7)
+    })
+    yield (%cod_8, %k_16, %sz_25, %sen_10, %ssa_16, %stx_18, %w_8)
+  })
+  %si_37 = u64.ne(%cod_9, 0:u64<wrap>)
+  (%sz_28, %ssa_19, %stx_21, %w_11) = gamma(%si_37, then = {
+    (%sz_27, %ssa_18, %w_10, %stx_20) = call api_error<Z, F, SA, TX>(z, f, sa, tx, c, %k_17, %cod_9, ahora, %sz_26, %ssa_17, %w_9) lend(%stx_19)
+    yield (%sz_27, %ssa_18, %stx_20, %w_10)
+  }, else = {
+    yield (%sz_26, %ssa_17, %stx_19, %w_9)
+  })
+  return (%sz_28, %sen_11, %ssa_19, sids, snum, srec, %sj_9, %stx_21, sty, stk, %w_11)
+}
+
+; Mira si con lo que ha llegado hay ya una cabecera o un cuerpo enteros, y sigue.
+fn api_entra<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, ahora: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("la cabecera es demasiado larga")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %si = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%si_2, %sz_2) = load<Z>(z, %si, sz)
+  %si_3 = u64.eq(%si_2, 1:u64<wrap>)
+  (%si_7, %sz_4) = gamma(%si_3, then = {
+    %si_4 = u64.add<wrap>(%o, 2:u64<wrap>)
+    (%si_5, %sz_3) = load<Z>(z, %si_4, %sz_2)
+    %si_6 = u64.gt(%si_5, 0:u64<wrap>)
+    yield (%si_6, %sz_3)
+  }, else = {
+    yield (false, %sz_2)
+  })
+  (%sz_12, %sen_11, %ssa_6, %sids_4, %snum_4, %srec_4, %sj_4, %stx_7, %sty_4, %stk_4, %w_6) = gamma(%si_7, then = {
+    %e = cast<u64<wrap>>(f[1:u64<wrap>])
+    %n = u64.add<wrap>(%o, 2:u64<wrap>)
+    (%n_2, %sz_5) = load<Z>(z, %n, %sz_4)
+    %v = u64.add<wrap>(%e, 16:u64<wrap>)
+    %v_2 = u64.mul<wrap>(c, %v)
+    %v_3 = u64.add<wrap>(%e, 16:u64<wrap>)
+    %z_2 = slice.sub(en, %v_2, %v_3)
+    ; Una línea en blanco antes de la petición no es un error.
+    (%p_4, %sen_7) = theta_while(max = %n_2, init = (0:u64<wrap>, sen)) |%i, (%p, %sen_2)| {
+      %sigue = u64.lt(%p, %n_2)
+      (%sigue_9, %sen_6) = gamma(%sigue, then = {
+        (%sigue_3, %sen_3) = load<EN>(%z_2, %p, %sen_2)
+        %sigue_2 = cast<u64<wrap>>(%sigue_3)
+        %sigue_4 = u64.eq(%sigue_2, 13:u64<wrap>)
+        (%sigue_8, %sen_5) = gamma(%sigue_4, then = {
+          yield (true, %sen_3)
+        }, else = {
+          (%sigue_6, %sen_4) = load<EN>(%z_2, %p, %sen_3)
+          %sigue_5 = cast<u64<wrap>>(%sigue_6)
+          %sigue_7 = u64.eq(%sigue_5, 10:u64<wrap>)
+          yield (%sigue_7, %sen_4)
+        })
+        yield (%sigue_8, %sen_5)
+      }, else = {
+        yield (false, %sen_2)
+      })
+      %p_3 = gamma(%sigue_9, then = {
+        %p_2 = u64.add<wrap>(%p, 1:u64<wrap>)
+        yield %p_2
+      }, else = {
+        yield %p
+      })
+      yield (continue = %sigue_9, next_p = %p_3, next_sen_2 = %sen_6)
+    }
+    %a = u64.add<wrap>(%o, 3:u64<wrap>)
+    (%a_2, %sz_6) = load<Z>(z, %a, %sz_5)
+    %a_3 = u64.max(%p_4, %a_2)
+    (%fin, %sen_8) = call http_fin<EN>(%z_2, %a_3, %n_2) lend(%sen_7)
+    %si_8 = u64.ne(%fin, 0:u64<wrap>)
+    (%sz_11, %sen_10, %ssa_5, %sids_3, %snum_3, %srec_3, %sj_3, %stx_6, %sty_3, %stk_3, %w_5) = gamma(%si_8, then = {
+      (%sz_7, %sen_9, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_2) = call api_ruta<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c, %p_4, %fin, ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_6, %sen_8, ssa, sids, snum, srec, sj, stx, sty, stk, %w0)
+      yield (%sz_7, %sen_9, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_2)
+    }, else = {
+      %si_9 = u64.eq(%n_2, %e)
+      (%sz_10, %ssa_4, %stx_5, %w_4) = gamma(%si_9, then = {
+        %pal_2 = slice.sub(%pal, 0:u64<wrap>, 30:u64<wrap>)
+        (%k, %stx_3) = call ht_pon<TX, PAL>(tx, 0:u64<wrap>, %pal_2, stx)
+        (%sz_8, %ssa_3, %w_3, %stx_4) = call api_error<Z, F, SA, TX>(z, f, sa, tx, c, %k, 431:u64<wrap>, ahora, %sz_6, ssa, %w0) lend(%stx_3)
+        yield (%sz_8, %ssa_3, %stx_4, %w_3)
+      }, else = {
+        %i_2 = u64.add<wrap>(%o, 3:u64<wrap>)
+        %v_4 = u64.add<wrap>(%p_4, 3:u64<wrap>)
+        %v_5 = u64.gt(%n_2, %v_4)
+        %v_6 = u64.sub<wrap>(%n_2, 3:u64<wrap>)
+        %v_7 = select(%v_5, %v_6, %p_4)
+        %sz_9 = store<Z>(z, %i_2, %v_7, %sz_6)
+        yield (%sz_9, ssa, stx, %w0)
+      })
+      yield (%sz_10, %sen_8, %ssa_4, sids, snum, srec, sj, %stx_5, sty, stk, %w_4)
+    })
+    yield (%sz_11, %sen_10, %ssa_5, %sids_3, %snum_3, %srec_3, %sj_3, %stx_6, %sty_3, %stk_3, %w_5)
+  }, else = {
+    yield (%sz_4, sen, ssa, sids, snum, srec, sj, stx, sty, stk, %w0)
+  })
+  %si_10 = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%si_11, %sz_13) = load<Z>(z, %si_10, %sz_12)
+  %si_12 = u64.eq(%si_11, 2:u64<wrap>)
+  (%si_18, %sz_16) = gamma(%si_12, then = {
+    %si_13 = u64.add<wrap>(%o, 5:u64<wrap>)
+    (%si_14, %sz_14) = load<Z>(z, %si_13, %sz_13)
+    %si_15 = u64.add<wrap>(%o, 6:u64<wrap>)
+    (%si_16, %sz_15) = load<Z>(z, %si_15, %sz_14)
+    %si_17 = u64.eq(%si_14, %si_16)
+    yield (%si_17, %sz_15)
+  }, else = {
+    yield (false, %sz_13)
+  })
+  (%sz_38, %sen_20, %ssa_9, %sids_7, %snum_7, %srec_7, %sj_7, %stx_10, %sty_7, %stk_7, %w_9) = gamma(%si_18, then = {
+    %a_4 = u64.add<wrap>(%o, 3:u64<wrap>)
+    (%a_5, %sz_17) = load<Z>(z, %a_4, %sz_16)
+    %a_6 = u64.add<wrap>(%o, 4:u64<wrap>)
+    (%a_7, %sz_18) = load<Z>(z, %a_6, %sz_17)
+    %a_8 = u64.add<wrap>(%a_5, %a_7)
+    %si_19 = cast<u64<wrap>>(f[1:u64<wrap>])
+    %si_20 = u64.gt(%a_8, %si_19)
+    (%si_24, %sz_20) = gamma(%si_20, then = {
+      %si_21 = u64.add<wrap>(%o, 18:u64<wrap>)
+      (%si_22, %sz_19) = load<Z>(z, %si_21, %sz_18)
+      %si_23 = u64.eq(%si_22, 0:u64<wrap>)
+      yield (%si_23, %sz_19)
+    }, else = {
+      yield (false, %sz_18)
+    })
+    (%sz_31, %sen_17) = gamma(%si_24, then = {
+      ; Un cuerpo largo va a un hueco grande, y si no queda ninguno espera.
+      %g = cast<u64<wrap>>(f[0:u64<wrap>])
+      %g_2 = u64.mul<wrap>(%g, 32:u64<wrap>)
+      %g_3 = u64.add<wrap>(%g_2, 32:u64<wrap>)
+      %max = cast<u64<wrap>>(f[2:u64<wrap>])
+      (%i_7, %sz_24) = theta_while(max = %max, init = (0:u64<wrap>, %sz_20)) |%i_3, (%i_4, %sz_21)| {
+        %sigue_10 = cast<u64<wrap>>(f[2:u64<wrap>])
+        %sigue_11 = u64.lt(%i_4, %sigue_10)
+        (%sigue_15, %sz_23) = gamma(%sigue_11, then = {
+          %sigue_12 = u64.add<wrap>(%g_3, %i_4)
+          (%sigue_13, %sz_22) = load<Z>(z, %sigue_12, %sz_21)
+          %sigue_14 = u64.ne(%sigue_13, 0:u64<wrap>)
+          yield (%sigue_14, %sz_22)
+        }, else = {
+          yield (false, %sz_21)
+        })
+        %i_6 = gamma(%sigue_15, then = {
+          %i_5 = u64.add<wrap>(%i_4, 1:u64<wrap>)
+          yield %i_5
+        }, else = {
+          yield %i_4
+        })
+        yield (continue = %sigue_15, next_i_4 = %i_6, next_sz_21 = %sz_23)
+      }
+      %si_25 = cast<u64<wrap>>(f[2:u64<wrap>])
+      %si_26 = u64.lt(%i_7, %si_25)
+      (%sz_30, %sen_16) = gamma(%si_26, then = {
+        %i_8 = u64.add<wrap>(%g_3, %i_7)
+        %sz_25 = store<Z>(z, %i_8, 1:u64<wrap>, %sz_24)
+        (%de, %cabe, %sz_26) = call api_hueco<Z, F>(z, f, c) lend(%sz_25)
+        %i_9 = u64.add<wrap>(%o, 18:u64<wrap>)
+        %v_8 = u64.add<wrap>(%i_7, 1:u64<wrap>)
+        %sz_27 = store<Z>(z, %i_9, %v_8, %sz_26)
+        (%aa, %cabe2, %sz_28) = call api_hueco<Z, F>(z, f, c) lend(%sz_27)
+        %v_9 = u64.add<wrap>(%o, 2:u64<wrap>)
+        (%v_10, %sz_29) = load<Z>(z, %v_9, %sz_28)
+        %sen_15 = theta_while(max = %v_10, init = %sen_11) |%h, %sen_12| {
+          %i_10 = u64.add<wrap>(%aa, %h)
+          %v_11 = u64.add<wrap>(%de, %h)
+          (%v_13, %sen_13) = load<EN>(en, %v_11, %sen_12)
+          %v_12 = cast<u64<wrap>>(%v_13)
+          %v_14 = cast<u8<wrap>>(%v_12)
+          %sen_14 = store<EN>(en, %i_10, %v_14, %sen_13)
+          yield (continue = true, next_acc = %sen_14)
+        }
+        yield (%sz_29, %sen_15)
+      }, else = {
+        yield (%sz_24, %sen_11)
+      })
+      yield (%sz_30, %sen_16)
+    }, else = {
+      yield (%sz_20, %sen_11)
+    })
+    %si_27 = u64.add<wrap>(%o, 2:u64<wrap>)
+    (%si_28, %sz_32) = load<Z>(z, %si_27, %sz_31)
+    %si_29 = u64.ge(%si_28, %a_8)
+    (%sz_37, %sen_19, %ssa_8, %sids_6, %snum_6, %srec_6, %sj_6, %stx_9, %sty_6, %stk_6, %w_8) = gamma(%si_29, then = {
+      (%de_2, %cabe_2, %sz_33) = call api_hueco<Z, F>(z, f, c) lend(%sz_32)
+      %i_11 = u64.add<wrap>(%o, 25:u64<wrap>)
+      %v_15 = u64.add<wrap>(%o, 3:u64<wrap>)
+      (%v_16, %sz_34) = load<Z>(z, %v_15, %sz_33)
+      %v_17 = u64.add<wrap>(%de_2, %v_16)
+      %sz_35 = store<Z>(z, %i_11, %v_17, %sz_34)
+      (%sz_36, %sen_18, %ssa_7, %sids_5, %snum_5, %srec_5, %sj_5, %stx_8, %sty_5, %stk_5, %w_7) = call api_pide<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c, 18446744073709551615:u64<wrap>, ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_35, %sen_17, %ssa_6, %sids_4, %snum_4, %srec_4, %sj_4, %stx_7, %sty_4, %stk_4, %w_6)
+      yield (%sz_36, %sen_18, %ssa_7, %sids_5, %snum_5, %srec_5, %sj_5, %stx_8, %sty_5, %stk_5, %w_7)
+    }, else = {
+      yield (%sz_32, %sen_17, %ssa_6, %sids_4, %snum_4, %srec_4, %sj_4, %stx_7, %sty_4, %stk_4, %w_6)
+    })
+    yield (%sz_37, %sen_19, %ssa_8, %sids_6, %snum_6, %srec_6, %sj_6, %stx_9, %sty_6, %stk_6, %w_8)
+  }, else = {
+    yield (%sz_16, %sen_11, %ssa_6, %sids_4, %snum_4, %srec_4, %sj_4, %stx_7, %sty_4, %stk_4, %w_6)
+  })
+  return (%sz_38, %sen_20, %ssa_9, %sids_7, %snum_7, %srec_7, %sj_7, %stx_10, %sty_7, %stk_7, %w_9)
+}
+
+; Manda lo que se pueda sin esperar, y prepara más mientras quepa. `otra` dice que ha acabado y que ya había llegado algo de la siguiente.
+fn api_empuja<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, ahora: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (otra: bool, sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+  %s0_2 = u64.mul<wrap>(c, %s0)
+  (%otra_11, %sigue_12, %sz_31, %sen_10, %ssa_9, %sids_8, %stx_8, %sty_8, %w_15) = theta_while(max = 18446744073709551615:u64<wrap>, init = (false, true, sz, sen, ssa, sids, stx, sty, w)) |%i, (%otra, %sigue, %sz_2, %sen_2, %ssa_2, %sids_2, %stx_2, %sty_2, %w_2)| {
+    (%otra_10, %sigue_11, %sz_30, %sen_9, %ssa_8, %sids_7, %stx_7, %sty_7, %w_14) = gamma(%sigue, then = {
+      %a = u64.add<wrap>(%o, 5:u64<wrap>)
+      (%a_2, %sz_3) = load<Z>(z, %a, %sz_2)
+      %e = u64.add<wrap>(%o, 6:u64<wrap>)
+      (%e_2, %sz_4) = load<Z>(z, %e, %sz_3)
+      %est = u64.add<wrap>(%o, 0:u64<wrap>)
+      (%est_2, %sz_5) = load<Z>(z, %est, %sz_4)
+      %si = u64.eq(%est_2, 0:u64<wrap>)
+      (%otra_9, %sigue_10, %sz_29, %sen_8, %ssa_7, %sids_6, %stx_6, %sty_6, %w_13) = gamma(%si, then = {
+        yield (%otra, false, %sz_5, %sen_2, %ssa_2, %sids_2, %stx_2, %sty_2, %w_2)
+      }, else = {
+        %si_2 = u64.lt(%a_2, %e_2)
+        (%otra_8, %sigue_9, %sz_28, %sen_7, %ssa_6, %sids_5, %stx_5, %sty_5, %w_12) = gamma(%si_2, then = {
+          %v = u64.add<wrap>(%o, 1:u64<wrap>)
+          (%v_2, %sz_6) = load<Z>(z, %v, %sz_5)
+          %d = cast<u32<wrap>>(%v_2)
+          %d_2 = cast<i32<wrap>>(%d)
+          %v_3 = u64.add<wrap>(%s0_2, %a_2)
+          %v_4 = u64.sub<wrap>(%e_2, %a_2)
+          (%n, %e_3, %ssa_3, %w_3) = io.write_some(%d_2, sa, %v_3, %v_4, %ssa_2, %w_2)
+          %e_4 = cast<u64<wrap>>(%e_3)
+          %si_3 = u64.ne(%e_4, 0:u64<wrap>)
+          (%sigue_2, %sz_12, %w_5) = gamma(%si_3, then = {
+            (%sz_7, %w_4) = call api_cierra<Z, F>(z, f, c, %sz_6, %w_3)
+            yield (false, %sz_7, %w_4)
+          }, else = {
+            %hecho = u64.sub<wrap>(%e_2, %a_2)
+            %hecho_2 = u64.eq(%n, %hecho)
+            %i_2 = u64.add<wrap>(%o, 5:u64<wrap>)
+            %v_5 = u64.add<wrap>(%a_2, %n)
+            %v_6 = select(%hecho_2, 0:u64<wrap>, %v_5)
+            %sz_8 = store<Z>(z, %i_2, %v_6, %sz_6)
+            %i_3 = u64.add<wrap>(%o, 6:u64<wrap>)
+            %v_7 = select(%hecho_2, 0:u64<wrap>, %e_2)
+            %sz_9 = store<Z>(z, %i_3, %v_7, %sz_8)
+            %si_4 = u64.gt(%n, 0:u64<wrap>)
+            %sz_11 = gamma(%si_4, then = {
+              %i_4 = u64.add<wrap>(%o, 8:u64<wrap>)
+              %v_8 = u64.eq(%est_2, 4:u64<wrap>)
+              %v_9 = bool.and(%hecho_2, %v_8)
+              %v_12 = gamma(%v_9, then = {
+                yield 18446744073709551615:u64<wrap>
+              }, else = {
+                %v_10 = cast<u64<wrap>>(f[21:u64<wrap>])
+                %v_11 = u64.add<wrap>(ahora, %v_10)
+                yield %v_11
+              })
+              %sz_10 = store<Z>(z, %i_4, %v_12, %sz_9)
+              yield %sz_10
+            }, else = {
+              yield %sz_9
+            })
+            yield (%hecho_2, %sz_11, %w_3)
+          })
+          yield (%otra, %sigue_2, %sz_12, %sen_2, %ssa_3, %sids_2, %stx_2, %sty_2, %w_5)
+        }, else = {
+          %si_5 = u64.eq(%est_2, 4:u64<wrap>)
+          (%otra_7, %sigue_8, %sz_27, %sen_6, %ssa_5, %sids_4, %stx_4, %sty_4, %w_11) = gamma(%si_5, then = {
+            (%sz_13, %stx_3, %sty_3, %ssa_4, %w_6, %sids_3) = call api_produce<Z, F, IDS, B, T, TX, TY, SA, NOM>(z, f, ids, b, t, tx, ty, sa, nom, c, ahora, %sz_5, %stx_2, %sty_2, %ssa_2, %w_2) lend(%sids_2)
+            %sigue_3 = u64.add<wrap>(%o, 6:u64<wrap>)
+            (%sigue_4, %sz_14) = load<Z>(z, %sigue_3, %sz_13)
+            %sigue_5 = u64.add<wrap>(%o, 5:u64<wrap>)
+            (%sigue_6, %sz_15) = load<Z>(z, %sigue_5, %sz_14)
+            %sigue_7 = u64.gt(%sigue_4, %sigue_6)
+            yield (%otra, %sigue_7, %sz_15, %sen_2, %ssa_4, %sids_3, %stx_3, %sty_3, %w_6)
+          }, else = {
+            %si_6 = u64.eq(%est_2, 5:u64<wrap>)
+            (%otra_6, %sz_26, %sen_5, %w_10) = gamma(%si_6, then = {
+              %ma = u64.add<wrap>(%o, 7:u64<wrap>)
+              (%ma_2, %sz_16) = load<Z>(z, %ma, %sz_5)
+              %si_7 = u64.and(%ma_2, 16:u64<wrap>)
+              %si_8 = u64.ne(%si_7, 0:u64<wrap>)
+              (%otra_5, %sz_25, %sen_4, %w_9) = gamma(%si_8, then = {
+                (%sz_17, %sen_3) = call api_traga<Z, F, EN>(z, f, en, c, %sz_16, %sen_2)
+                %i_5 = u64.add<wrap>(%o, 0:u64<wrap>)
+                %sz_18 = store<Z>(z, %i_5, 1:u64<wrap>, %sz_17)
+                %i_6 = u64.add<wrap>(%o, 8:u64<wrap>)
+                %v_13 = cast<u64<wrap>>(f[21:u64<wrap>])
+                %v_14 = u64.add<wrap>(ahora, %v_13)
+                %sz_19 = store<Z>(z, %i_6, %v_14, %sz_18)
+                %otra_2 = u64.add<wrap>(%o, 2:u64<wrap>)
+                (%otra_3, %sz_20) = load<Z>(z, %otra_2, %sz_19)
+                %otra_4 = u64.gt(%otra_3, 0:u64<wrap>)
+                yield (%otra_4, %sz_20, %sen_3, %w_2)
+              }, else = {
+                %si_9 = u64.and(%ma_2, 32:u64<wrap>)
+                %si_10 = u64.ne(%si_9, 0:u64<wrap>)
+                (%sz_24, %w_8) = gamma(%si_10, then = {
+                  ; Cerrar con algo sin leer le quitaría al cliente la respuesta: se le da un segundo para que la lea y cierre él.
+                  %i_7 = u64.add<wrap>(%o, 0:u64<wrap>)
+                  %sz_21 = store<Z>(z, %i_7, 6:u64<wrap>, %sz_16)
+                  %i_8 = u64.add<wrap>(%o, 8:u64<wrap>)
+                  %v_15 = u64.add<wrap>(ahora, 1000000000:u64<wrap>)
+                  %sz_22 = store<Z>(z, %i_8, %v_15, %sz_21)
+                  yield (%sz_22, %w_2)
+                }, else = {
+                  (%sz_23, %w_7) = call api_cierra<Z, F>(z, f, c, %sz_16, %w_2)
+                  yield (%sz_23, %w_7)
+                })
+                yield (%otra, %sz_24, %sen_2, %w_8)
+              })
+              yield (%otra_5, %sz_25, %sen_4, %w_9)
+            }, else = {
+              yield (%otra, %sz_5, %sen_2, %w_2)
+            })
+            yield (%otra_6, false, %sz_26, %sen_5, %ssa_2, %sids_2, %stx_2, %sty_2, %w_10)
+          })
+          yield (%otra_7, %sigue_8, %sz_27, %sen_6, %ssa_5, %sids_4, %stx_4, %sty_4, %w_11)
+        })
+        yield (%otra_8, %sigue_9, %sz_28, %sen_7, %ssa_6, %sids_5, %stx_5, %sty_5, %w_12)
+      })
+      yield (%otra_9, %sigue_10, %sz_29, %sen_8, %ssa_7, %sids_6, %stx_6, %sty_6, %w_13)
+    }, else = {
+      yield (%otra, %sigue, %sz_2, %sen_2, %ssa_2, %sids_2, %stx_2, %sty_2, %w_2)
+    })
+    yield (continue = %sigue, next_otra = %otra_10, next_sigue = %sigue_11, next_sz_2 = %sz_30, next_sen_2 = %sen_9, next_ssa_2 = %ssa_8, next_sids_2 = %sids_7, next_stx_2 = %stx_7, next_sty_2 = %sty_7, next_w_2 = %w_14)
+  }
+  return (%otra_11, %sz_31, %sen_10, %ssa_9, %sids_8, snum, srec, sj, %stx_8, %sty_8, stk, %w_15)
+}
+
+; Atiende a una conexión: `r` es lo que ha dicho io.poll de ella, 0 si se le ha acabado el tiempo o 256 si solo hay que ver qué toca.
+fn api_atiende<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, r: u64<wrap>, ahora: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  %est = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%est_2, %sz_2) = load<Z>(z, %est, sz)
+  %vive = u64.ne(r, 0:u64<wrap>)
+  %si = u64.ne(r, 256:u64<wrap>)
+  %si_2 = bool.and(%vive, %si)
+  %si_3 = u64.and(r, 57:u64<wrap>)
+  %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+  %si_5 = bool.and(%si_2, %si_4)
+  (%vive_11, %sz_12, %sen_4, %w_4) = gamma(%si_5, then = {
+    (%de, %cabe, %sz_3) = call api_hueco<Z, F>(z, f, c) lend(%sz_2)
+    %n = u64.ne(%est_2, 6:u64<wrap>)
+    (%n_4, %sz_5) = gamma(%n, then = {
+      %n_2 = u64.add<wrap>(%o, 2:u64<wrap>)
+      (%n_3, %sz_4) = load<Z>(z, %n_2, %sz_3)
+      yield (%n_3, %sz_4)
+    }, else = {
+      yield (0:u64<wrap>, %sz_3)
+    })
+    %si_6 = u64.gt(%cabe, %n_4)
+    %si_7 = u64.ne(%est_2, 5:u64<wrap>)
+    %si_8 = bool.and(%si_6, %si_7)
+    (%vive_10, %sz_11, %sen_3, %w_3) = gamma(%si_8, then = {
+      %v = u64.add<wrap>(%o, 1:u64<wrap>)
+      (%v_2, %sz_6) = load<Z>(z, %v, %sz_5)
+      %d = cast<u32<wrap>>(%v_2)
+      %d_2 = cast<i32<wrap>>(%d)
+      %v_3 = u64.add<wrap>(%de, %n_4)
+      %v_4 = u64.sub<wrap>(%cabe, %n_4)
+      (%k, %e, %sen_2, %w_2) = io.read_some(%d_2, en, %v_3, %v_4, sen, w)
+      %e_2 = cast<u64<wrap>>(%e)
+      %vive_2 = u64.ne(%k, 0:u64<wrap>)
+      %vive_3 = u64.eq(%e_2, 0:u64<wrap>)
+      %vive_4 = bool.and(%vive_2, %vive_3)
+      %si_9 = u64.ne(%est_2, 6:u64<wrap>)
+      %sz_8 = gamma(%si_9, then = {
+        %i = u64.add<wrap>(%o, 2:u64<wrap>)
+        %v_5 = u64.add<wrap>(%n_4, %k)
+        %sz_7 = store<Z>(z, %i, %v_5, %sz_6)
+        yield %sz_7
+      }, else = {
+        yield %sz_6
+      })
+      %si_10 = u64.lt(%est_2, 3:u64<wrap>)
+      %sz_10 = gamma(%si_10, then = {
+        %i_2 = u64.add<wrap>(%o, 8:u64<wrap>)
+        %v_6 = cast<u64<wrap>>(f[21:u64<wrap>])
+        %v_7 = u64.add<wrap>(ahora, %v_6)
+        %sz_9 = store<Z>(z, %i_2, %v_7, %sz_8)
+        yield %sz_9
+      }, else = {
+        yield %sz_8
+      })
+      yield (%vive_4, %sz_10, %sen_2, %w_2)
+    }, else = {
+      %vive_5 = u64.and(r, 56:u64<wrap>)
+      %vive_6 = u64.eq(%vive_5, 0:u64<wrap>)
+      %vive_7 = u64.and(r, 4:u64<wrap>)
+      %vive_8 = u64.ne(%vive_7, 0:u64<wrap>)
+      %vive_9 = bool.or(%vive_6, %vive_8)
+      yield (%vive_9, %sz_5, sen, w)
+    })
+    yield (%vive_10, %sz_11, %sen_3, %w_3)
+  }, else = {
+    yield (%vive, %sz_2, sen, w)
+  })
+  %si_11 = bool.not(%vive_11)
+  (%sz_19, %sen_10, %ssa_7, %sids_7, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11) = gamma(%si_11, then = {
+    (%sz_13, %w_5) = call api_cierra<Z, F>(z, f, c, %sz_12, %w_4)
+    yield (%sz_13, %sen_4, ssa, sids, snum, srec, sj, stx, sty, stk, %w_5)
+  }, else = {
+    %otra = u64.ne(%est_2, 6:u64<wrap>)
+    (%otra_5, %sz_18, %sen_9, %ssa_6, %sids_6, %snum_6, %srec_6, %sj_6, %stx_6, %sty_6, %stk_6, %w_10) = theta_while(max = 18446744073709551615:u64<wrap>, init = (%otra, %sz_12, %sen_4, ssa, sids, snum, srec, sj, stx, sty, stk, %w_4)) |%i_3, (%otra_2, %sz_14, %sen_5, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_6)| {
+      (%otra_4, %sz_17, %sen_8, %ssa_5, %sids_5, %snum_5, %srec_5, %sj_5, %stx_5, %sty_5, %stk_5, %w_9) = gamma(%otra_2, then = {
+        (%sz_15, %sen_6, %ssa_3, %sids_3, %snum_3, %srec_3, %sj_3, %stx_3, %sty_3, %stk_3, %w_7) = call api_entra<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c, ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_14, %sen_5, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_6)
+        (%otra_3, %sz_16, %sen_7, %ssa_4, %sids_4, %snum_4, %srec_4, %sj_4, %stx_4, %sty_4, %stk_4, %w_8) = call api_empuja<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c, ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_15, %sen_6, %ssa_3, %sids_3, %snum_3, %srec_3, %sj_3, %stx_3, %sty_3, %stk_3, %w_7)
+        yield (%otra_3, %sz_16, %sen_7, %ssa_4, %sids_4, %snum_4, %srec_4, %sj_4, %stx_4, %sty_4, %stk_4, %w_8)
+      }, else = {
+        yield (%otra_2, %sz_14, %sen_5, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_6)
+      })
+      yield (continue = %otra_2, next_otra_2 = %otra_4, next_sz_14 = %sz_17, next_sen_5 = %sen_8, next_ssa_2 = %ssa_5, next_sids_2 = %sids_5, next_snum_2 = %snum_5, next_srec_2 = %srec_5, next_sj_2 = %sj_5, next_stx_2 = %stx_5, next_sty_2 = %sty_5, next_stk_2 = %stk_5, next_w_6 = %w_9)
+    }
+    yield (%sz_18, %sen_9, %ssa_6, %sids_6, %snum_6, %srec_6, %sj_6, %stx_6, %sty_6, %stk_6, %w_10)
+  })
+  return (%sz_19, %sen_10, %ssa_7, %sids_7, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+}
+
+; Lo que se le pregunta a io.poll, en tb: primero el que escucha, luego quien avisa de que hay tokens y después cada conexión. `lim` es cuándo se le acaba el tiempo a la primera, `cuerpo`,
+; si alguna está mandando el suyo, `atasco`, si alguna espera un hueco grande, y `van`, cuántas entradas hay que mirar.
+fn api_pregunta<Z, F, TB>(z: slice<Z, shr, u64<wrap>>, f: slice<F, shr, u64<wrap>>, tb: slice<TB, mut, u64<wrap>>, ahora: u64<wrap>, stb: st<TB>) -> (lim: u64<wrap>, cuerpo: bool, atasco: bool, van: u64<wrap>, stb': st<TB>)
+where disjoint(Z, F, TB)
+{
+  %cs = cast<u64<wrap>>(f[0:u64<wrap>])
+  %e = cast<u64<wrap>>(f[1:u64<wrap>])
+  (%lim_7, %cuerpo_6, %atasco_5, %libre_3, %van_5, %stb_4) = theta_while(max = %cs, init = (18446744073709551615:u64<wrap>, false, false, false, 2:u64<wrap>, stb)) |%c, (%lim, %cuerpo, %atasco, %libre, %van, %stb_2)| {
+    %o = u64.mul<wrap>(%c, 32:u64<wrap>)
+    %est = u64.add<wrap>(%o, 0:u64<wrap>)
+    %est_2 = cast<u64<wrap>>(z[%est])
+    %van_2 = u64.ne(%est_2, 0:u64<wrap>)
+    %van_3 = u64.add<wrap>(%c, 3:u64<wrap>)
+    %van_4 = select(%van_2, %van_3, %van)
+    %si = u64.eq(%est_2, 0:u64<wrap>)
+    (%lim_6, %cuerpo_5, %atasco_4, %libre_2, %v_15) = gamma(%si, then = {
+      yield (%lim, %cuerpo, %atasco, true, 4294967295:u64<wrap>)
+    }, else = {
+      %si_2 = u64.ne(%est_2, 3:u64<wrap>)
+      (%lim_5, %cuerpo_4, %atasco_3, %v_14) = gamma(%si_2, then = {
+        %n = u64.add<wrap>(%o, 2:u64<wrap>)
+        %n_2 = cast<u64<wrap>>(z[%n])
+        %cabe = u64.add<wrap>(%o, 18:u64<wrap>)
+        %cabe_2 = cast<u64<wrap>>(z[%cabe])
+        %cabe_3 = u64.ne(%cabe_2, 0:u64<wrap>)
+        %cabe_9 = gamma(%cabe_3, then = {
+          %cabe_4 = u64.add<wrap>(%o, 3:u64<wrap>)
+          %cabe_5 = cast<u64<wrap>>(z[%cabe_4])
+          %cabe_6 = u64.add<wrap>(%o, 4:u64<wrap>)
+          %cabe_7 = cast<u64<wrap>>(z[%cabe_6])
+          %cabe_8 = u64.add<wrap>(%cabe_5, %cabe_7)
+          yield %cabe_8
+        }, else = {
+          yield %e
+        })
+        %grande = u64.eq(%est_2, 2:u64<wrap>)
+        %grande_2 = u64.eq(%cabe_9, %e)
+        %grande_3 = bool.and(%grande, %grande_2)
+        %grande_10 = gamma(%grande_3, then = {
+          %grande_4 = u64.add<wrap>(%o, 3:u64<wrap>)
+          %grande_5 = cast<u64<wrap>>(z[%grande_4])
+          %grande_6 = u64.add<wrap>(%o, 4:u64<wrap>)
+          %grande_7 = cast<u64<wrap>>(z[%grande_6])
+          %grande_8 = u64.add<wrap>(%grande_5, %grande_7)
+          %grande_9 = u64.gt(%grande_8, %e)
+          yield %grande_9
+        }, else = {
+          yield false
+        })
+        %lee = bool.not(%grande_10)
+        %lee_2 = u64.lt(%est_2, 3:u64<wrap>)
+        %lee_3 = u64.eq(%est_2, 4:u64<wrap>)
+        %lee_4 = bool.or(%lee_2, %lee_3)
+        %lee_5 = bool.and(%lee, %lee_4)
+        %lee_6 = u64.lt(%n_2, %cabe_9)
+        %lee_7 = bool.and(%lee_5, %lee_6)
+        %lee_8 = u64.eq(%est_2, 6:u64<wrap>)
+        %lee_9 = bool.or(%lee_7, %lee_8)
+        %v = u64.add<wrap>(%o, 1:u64<wrap>)
+        %v_2 = cast<u64<wrap>>(z[%v])
+        %v_3 = select(%lee_9, 1:u64<wrap>, 0:u64<wrap>)
+        %v_4 = u64.shl<wrap>(%v_3, 32:u64<wrap>)
+        %v_5 = u64.or(%v_2, %v_4)
+        %v_6 = u64.add<wrap>(%o, 5:u64<wrap>)
+        %v_7 = cast<u64<wrap>>(z[%v_6])
+        %v_8 = u64.add<wrap>(%o, 6:u64<wrap>)
+        %v_9 = cast<u64<wrap>>(z[%v_8])
+        %v_10 = u64.lt(%v_7, %v_9)
+        %v_11 = select(%v_10, 4:u64<wrap>, 0:u64<wrap>)
+        %v_12 = u64.shl<wrap>(%v_11, 32:u64<wrap>)
+        %v_13 = u64.or(%v_5, %v_12)
+        %lim_2 = u64.add<wrap>(%o, 8:u64<wrap>)
+        %lim_3 = cast<u64<wrap>>(z[%lim_2])
+        %lim_4 = u64.min(%lim, %lim_3)
+        %cuerpo_2 = u64.eq(%est_2, 2:u64<wrap>)
+        %cuerpo_3 = bool.or(%cuerpo, %cuerpo_2)
+        %atasco_2 = bool.or(%atasco, %grande_10)
+        yield (%lim_4, %cuerpo_3, %atasco_2, %v_13)
+      }, else = {
+        yield (%lim, %cuerpo, %atasco, 4294967295:u64<wrap>)
+      })
+      yield (%lim_5, %cuerpo_4, %atasco_3, %libre, %v_14)
+    })
+    %i = u64.add<wrap>(%c, 2:u64<wrap>)
+    %stb_3 = store<TB>(tb, %i, %v_15, %stb_2)
+    yield (continue = true, next_lim = %lim_6, next_cuerpo = %cuerpo_5, next_atasco = %atasco_4, next_libre = %libre_2, next_van = %van_4, next_stb_2 = %stb_3)
+  }
+  %g = u64.mul<wrap>(%cs, 32:u64<wrap>)
+  %v_19 = gamma(%libre_3, then = {
+    %v_16 = u64.add<wrap>(%g, 7:u64<wrap>)
+    %v_17 = cast<u64<wrap>>(z[%v_16])
+    %v_18 = u64.ge(ahora, %v_17)
+    yield %v_18
+  }, else = {
+    yield false
+  })
+  %v_24 = gamma(%v_19, then = {
+    %v_20 = u64.add<wrap>(%g, 0:u64<wrap>)
+    %v_21 = cast<u64<wrap>>(z[%v_20])
+    %v_22 = u64.shl<wrap>(1:u64<wrap>, 32:u64<wrap>)
+    %v_23 = u64.or(%v_21, %v_22)
+    yield %v_23
+  }, else = {
+    yield 4294967295:u64<wrap>
+  })
+  %stb_5 = store<TB>(tb, 0:u64<wrap>, %v_24, %stb_4)
+  %v_25 = cast<u64<wrap>>(f[22:u64<wrap>])
+  %v_26 = u64.ne(%v_25, 0:u64<wrap>)
+  %v_30 = gamma(%v_26, then = {
+    %v_27 = cast<u64<wrap>>(f[22:u64<wrap>])
+    %v_28 = u64.shl<wrap>(1:u64<wrap>, 32:u64<wrap>)
+    %v_29 = u64.or(%v_27, %v_28)
+    yield %v_29
+  }, else = {
+    yield 4294967295:u64<wrap>
+  })
+  %stb_6 = store<TB>(tb, 1:u64<wrap>, %v_30, %stb_5)
+  return (%lim_7, %cuerpo_6, %atasco_5, %van_5, %stb_6)
+}
+
+; Acepta a quien espere mientras haya sitio.
+fn api_acepta<Z, F>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, ahora: u64<wrap>, sz: st<Z>, w: st<world>) -> (sz': st<Z>, w': st<world>)
+where disjoint(Z, F)
+{
+  %g = cast<u64<wrap>>(f[0:u64<wrap>])
+  %g_2 = u64.mul<wrap>(%g, 32:u64<wrap>)
+  %max = cast<u64<wrap>>(f[0:u64<wrap>])
+  (%c_6, %sigue_9, %sz_16, %w_6) = theta_while(max = %max, init = (0:u64<wrap>, true, sz, w)) |%i, (%c, %sigue, %sz_2, %w_2)| {
+    %sigue_4 = gamma(%sigue, then = {
+      %sigue_2 = cast<u64<wrap>>(f[0:u64<wrap>])
+      %sigue_3 = u64.lt(%c, %sigue_2)
+      yield %sigue_3
+    }, else = {
+      yield false
+    })
+    (%c_5, %sigue_8, %sz_15, %w_5) = gamma(%sigue_4, then = {
+      %o = u64.mul<wrap>(%c, 32:u64<wrap>)
+      %si = u64.add<wrap>(%o, 0:u64<wrap>)
+      (%si_2, %sz_3) = load<Z>(z, %si, %sz_2)
+      %si_3 = u64.eq(%si_2, 0:u64<wrap>)
+      (%sigue_7, %sz_14, %w_4) = gamma(%si_3, then = {
+        %v = u64.add<wrap>(%g_2, 0:u64<wrap>)
+        (%v_2, %sz_4) = load<Z>(z, %v, %sz_3)
+        %d = cast<u32<wrap>>(%v_2)
+        %d_2 = cast<i32<wrap>>(%d)
+        (%c_2, %e, %w_3) = io.accept(%d_2, %w_2)
+        %c_3 = cast<u32<wrap>>(%c_2)
+        %v_3 = cast<u64<wrap>>(%c_3)
+        %v_4 = cast<u64<wrap>>(%e)
+        %si_4 = u64.ne(%v_4, 0:u64<wrap>)
+        (%sigue_6, %sz_13) = gamma(%si_4, then = {
+          ; Sin descriptores, por ejemplo: se deja respirar un poco.
+          %i_2 = u64.add<wrap>(%g_2, 7:u64<wrap>)
+          %v_5 = u64.add<wrap>(ahora, 100000000:u64<wrap>)
+          %sz_5 = store<Z>(z, %i_2, %v_5, %sz_4)
+          yield (false, %sz_5)
+        }, else = {
+          %si_5 = u64.eq(%v_3, 4294967295:u64<wrap>)
+          (%sigue_5, %sz_12) = gamma(%si_5, then = {
+            yield (false, %sz_4)
+          }, else = {
+            %sz_8 = theta_while(max = 32:u64<wrap>, init = %sz_4) |%i_3, %sz_6| {
+              %i_4 = u64.add<wrap>(%o, %i_3)
+              %sz_7 = store<Z>(z, %i_4, 0:u64<wrap>, %sz_6)
+              yield (continue = true, next_acc = %sz_7)
+            }
+            %i_5 = u64.add<wrap>(%o, 1:u64<wrap>)
+            %sz_9 = store<Z>(z, %i_5, %v_3, %sz_8)
+            %i_6 = u64.add<wrap>(%o, 0:u64<wrap>)
+            %sz_10 = store<Z>(z, %i_6, 1:u64<wrap>, %sz_9)
+            %i_7 = u64.add<wrap>(%o, 8:u64<wrap>)
+            %v_6 = cast<u64<wrap>>(f[21:u64<wrap>])
+            %v_7 = u64.add<wrap>(ahora, %v_6)
+            %sz_11 = store<Z>(z, %i_7, %v_7, %sz_10)
+            yield (%sigue, %sz_11)
+          })
+          yield (%sigue_5, %sz_12)
+        })
+        yield (%sigue_6, %sz_13, %w_3)
+      }, else = {
+        yield (%sigue, %sz_3, %w_2)
+      })
+      %c_4 = u64.add<wrap>(%c, 1:u64<wrap>)
+      yield (%c_4, %sigue_7, %sz_14, %w_4)
+    }, else = {
+      yield (%c, %sigue, %sz_2, %w_2)
+    })
+    yield (continue = %sigue_4, next_c = %c_5, next_sigue = %sigue_8, next_sz_2 = %sz_15, next_w_2 = %w_5)
+  }
+  return (%sz_16, %w_6)
+}
+
+; --- Lo que se llama desde fuera
+; Empieza a escuchar en la dirección IPv4 `dir`, o deja en `res` por qué no puede. `hora` son los nanosegundos desde 1970, y a1 y a2, dos números al azar.
+fn api_abre<Z, F, T, RES>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, t: slice<T, shr, u32<wrap>>, dir: u64<wrap>, puerto: u64<wrap>, hora: u64<wrap>, a1: u64<wrap>, a2: u64<wrap>, res: slice<RES, mut, u64<wrap>>, sz: st<Z>, sres: st<RES>, w: st<world>) -> (sz': st<Z>, sres': st<RES>, w': st<world>)
+where disjoint(Z, F, T, RES)
+{
+  %g = cast<u64<wrap>>(f[0:u64<wrap>])
+  %g_2 = u64.mul<wrap>(%g, 32:u64<wrap>)
+  %u = cast<u32<wrap>>(dir)
+  %u_2 = cast<u32<wrap>>(puerto)
+  (%c, %p, %e, %w_2) = io.listen(%u, %u_2, w)
+  %c_2 = cast<u32<wrap>>(%c)
+  %v = cast<u64<wrap>>(%c_2)
+  %v_2 = cast<u64<wrap>>(%p)
+  %v_3 = cast<u64<wrap>>(%e)
+  %i = u64.add<wrap>(%g_2, 0:u64<wrap>)
+  %sz_2 = store<Z>(z, %i, %v, sz)
+  %i_2 = u64.add<wrap>(%g_2, 1:u64<wrap>)
+  %sz_3 = store<Z>(z, %i_2, %v_2, %sz_2)
+  %i_3 = u64.add<wrap>(%g_2, 2:u64<wrap>)
+  (%v_4, %w_3) = io.clock(%w_2)
+  %v_5 = u64.sub<wrap>(hora, %v_4)
+  %sz_4 = store<Z>(z, %i_3, %v_5, %sz_3)
+  %i_4 = u64.add<wrap>(%g_2, 3:u64<wrap>)
+  %sz_5 = store<Z>(z, %i_4, a1, %sz_4)
+  %i_5 = u64.add<wrap>(%g_2, 3:u64<wrap>)
+  %i_6 = u64.add<wrap>(%i_5, 1:u64<wrap>)
+  %sz_6 = store<Z>(z, %i_6, a2, %sz_5)
+  %v_6 = cast<u64<wrap>>(t[0:u64<wrap>])
+  %largo_11 = theta_while(max = %v_6, init = 1:u64<wrap>) |%i_7, %largo| {
+    %largo_2 = u64.mul<wrap>(2:u64<wrap>, %i_7)
+    %largo_3 = u64.add<wrap>(65:u64<wrap>, %largo_2)
+    %largo_4 = cast<u64<wrap>>(t[%largo_3])
+    %largo_5 = u64.and(%largo_4, 2147483647:u64<wrap>)
+    %largo_6 = u64.mul<wrap>(2:u64<wrap>, %i_7)
+    %largo_7 = u64.add<wrap>(64:u64<wrap>, %largo_6)
+    %largo_8 = cast<u64<wrap>>(t[%largo_7])
+    %largo_9 = u64.sub<wrap>(%largo_5, %largo_8)
+    %largo_10 = u64.max(%largo, %largo_9)
+    yield (continue = true, next_acc = %largo_10)
+  }
+  %i_8 = u64.add<wrap>(%g_2, 6:u64<wrap>)
+  %sz_7 = store<Z>(z, %i_8, %largo_11, %sz_6)
+  %sres_2 = store<RES>(res, 0:u64<wrap>, %v_3, sres)
+  %sres_3 = store<RES>(res, 1:u64<wrap>, %v_2, %sres_2)
+  return (%sz_7, %sres_3, %w_3)
+}
+
+; Deja de escuchar y cierra todas las conexiones.
+fn api_deja<Z, F>(z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, sz: st<Z>, w: st<world>) -> (sz': st<Z>, w': st<world>)
+where disjoint(Z, F)
+{
+  %i = cast<u64<wrap>>(f[0:u64<wrap>])
+  %i_2 = u64.mul<wrap>(%i, 32:u64<wrap>)
+  %i_3 = u64.add<wrap>(%i_2, 5:u64<wrap>)
+  %sz_2 = store<Z>(z, %i_3, 0:u64<wrap>, sz)
+  %v = cast<u64<wrap>>(f[0:u64<wrap>])
+  (%sz_7, %w_5) = theta_while(max = %v, init = (%sz_2, w)) |%c, (%sz_3, %w_2)| {
+    %si = u64.mul<wrap>(%c, 32:u64<wrap>)
+    %si_2 = u64.add<wrap>(%si, 0:u64<wrap>)
+    (%si_3, %sz_4) = load<Z>(z, %si_2, %sz_3)
+    %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+    (%sz_6, %w_4) = gamma(%si_4, then = {
+      (%sz_5, %w_3) = call api_cierra<Z, F>(z, f, %c, %sz_4, %w_2)
+      yield (%sz_5, %w_3)
+    }, else = {
+      yield (%sz_4, %w_2)
+    })
+    yield (continue = true, next_sz_3 = %sz_6, next_w_2 = %w_4)
+  }
+  %i_4 = cast<u64<wrap>>(f[0:u64<wrap>])
+  %i_5 = u64.mul<wrap>(%i_4, 32:u64<wrap>)
+  %i_6 = u64.add<wrap>(%i_5, 13:u64<wrap>)
+  %v_2 = cast<u64<wrap>>(f[0:u64<wrap>])
+  %v_3 = u64.mul<wrap>(%v_2, 32:u64<wrap>)
+  %v_4 = u64.add<wrap>(%v_3, 0:u64<wrap>)
+  (%v_5, %sz_8) = load<Z>(z, %v_4, %sz_7)
+  %d = cast<u32<wrap>>(%v_5)
+  %d_2 = cast<i32<wrap>>(%d)
+  (%e, %w_6) = io.close(%d_2, %w_5)
+  %v_6 = cast<u64<wrap>>(%e)
+  %sz_9 = store<Z>(z, %i_6, %v_6, %sz_8)
+  return (%sz_9, %w_6)
+}
+
+; Sigue con una petición que esperaba sus tokens: los `hay` primeros de tk, y de ellos `sis` son las instrucciones de sistema.
+fn api_sigue<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, hay: u64<wrap>, sis: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  %i = u64.mul<wrap>(c, 32:u64<wrap>)
+  %i_2 = u64.add<wrap>(%i, 23:u64<wrap>)
+  %sz_2 = store<Z>(z, %i_2, sis, sz)
+  (%ahora, %w_2) = io.clock(w)
+  (%sz_3, %sen_2, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_3) = call api_pide<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c, hay, %ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_2, sen, ssa, sids, snum, srec, sj, stx, sty, stk, %w_2)
+  return (%sz_3, %sen_2, %ssa_2, %sids_2, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_3)
+}
+
+; No se puede seguir con una petición: el motivo son los k bytes de tx, no más de 4000.
+fn api_falla<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(c: u64<wrap>, k: u64<wrap>, cod: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  (%pal, %tpal) = region.bytes<PAL>("data: \n\ndata: [DONE]\n\n")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %o = u64.mul<wrap>(c, 32:u64<wrap>)
+  (%ahora, %w_2) = io.clock(%w0)
+  %si = u64.add<wrap>(%o, 0:u64<wrap>)
+  (%si_2, %sz_2) = load<Z>(z, %si, sz)
+  %si_3 = u64.eq(%si_2, 4:u64<wrap>)
+  (%si_8, %sz_4) = gamma(%si_3, then = {
+    %si_4 = u64.add<wrap>(%o, 7:u64<wrap>)
+    (%si_5, %sz_3) = load<Z>(z, %si_4, %sz_2)
+    %si_6 = u64.and(%si_5, 2:u64<wrap>)
+    %si_7 = u64.ne(%si_6, 0:u64<wrap>)
+    yield (%si_7, %sz_3)
+  }, else = {
+    yield (false, %sz_2)
+  })
+  (%sz_14, %ssa_7, %stx_5, %w_6) = gamma(%si_8, then = {
+    %s0 = cast<u64<wrap>>(f[4:u64<wrap>])
+    %s0_2 = u64.mul<wrap>(c, %s0)
+    %a = u64.add<wrap>(%o, 6:u64<wrap>)
+    (%a_2, %sz_5) = load<Z>(z, %a, %sz_4)
+    %a_3 = u64.add<wrap>(%s0_2, %a_2)
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 6:u64<wrap>)
+    (%a_4, %ssa_2) = call ht_pon<SA, PAL>(sa, %a_3, %pal_2, ssa)
+    (%q, %ssa_3, %w_3, %stx_2) = call api_dice_error<SA, TX>(sa, %a_4, tx, k, cod, %ssa_2, %w_2) lend(stx)
+    %i = u64.add<wrap>(%o, 6:u64<wrap>)
+    %pal_3 = slice.sub(%pal, 6:u64<wrap>, 16:u64<wrap>)
+    (%v, %ssa_4) = call ht_pon<SA, PAL>(sa, %q, %pal_3, %ssa_3)
+    %v_2 = u64.sub<wrap>(%v, %s0_2)
+    %sz_6 = store<Z>(z, %i, %v_2, %sz_5)
+    %i_2 = u64.add<wrap>(%o, 0:u64<wrap>)
+    %sz_7 = store<Z>(z, %i_2, 5:u64<wrap>, %sz_6)
+    %i_3 = u64.add<wrap>(%o, 8:u64<wrap>)
+    %v_3 = cast<u64<wrap>>(f[21:u64<wrap>])
+    %v_4 = u64.add<wrap>(%ahora, %v_3)
+    %sz_8 = store<Z>(z, %i_3, %v_4, %sz_7)
+    yield (%sz_8, %ssa_4, %stx_2, %w_3)
+  }, else = {
+    %si_9 = u64.add<wrap>(%o, 0:u64<wrap>)
+    (%si_10, %sz_9) = load<Z>(z, %si_9, %sz_4)
+    %si_11 = u64.eq(%si_10, 3:u64<wrap>)
+    (%si_15, %sz_11) = gamma(%si_11, then = {
+      yield (true, %sz_9)
+    }, else = {
+      %si_12 = u64.add<wrap>(%o, 0:u64<wrap>)
+      (%si_13, %sz_10) = load<Z>(z, %si_12, %sz_9)
+      %si_14 = u64.eq(%si_13, 4:u64<wrap>)
+      yield (%si_14, %sz_10)
+    })
+    (%sz_13, %ssa_6, %stx_4, %w_5) = gamma(%si_15, then = {
+      (%sz_12, %ssa_5, %w_4, %stx_3) = call api_error<Z, F, SA, TX>(z, f, sa, tx, c, k, cod, %ahora, %sz_11, ssa, %w_2) lend(stx)
+      yield (%sz_12, %ssa_5, %stx_3, %w_4)
+    }, else = {
+      yield (%sz_11, ssa, stx, %w_2)
+    })
+    yield (%sz_13, %ssa_6, %stx_4, %w_5)
+  })
+  return (%sz_14, sen, %ssa_7, sids, snum, srec, sj, %stx_5, sty, stk, %w_6)
+}
+
+; Una vuelta. Primero entrega los `nn` números de `nov`: en los 16 bits bajos la conexión, en los 16 siguientes qué es (1, un token; 2, por qué
+; acaba; 3, cuántos tokens de la entrada ya estaban leídos) y en los altos su valor. Luego atiende a las conexiones: si no hay nada que hacer espera
+; hasta `plazo` nanosegundos, y con 0 solo mira. Los avisos quedan en z.
+fn api_vuelta<NOV, TB, Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(nov: slice<NOV, shr, u64<wrap>>, nn: u64<wrap>, tb: slice<TB, mut, u64<wrap>>, plazo: u64<wrap>, z: slice<Z, mut, u64<wrap>>, f: slice<F, shr, u64<wrap>>, en: slice<EN, mut, u8<wrap>>, sa: slice<SA, mut, u8<wrap>>, ids: slice<IDS, mut, u32<wrap>>, num: slice<NUM, mut, f64<ieee754>>, b: slice<B, shr, u8<wrap>>, t: slice<T, shr, u32<wrap>>, m: slice<M, shr, u64<wrap>>, rec: slice<REC, mut, u64<wrap>>, nom: slice<NOM, shr, u8<wrap>>, j: slice<J, mut, u64<wrap>>, tx: slice<TX, mut, u8<wrap>>, ty: slice<TY, mut, u8<wrap>>, tk: slice<TK, mut, u32<wrap>>, stb: st<TB>, sz: st<Z>, sen: st<EN>, ssa: st<SA>, sids: st<IDS>, snum: st<NUM>, srec: st<REC>, sj: st<J>, stx: st<TX>, sty: st<TY>, stk: st<TK>, w: st<world>) -> (stb': st<TB>, sz': st<Z>, sen': st<EN>, ssa': st<SA>, sids': st<IDS>, snum': st<NUM>, srec': st<REC>, sj': st<J>, stx': st<TX>, sty': st<TY>, stk': st<TK>, w': st<world>)
+where disjoint(NOV, TB, Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK)
+{
+  %cs = cast<u64<wrap>>(f[0:u64<wrap>])
+  %g = u64.mul<wrap>(%cs, 32:u64<wrap>)
+  %ctx = cast<u64<wrap>>(f[5:u64<wrap>])
+  %i = u64.add<wrap>(%g, 5:u64<wrap>)
+  %sz_2 = store<Z>(z, %i, 0:u64<wrap>, sz)
+  %i_2 = u64.add<wrap>(%g, 8:u64<wrap>)
+  %sz_3 = store<Z>(z, %i_2, 0:u64<wrap>, %sz_2)
+  (%sz_14, %sids_6) = theta_while(max = nn, init = (%sz_3, sids)) |%i_3, (%sz_4, %sids_2)| {
+    %v = cast<u64<wrap>>(nov[%i_3])
+    %c = u64.and(%v, 65535:u64<wrap>)
+    %o = u64.mul<wrap>(%c, 32:u64<wrap>)
+    %que = u64.shr<wrap>(%v, 16:u64<wrap>)
+    %que_2 = u64.and(%que, 65535:u64<wrap>)
+    %si = u64.eq(%que_2, 1:u64<wrap>)
+    (%sz_13, %sids_5) = gamma(%si, then = {
+      %n = u64.add<wrap>(%o, 9:u64<wrap>)
+      (%n_2, %sz_5) = load<Z>(z, %n, %sz_4)
+      %n_3 = u64.add<wrap>(%o, 10:u64<wrap>)
+      (%n_4, %sz_6) = load<Z>(z, %n_3, %sz_5)
+      %n_5 = u64.add<wrap>(%n_2, %n_4)
+      %si_2 = u64.lt(%n_5, %ctx)
+      (%sz_9, %sids_4) = gamma(%si_2, then = {
+        %i_4 = u64.mul<wrap>(%c, %ctx)
+        %i_5 = u64.add<wrap>(%i_4, %n_5)
+        %v_2 = u64.shr<wrap>(%v, 32:u64<wrap>)
+        %v_3 = cast<u32<wrap>>(%v_2)
+        %sids_3 = store<IDS>(ids, %i_5, %v_3, %sids_2)
+        %i_6 = u64.add<wrap>(%o, 10:u64<wrap>)
+        %v_4 = u64.add<wrap>(%o, 10:u64<wrap>)
+        (%v_5, %sz_7) = load<Z>(z, %v_4, %sz_6)
+        %v_6 = u64.add<wrap>(%v_5, 1:u64<wrap>)
+        %sz_8 = store<Z>(z, %i_6, %v_6, %sz_7)
+        yield (%sz_8, %sids_3)
+      }, else = {
+        yield (%sz_6, %sids_2)
+      })
+      yield (%sz_9, %sids_4)
+    }, else = {
+      %si_3 = u64.eq(%que_2, 2:u64<wrap>)
+      %sz_12 = gamma(%si_3, then = {
+        %i_7 = u64.add<wrap>(%o, 13:u64<wrap>)
+        %v_7 = u64.shr<wrap>(%v, 32:u64<wrap>)
+        %sz_10 = store<Z>(z, %i_7, %v_7, %sz_4)
+        yield %sz_10
+      }, else = {
+        %i_8 = u64.add<wrap>(%o, 17:u64<wrap>)
+        %v_8 = u64.shr<wrap>(%v, 32:u64<wrap>)
+        %sz_11 = store<Z>(z, %i_8, %v_8, %sz_4)
+        yield %sz_11
+      })
+      yield (%sz_12, %sids_2)
+    })
+    yield (continue = true, next_sz_4 = %sz_13, next_sids_2 = %sids_5)
+  }
+  (%ini, %w_2) = io.clock(w)
+  (%sz_19, %sen_5, %ssa_5, %sids_10, %snum_5, %srec_5, %sj_5, %stx_5, %sty_5, %stk_5, %w_6) = theta_while(max = %cs, init = (%sz_14, sen, ssa, %sids_6, snum, srec, sj, stx, sty, stk, %w_2)) |%c_2, (%sz_15, %sen_2, %ssa_2, %sids_7, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_3)| {
+    %si_4 = u64.mul<wrap>(%c_2, 32:u64<wrap>)
+    %si_5 = u64.add<wrap>(%si_4, 0:u64<wrap>)
+    (%si_6, %sz_16) = load<Z>(z, %si_5, %sz_15)
+    %si_7 = u64.gt(%si_6, 3:u64<wrap>)
+    (%sz_18, %sen_4, %ssa_4, %sids_9, %snum_4, %srec_4, %sj_4, %stx_4, %sty_4, %stk_4, %w_5) = gamma(%si_7, then = {
+      (%sz_17, %sen_3, %ssa_3, %sids_8, %snum_3, %srec_3, %sj_3, %stx_3, %sty_3, %stk_3, %w_4) = call api_atiende<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(%c_2, 256:u64<wrap>, %ini, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_16, %sen_2, %ssa_2, %sids_7, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_3)
+      yield (%sz_17, %sen_3, %ssa_3, %sids_8, %snum_3, %srec_3, %sj_3, %stx_3, %sty_3, %stk_3, %w_4)
+    }, else = {
+      yield (%sz_16, %sen_2, %ssa_2, %sids_7, %snum_2, %srec_2, %sj_2, %stx_2, %sty_2, %stk_2, %w_3)
+    })
+    yield (continue = true, next_sz_15 = %sz_18, next_sen_2 = %sen_4, next_ssa_2 = %ssa_4, next_sids_7 = %sids_9, next_snum_2 = %snum_4, next_srec_2 = %srec_4, next_sj_2 = %sj_4, next_stx_2 = %stx_4, next_sty_2 = %sty_4, next_stk_2 = %stk_4, next_w_3 = %w_5)
+  }
+  (%espera_4, %sigue_18, %stb_12, %sz_38, %sen_17, %ssa_17, %sids_22, %snum_17, %srec_17, %sj_17, %stx_19, %sty_17, %stk_17, %w_25) = theta_while(max = 256:u64<wrap>, init = (plazo, true, stb, %sz_19, %sen_5, %ssa_5, %sids_10, %snum_5, %srec_5, %sj_5, %stx_5, %sty_5, %stk_5, %w_6)) |%i_9, (%espera, %sigue, %stb_2, %sz_20, %sen_6, %ssa_6, %sids_11, %snum_6, %srec_6, %sj_6, %stx_6, %sty_6, %stk_6, %w_7)| {
+    (%espera_3, %sigue_17, %stb_11, %sz_37, %sen_16, %ssa_16, %sids_21, %snum_16, %srec_16, %sj_16, %stx_18, %sty_16, %stk_16, %w_24) = gamma(%sigue, then = {
+      (%antes, %w_8) = io.clock(%w_7)
+      (%lim, %cuerpo, %atasco, %van, %stb_3, %sz_21) = call api_pregunta<Z, F, TB>(z, f, tb, %antes, %stb_2) lend(%sz_20)
+      %v_9 = u64.gt(%lim, %antes)
+      %v_10 = u64.sub<wrap>(%lim, %antes)
+      %v_11 = select(%v_9, %v_10, 0:u64<wrap>)
+      %v_12 = u64.min(%espera, %v_11)
+      (%n_6, %e, %stb_4, %w_9) = io.poll(tb, %van, %v_12, %stb_3, %w_8)
+      %e_2 = cast<u64<wrap>>(%e)
+      (%ahora, %w_10) = io.clock(%w_9)
+      (%stb_8, %sz_32, %sen_15, %ssa_15, %sids_20, %snum_15, %srec_15, %sj_15, %stx_15, %sty_15, %stk_15, %w_19) = theta_while(max = %cs, init = (%stb_4, %sz_21, %sen_6, %ssa_6, %sids_11, %snum_6, %srec_6, %sj_6, %stx_6, %sty_6, %stk_6, %w_10)) |%c_3, (%stb_5, %sz_22, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)| {
+        %est = u64.mul<wrap>(%c_3, 32:u64<wrap>)
+        %est_2 = u64.add<wrap>(%est, 0:u64<wrap>)
+        (%est_3, %sz_23) = load<Z>(z, %est_2, %sz_22)
+        %si_8 = u64.ne(%est_3, 0:u64<wrap>)
+        %si_9 = u64.ne(%est_3, 3:u64<wrap>)
+        %si_10 = bool.and(%si_8, %si_9)
+        (%stb_7, %sz_31, %sen_14, %ssa_14, %sids_19, %snum_14, %srec_14, %sj_14, %stx_14, %sty_14, %stk_14, %w_18) = gamma(%si_10, then = {
+          %r = u64.add<wrap>(%c_3, 2:u64<wrap>)
+          (%r_2, %stb_6) = load<TB>(tb, %r, %stb_5)
+          %r_3 = u64.shr<wrap>(%r_2, 48:u64<wrap>)
+          %si_11 = u64.ne(%r_3, 0:u64<wrap>)
+          (%sz_30, %sen_13, %ssa_13, %sids_18, %snum_13, %srec_13, %sj_13, %stx_13, %sty_13, %stk_13, %w_17) = gamma(%si_11, then = {
+            (%sz_24, %sen_8, %ssa_8, %sids_13, %snum_8, %srec_8, %sj_8, %stx_8, %sty_8, %stk_8, %w_12) = call api_atiende<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(%c_3, %r_3, %ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_23, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+            yield (%sz_24, %sen_8, %ssa_8, %sids_13, %snum_8, %srec_8, %sj_8, %stx_8, %sty_8, %stk_8, %w_12)
+          }, else = {
+            %si_12 = u64.mul<wrap>(%c_3, 32:u64<wrap>)
+            %si_13 = u64.add<wrap>(%si_12, 8:u64<wrap>)
+            (%si_14, %sz_25) = load<Z>(z, %si_13, %sz_23)
+            %si_15 = u64.ge(%ahora, %si_14)
+            (%sz_29, %sen_12, %ssa_12, %sids_17, %snum_12, %srec_12, %sj_12, %stx_12, %sty_12, %stk_12, %w_16) = gamma(%si_15, then = {
+              (%sz_26, %sen_9, %ssa_9, %sids_14, %snum_9, %srec_9, %sj_9, %stx_9, %sty_9, %stk_9, %w_13) = call api_atiende<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(%c_3, 0:u64<wrap>, %ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_25, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+              yield (%sz_26, %sen_9, %ssa_9, %sids_14, %snum_9, %srec_9, %sj_9, %stx_9, %sty_9, %stk_9, %w_13)
+            }, else = {
+              %si_16 = u64.eq(%est_3, 2:u64<wrap>)
+              %si_17 = bool.and(%atasco, %si_16)
+              (%sz_28, %sen_11, %ssa_11, %sids_16, %snum_11, %srec_11, %sj_11, %stx_11, %sty_11, %stk_11, %w_15) = gamma(%si_17, then = {
+                (%sz_27, %sen_10, %ssa_10, %sids_15, %snum_10, %srec_10, %sj_10, %stx_10, %sty_10, %stk_10, %w_14) = call api_atiende<Z, F, EN, SA, IDS, NUM, B, T, M, REC, NOM, J, TX, TY, TK>(%c_3, 256:u64<wrap>, %ahora, z, f, en, sa, ids, num, b, t, m, rec, nom, j, tx, ty, tk, %sz_25, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+                yield (%sz_27, %sen_10, %ssa_10, %sids_15, %snum_10, %srec_10, %sj_10, %stx_10, %sty_10, %stk_10, %w_14)
+              }, else = {
+                yield (%sz_25, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+              })
+              yield (%sz_28, %sen_11, %ssa_11, %sids_16, %snum_11, %srec_11, %sj_11, %stx_11, %sty_11, %stk_11, %w_15)
+            })
+            yield (%sz_29, %sen_12, %ssa_12, %sids_17, %snum_12, %srec_12, %sj_12, %stx_12, %sty_12, %stk_12, %w_16)
+          })
+          yield (%stb_6, %sz_30, %sen_13, %ssa_13, %sids_18, %snum_13, %srec_13, %sj_13, %stx_13, %sty_13, %stk_13, %w_17)
+        }, else = {
+          yield (%stb_5, %sz_23, %sen_7, %ssa_7, %sids_12, %snum_7, %srec_7, %sj_7, %stx_7, %sty_7, %stk_7, %w_11)
+        })
+        yield (continue = true, next_stb_5 = %stb_7, next_sz_22 = %sz_31, next_sen_7 = %sen_14, next_ssa_7 = %ssa_14, next_sids_12 = %sids_19, next_snum_7 = %snum_14, next_srec_7 = %srec_14, next_sj_7 = %sj_14, next_stx_7 = %stx_14, next_sty_7 = %sty_14, next_stk_7 = %stk_14, next_w_11 = %w_18)
+      }
+      (%si_18, %stb_9) = load<TB>(tb, 0:u64<wrap>, %stb_8)
+      %si_19 = u64.shr<wrap>(%si_18, 48:u64<wrap>)
+      %si_20 = u64.ne(%si_19, 0:u64<wrap>)
+      (%sz_34, %w_21) = gamma(%si_20, then = {
+        (%sz_33, %w_20) = call api_acepta<Z, F>(z, f, %ahora, %sz_32, %w_19)
+        yield (%sz_33, %w_20)
+      }, else = {
+        yield (%sz_32, %w_19)
+      })
+      ; Mientras haya algo se sigue mirando: quien se acaba de aceptar ya habrá mandado su petición, y a un cuerpo largo se le da un momento.
+      %espera_2 = select(%cuerpo, 1000000:u64<wrap>, 0:u64<wrap>)
+      %sigue_2 = u64.gt(%n_6, 0:u64<wrap>)
+      %sigue_3 = u64.eq(%e_2, 0:u64<wrap>)
+      %sigue_4 = bool.and(%sigue_2, %sigue_3)
+      (%sigue_13, %sz_36) = gamma(%sigue_4, then = {
+        %sigue_5 = u64.add<wrap>(%g, 5:u64<wrap>)
+        (%sigue_6, %sz_35) = load<Z>(z, %sigue_5, %sz_34)
+        %sigue_7 = u64.lt(%sigue_6, %cs)
+        %sigue_8 = u64.ne(plazo, 0:u64<wrap>)
+        %sigue_9 = u64.sub<wrap>(%ahora, %ini)
+        %sigue_10 = u64.lt(%sigue_9, 5000000:u64<wrap>)
+        %sigue_11 = bool.or(%sigue_8, %sigue_10)
+        %sigue_12 = bool.and(%sigue_7, %sigue_11)
+        yield (%sigue_12, %sz_35)
+      }, else = {
+        yield (false, %sz_34)
+      })
+      (%si_21, %stb_10) = load<TB>(tb, 1:u64<wrap>, %stb_9)
+      %si_22 = u64.shr<wrap>(%si_21, 48:u64<wrap>)
+      %si_23 = u64.ne(%si_22, 0:u64<wrap>)
+      (%sigue_16, %stx_17, %w_23) = gamma(%si_23, then = {
+        ; Hay tokens nuevos: a por ellos.
+        %v_13 = cast<u64<wrap>>(f[22:u64<wrap>])
+        %d = cast<u32<wrap>>(%v_13)
+        %d_2 = cast<i32<wrap>>(%d)
+        (%k, %e_3, %stx_16, %w_22) = io.read_some(%d_2, tx, 0:u64<wrap>, 4096:u64<wrap>, %stx_15, %w_21)
+        %e_4 = cast<u64<wrap>>(%e_3)
+        %sigue_14 = u64.ne(%e_4, 0:u64<wrap>)
+        %sigue_15 = bool.and(%sigue_13, %sigue_14)
+        yield (%sigue_15, %stx_16, %w_22)
+      }, else = {
+        yield (%sigue_13, %stx_15, %w_21)
+      })
+      yield (%espera_2, %sigue_16, %stb_10, %sz_36, %sen_15, %ssa_15, %sids_20, %snum_15, %srec_15, %sj_15, %stx_17, %sty_15, %stk_15, %w_23)
+    }, else = {
+      yield (%espera, %sigue, %stb_2, %sz_20, %sen_6, %ssa_6, %sids_11, %snum_6, %srec_6, %sj_6, %stx_6, %sty_6, %stk_6, %w_7)
+    })
+    yield (continue = %sigue, next_espera = %espera_3, next_sigue = %sigue_17, next_stb_2 = %stb_11, next_sz_20 = %sz_37, next_sen_6 = %sen_16, next_ssa_6 = %ssa_16, next_sids_11 = %sids_21, next_snum_6 = %snum_16, next_srec_6 = %srec_16, next_sj_6 = %sj_16, next_stx_6 = %stx_18, next_sty_6 = %sty_16, next_stk_6 = %stk_16, next_w_7 = %w_24)
+  }
+  return (%stb_12, %sz_38, %sen_17, %ssa_17, %sids_22, %snum_17, %srec_17, %sj_17, %stx_19, %sty_17, %stk_17, %w_25)
+}

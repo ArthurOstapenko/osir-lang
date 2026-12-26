@@ -1,0 +1,20 @@
+module example.graph_memory v1
+
+; Five calls with a tail. Selection is local to the CPU and thread budget.
+workload service { rows(1,17,1024,1025,1026) input(x,uniform(-1.0,1.0)) }
+pipeline residual = graph(8) {
+    a = softmax(x)
+    b = mul(a,x)
+    c = softmax(b)
+    y = add(c,x)
+    output(y)
+}
+
+; The second consumer keeps the first result alive.
+pipeline forked = graph(8) {
+    a = softmax(x)
+    b = mul(a,x)
+    c = softmax(b)
+    y = add(c,a)
+    output(y)
+}

@@ -1,0 +1,11 @@
+module example.workload v1
+workload negative {
+    rows(1,17,17,128)
+    input(x,uniform(-100.0,0))
+    repetition(0.5)
+    changed_rows(0.05)
+}
+schedule best { reuse(auto,workload(negative)) }
+pipeline run using best = graph(8) {
+    a = neg(x) b = sqrt(a) c = add(b,b) output(c)
+}

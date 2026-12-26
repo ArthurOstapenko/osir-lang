@@ -1,0 +1,286 @@
+module osir.entrena.bf16 v1
+
+; Los gradientes por la red en palabras de 32 bits y, si se quiere, en bf16 (examples/entrena/reparte.osir
+; con --bf16): la mitad de bytes. Para que el resultado no dependa del reparto, cada nudo del árbol de
+; lib/entrena/arbol.osir se suma en bf16 (ar_suma_bf16): los trozos se redondean antes de sumarlos y cada
+; suma después. Como redondear dos veces da lo mismo que una, cada nudo vale lo mismo lo sume quien lo
+; sume, y lo que llega es lo que había. La pérdida, el último número de cada nudo, va entera.
+;
+; Va aparte de arbol.osir porque es de 32 bits: la prueba del gradiente compila solo.osir en f64.
+
+; Los bits de x redondeados a bf16, al par más cercano: los 16 de abajo, a cero. Un NaN sigue siendo
+; NaN (silencioso), y lo que no cabe da infinito, con su signo.
+fn ar_bf16(u: u32<wrap>) -> (r: u32<wrap>)
+{
+  %a = u32.and<wrap>(u, 2147483647:u32<wrap>)
+  %nan = u32.gt(%a, 2139095040:u32<wrap>)
+  %b = u32.shr<wrap>(u, 16:u32<wrap>)
+  %par = u32.and<wrap>(%b, 1:u32<wrap>)
+  %mas = u32.add<wrap>(32767:u32<wrap>, %par)
+  %c = u32.add<wrap>(u, %mas)
+  %d = u32.and<wrap>(%c, 4294901760:u32<wrap>)
+  %e = u32.and<wrap>(u, 4294901760:u32<wrap>)
+  %q = u32.or(%e, 4194304:u32<wrap>)
+  %r = select(%nan, %q, %d)
+  return (%r)
+}
+
+; x redondeado a bf16, como f32.
+fn ar_redondea(x: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %u = f32.to_bits(x)
+  %r = call ar_bf16(%u)
+  %y = f32.from_bits(%r)
+  return (%y)
+}
+
+; y = x[da ..] + x[db ..], los dos de `len(y)` números; los `nred` primeros, en bf16. Con `trozos`,
+; x[da ..] y x[db ..] son trozos, que pueden no estar redondeados; las sumas ya lo están.
+fn ar_mas_bf16<X, Y>(x: slice<X, shr, f32<ieee754>>, da: u64<wrap>, db: u64<wrap>, nred: u64<wrap>, trozos: bool, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, Y)
+{
+  %bf = u64.gt(nred, 0:u64<wrap>)
+  %s = gamma(%bf, then = {
+    %s3 = gamma(trozos, then = {
+      %s1 = par_for<Y>(out = (y, sy)) |%i| {
+        %a = u64.add<wrap>(da, %i)
+        %b = u64.add<wrap>(db, %i)
+        %v = f32.add<ieee754>(x[%a], x[%b])
+        %ra = call ar_redondea(x[%a])
+        %rb = call ar_redondea(x[%b])
+        %w0 = f32.add<ieee754>(%ra, %rb)
+        %w = call ar_redondea(%w0)
+        %toca = u64.lt(%i, nred)
+        %z = select(%toca, %w, %v)
+        yield %z
+      }
+      yield %s1
+    }, else = {
+      %s1 = par_for<Y>(out = (y, sy)) |%i| {
+        %a = u64.add<wrap>(da, %i)
+        %b = u64.add<wrap>(db, %i)
+        %v = f32.add<ieee754>(x[%a], x[%b])
+        %w = call ar_redondea(%v)
+        %toca = u64.lt(%i, nred)
+        %z = select(%toca, %w, %v)
+        yield %z
+      }
+      yield %s1
+    })
+    yield %s3
+  }, else = {
+    %s2 = par_for<Y>(out = (y, sy)) |%i| {
+      %a = u64.add<wrap>(da, %i)
+      %b = u64.add<wrap>(db, %i)
+      %v = f32.add<ieee754>(x[%a], x[%b])
+      yield %v
+    }
+    yield %s2
+  })
+  return (%s)
+}
+
+; Como ar_suma, con los `nred` primeros números de cada nudo en bf16: los trozos se redondean antes
+; de sumarlos y cada suma después. Lo sume quien lo sume, cada nudo vale lo mismo.
+fn ar_suma_bf16<T, K>(t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, k: u64<wrap>, s: u64<wrap>, nred: u64<wrap>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(T, K)
+{
+  %niveles = call ar_niveles(k)
+  (%t9, %k9) = theta_while(max = %niveles, init = (st, sk)) |%i, (%ts, %ks)| {
+    %l = u64.add<wrap>(%i, 1:u64<wrap>)
+    %l0 = u64.sub<wrap>(%l, 1:u64<wrap>)
+    %abajo = call ar_base(k, %l0)
+    %aqui = call ar_base(k, %l)
+    %nudos = u64.shr<wrap>(k, %l)
+    (%ts9, %ks9) = theta_while(max = %nudos, init = (%ts, %ks)) |%j, (%tj, %kj)| {
+      %nudo = u64.add<wrap>(%aqui, %j)
+      %j2 = u64.shl<wrap>(%j, 1:u64<wrap>)
+      %h0 = u64.add<wrap>(%abajo, %j2)
+      %h1 = u64.add<wrap>(%h0, 1:u64<wrap>)
+      (%ya, %kj1) = load<K>(mk, %nudo, %kj)
+      (%m0, %kj2) = load<K>(mk, %h0, %kj1)
+      (%m1, %kj3) = load<K>(mk, %h1, %kj2)
+      %falta = u8.eq(%ya, 0:u8<wrap>)
+      %c0 = u8.eq(%m0, 1:u8<wrap>)
+      %c1 = u8.eq(%m1, 1:u8<wrap>)
+      %d = bool.and(%c0, %c1)
+      %toca = bool.and(%falta, %d)
+      (%tj1, %kj4) = gamma(%toca, then = {
+        %corte = u64.mul<wrap>(%aqui, s)
+        (%lo, %hi, %slo, %shi) = region.split<T -> T1, T2>(t, %corte, %tj)
+        %rel = u64.mul<wrap>(%j, s)
+        %y = slice.sub(%hi, %rel, s)
+        %da = u64.mul<wrap>(%h0, s)
+        %db = u64.mul<wrap>(%h1, s)
+        %hojas = u64.eq(%l, 1:u64<wrap>)
+        (%shi1, %slo1) = call ar_mas_bf16<T1, T2>(%lo, %da, %db, nred, %hojas, %y, %shi) lend(%slo)
+        %tj2 = region.join<T1, T2 -> T>(%slo1, %shi1)
+        %kj5 = store<K>(mk, %nudo, 1:u8<wrap>, %kj3)
+        yield (%tj2, %kj5)
+      }, else = {
+        yield (%tj, %kj3)
+      })
+      yield (continue = true, next_tj = %tj1, next_kj = %kj4)
+    }
+    yield (continue = true, next_ts = %ts9, next_ks = %ks9)
+  }
+  return (%t9, %k9)
+}
+
+; Cuántas palabras de 32 bits ocupa un nudo de `s` números por la red: `s` en f32; en bf16, dos
+; números por palabra y la pérdida, la última, entera en otra. Con h = s / 2 palabras para los s − 1
+; primeros, la palabra e lleva el número e en los 16 bits de abajo y el e + h en los de arriba: así,
+; empaquetar y desempaquetar leen seguido.
+fn ar_palabras(s: u64<wrap>, bf16: bool) -> (n: u64<wrap>)
+{
+  %h = u64.shr<wrap>(s, 1:u64<wrap>)
+  %h1 = u64.add<wrap>(%h, 1:u64<wrap>)
+  %n = select(bf16, %h1, s)
+  return (%n)
+}
+
+; Como ar_empaqueta, en r, de 32 bits, a ar_palabras(s, bf16) por rama: sin `bf16`, los bits de cada
+; número; con `bf16`, los s − 1 primeros redondeados a bf16, dos por palabra, y en la última palabra
+; la pérdida entera.
+fn ar_empaqueta32<T, R>(t: slice<T, shr, f32<ieee754>>, k: u64<wrap>, s: u64<wrap>, de: u64<wrap>, a: u64<wrap>, r: slice<R, mut, u32<wrap>>, hueco: u64<wrap>, bf16: bool, sr: st<R>) -> (sr': st<R>)
+where disjoint(T, R)
+{
+  %max = u64.sub<wrap>(a, de)
+  %pt = u64.sub<wrap>(s, 1:u64<wrap>)
+  %np = call ar_palabras(s, bf16)
+  %h = u64.sub<wrap>(%np, 1:u64<wrap>)
+  %hu = u64.sub<wrap>(%h, 1:u64<wrap>)
+  %pares = u64.sub<wrap>(%pt, %h)
+  (%p9, %h9, %s9) = theta_while(max = %max, init = (de, hueco, sr)) |%i, (%p, %hh, %ss)| {
+    %queda = u64.lt(%p, a)
+    (%p1, %h1, %ss1) = gamma(%queda, then = {
+      %l = call ar_rama(%p, a)
+      %b = call ar_base(k, %l)
+      %j = u64.shr<wrap>(%p, %l)
+      %nudo = u64.add<wrap>(%b, %j)
+      %dn = u64.mul<wrap>(%nudo, s)
+      %x = slice.sub(t, %dn, s)
+      %dr = u64.mul<wrap>(%hh, %np)
+      %y = slice.sub(r, %dr, %np)
+      %ss2 = gamma(bf16, then = {
+        %yp = slice.sub(%y, 0:u64<wrap>, %pares)
+        %ss3 = par_for<R>(out = (%yp, %ss)) |%e| {
+          %eb = u64.add<wrap>(%e, %h)
+          %ua = f32.to_bits(%x[%e])
+          %ub = f32.to_bits(%x[%eb])
+          %ra = call ar_bf16(%ua)
+          %rb = call ar_bf16(%ub)
+          %lo = u32.shr<wrap>(%ra, 16:u32<wrap>)
+          %v = u32.or(%rb, %lo)
+          yield %v
+        }
+        ; Con s − 1 impar, la palabra h − 1 lleva un número solo.
+        %solo = u64.lt(%pares, %h)
+        %ss4 = gamma(%solo, then = {
+          %uc = f32.to_bits(%x[%hu])
+          %rc = call ar_bf16(%uc)
+          %lc = u32.shr<wrap>(%rc, 16:u32<wrap>)
+          %ss5 = store<R>(%y, %hu, %lc, %ss3)
+          yield %ss5
+        }, else = {
+          yield %ss3
+        })
+        %ul = f32.to_bits(%x[%pt])
+        %ss6 = store<R>(%y, %h, %ul, %ss4)
+        yield %ss6
+      }, else = {
+        %ss3 = par_for<R>(out = (%y, %ss)) |%e| {
+          %u = f32.to_bits(%x[%e])
+          yield %u
+        }
+        yield %ss3
+      })
+      %ancho = u64.shl<wrap>(1:u64<wrap>, %l)
+      %p2 = u64.add<wrap>(%p, %ancho)
+      %h2 = u64.add<wrap>(%hh, 1:u64<wrap>)
+      yield (%p2, %h2, %ss2)
+    }, else = {
+      yield (%p, %hh, %ss)
+    })
+    %sigue = u64.lt(%p1, a)
+    yield (continue = %sigue, next_p = %p1, next_hh = %h1, next_ss = %ss1)
+  }
+  return (%s9)
+}
+
+; Lo contrario de ar_empaqueta32: pone en su nudo cada rama de los trozos [de, a), y la marca.
+fn ar_desempaqueta32<R, T, K>(r: slice<R, shr, u32<wrap>>, k: u64<wrap>, s: u64<wrap>, de: u64<wrap>, a: u64<wrap>, hueco: u64<wrap>, bf16: bool, t: slice<T, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, st: st<T>, sk: st<K>) -> (st': st<T>, sk': st<K>)
+where disjoint(R, T), disjoint(R, K), disjoint(T, K)
+{
+  %max = u64.sub<wrap>(a, de)
+  %pt = u64.sub<wrap>(s, 1:u64<wrap>)
+  %np = call ar_palabras(s, bf16)
+  %h = u64.sub<wrap>(%np, 1:u64<wrap>)
+  %pares = u64.sub<wrap>(%pt, %h)
+  (%p9, %h9, %t9, %k9) = theta_while(max = %max, init = (de, hueco, st, sk)) |%i, (%p, %hh, %ts, %ks)| {
+    %queda = u64.lt(%p, a)
+    (%p1, %h1, %ts1, %ks1) = gamma(%queda, then = {
+      %l = call ar_rama(%p, a)
+      %b = call ar_base(k, %l)
+      %j = u64.shr<wrap>(%p, %l)
+      %nudo = u64.add<wrap>(%b, %j)
+      %dr = u64.mul<wrap>(%hh, %np)
+      %x = slice.sub(r, %dr, %np)
+      %dn = u64.mul<wrap>(%nudo, s)
+      %y = slice.sub(t, %dn, s)
+      %ts2 = gamma(bf16, then = {
+        %ya = slice.sub(%y, 0:u64<wrap>, %h)
+        %ts3 = par_for<T>(out = (%ya, %ts)) |%e| {
+          %u = u32.shl<wrap>(%x[%e], 16:u32<wrap>)
+          %f = f32.from_bits(%u)
+          yield %f
+        }
+        %yb = slice.sub(%y, %h, %pares)
+        %ts4 = par_for<T>(out = (%yb, %ts3)) |%e| {
+          %u = u32.and<wrap>(%x[%e], 4294901760:u32<wrap>)
+          %f = f32.from_bits(%u)
+          yield %f
+        }
+        %fl = f32.from_bits(%x[%h])
+        %ts5 = store<T>(%y, %pt, %fl, %ts4)
+        yield %ts5
+      }, else = {
+        %ts3 = par_for<T>(out = (%y, %ts)) |%e| {
+          %f = f32.from_bits(%x[%e])
+          yield %f
+        }
+        yield %ts3
+      })
+      %ks2 = store<K>(mk, %nudo, 1:u8<wrap>, %ks)
+      %ancho = u64.shl<wrap>(1:u64<wrap>, %l)
+      %p2 = u64.add<wrap>(%p, %ancho)
+      %h2 = u64.add<wrap>(%hh, 1:u64<wrap>)
+      yield (%p2, %h2, %ts2, %ks2)
+    }, else = {
+      yield (%p, %hh, %ts, %ks)
+    })
+    %sigue = u64.lt(%p1, a)
+    yield (continue = %sigue, next_p = %p1, next_hh = %h1, next_ts = %ts1, next_ks = %ks1)
+  }
+  return (%t9, %k9)
+}
+
+; Pone en el árbol las ramas que llegan en r y suma hasta la raíz. Cada hoja
+; abarca c trozos. Todos los límites son múltiplos de c, así que dividirlos
+; por c conserva el orden y el número de ramas de cada mensaje.
+fn ar_recoge32<R, IN, LM, TO, KO>(r: slice<R, shr, u32<wrap>>, ini: slice<IN, shr, u64<wrap>>, lim: slice<LM, shr, u64<wrap>>, c: u64<wrap>, g: u64<wrap>, s: u64<wrap>, bf16: bool, nred: u64<wrap>, to: slice<TO, mut, f32<ieee754>>, mko: slice<KO, mut, u8<wrap>>, sto: st<TO>, sko: st<KO>) -> (sto': st<TO>, sko': st<KO>)
+where disjoint(R, IN, LM, TO, KO)
+{
+  %n0 = slice.len(lim)
+  %n = u64.sub<wrap>(%n0, 1:u64<wrap>)
+  %k1 = call ar_hojas<KO>(mko, 0:u64<wrap>, 0:u64<wrap>, sko)
+  (%u9, %k9) = theta_while(max = %n, init = (sto, %k1)) |%j, (%uj, %kj)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %de = u64.div<wrap>(lim[%j], c)
+    %a = u64.div<wrap>(lim[%j1], c)
+    (%uj1, %kj1) = call ar_desempaqueta32<R, TO, KO>(r, g, s, %de, %a, ini[%j], bf16, to, mko, %uj, %kj)
+    yield (continue = true, next_uj = %uj1, next_kj = %kj1)
+  }
+  (%u10, %k10) = call ar_suma_bf16<TO, KO>(to, mko, g, s, nred, %u9, %k9)
+  return (%u10, %k10)
+}

@@ -1,0 +1,14 @@
+module optim.affinity v1
+
+; Con --threads=2 o más, compara el sistema, una L3 cercana y el reparto entre L3.
+workload batches { rows(4,7,256,257) }
+schedule search { autotune(affinity,workload(batches)) }
+pipeline activation using search = graph(32) { y = gelu(x) output(y) }
+
+; Políticas explícitas para comparar en el mismo equipo.
+schedule normal { affinity(system) }
+schedule nearby { affinity(l3) }
+schedule balanced { affinity(spread) }
+pipeline baseline using normal = graph(32) { y = gelu(x) output(y) }
+pipeline compact using nearby = graph(32) { y = gelu(x) output(y) }
+pipeline distributed using balanced = graph(32) { y = gelu(x) output(y) }

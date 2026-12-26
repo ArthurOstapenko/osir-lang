@@ -1,0 +1,312 @@
+; Attentions that change the result. Nothing here runs by itself: a model file
+; declares the widths with `operation`, the change with `approximate` and the
+; layers with `substitute`. See spec/recipes.md, "Sustituciones aproximadas".
+;
+; Sums allow reassociation, so even the unlimited window differs from the
+; built-in `attention` in the last bits.
+
+fn approx_exp<>(x: f32<ieee754>) -> (y: f32<ieee754>)
+{
+  %xc0 = f32.max<ieee754>(x, -87.0:f32<ieee754>)
+  %xc = f32.min<ieee754>(%xc0, 88.0:f32<ieee754>)
+  %t = f32.mul<ieee754>(%xc, 1.4426950408889634:f32<ieee754>)
+  %t5 = f32.add<ieee754>(%t, 0.5:f32<ieee754>)
+  %nf = f32.floor<ieee754>(%t5)
+  %r1 = f32.mul<ieee754>(%nf, 0.693359375:f32<ieee754>)
+  %r2 = f32.sub<ieee754>(%xc, %r1)
+  %r3 = f32.mul<ieee754>(%nf, -0.000212194440:f32<ieee754>)
+  %r = f32.sub<ieee754>(%r2, %r3)
+  %p0 = f32.mul<ieee754>(0.00019875691500:f32<ieee754>, %r)
+  %p1 = f32.add<ieee754>(%p0, 0.0013981999507:f32<ieee754>)
+  %p2 = f32.mul<ieee754>(%p1, %r)
+  %p3 = f32.add<ieee754>(%p2, 0.0083334519073:f32<ieee754>)
+  %p4 = f32.mul<ieee754>(%p3, %r)
+  %p5 = f32.add<ieee754>(%p4, 0.041665795894:f32<ieee754>)
+  %p6 = f32.mul<ieee754>(%p5, %r)
+  %p7 = f32.add<ieee754>(%p6, 0.16666665459:f32<ieee754>)
+  %p8 = f32.mul<ieee754>(%p7, %r)
+  %p9 = f32.add<ieee754>(%p8, 0.50000001201:f32<ieee754>)
+  %rr = f32.mul<ieee754>(%r, %r)
+  %pa = f32.mul<ieee754>(%p9, %rr)
+  %pb = f32.add<ieee754>(%pa, %r)
+  %pc = f32.add<ieee754>(%pb, 1.0:f32<ieee754>)
+  %mg = f32.add<ieee754>(%nf, 12582912.0:f32<ieee754>)
+  %mb = f32.to_bits<wrap>(%mg)
+  %nu = u32.sub<wrap>(%mb, 1262485377:u32<wrap>)
+  %bits = u32.shl<wrap>(%nu, 23:u32<wrap>)
+  %two = f32.from_bits<ieee754>(%bits)
+  %y = f32.mul<ieee754>(%pc, %two)
+  return (%y)
+}
+
+; Columns A..A+N of a matrix with K: several inputs of an operation can arrive
+; in one matrix.
+template columns(K,A,N) {
+fn result<RX, RY>(x: slice<RX, shr, f32<ieee754>>, y: slice<RY, mut, f32<ieee754>>, sy: st<RY>) -> (sy': st<RY>)
+where disjoint(RX, RY)
+{
+  %s = par_for<RY>(out = (y, sy)) |%e| {
+    %r = u64.div<wrap>(%e, N:u64<wrap>)
+    %c = u64.rem<wrap>(%e, N:u64<wrap>)
+    %row = u64.mul<wrap>(%r, K:u64<wrap>)
+    %from = u64.add<wrap>(%row, A:u64<wrap>)
+    %at = u64.add<wrap>(%from, %c)
+    yield x[%at]
+  }
+  return (%s)
+}
+}
+
+; Softmax attention where each row only reads the B rows before it, itself and
+; the F rows after it. H query heads share G heads of keys and values (G divides
+; H) of D elements. F = 0 is causal. B and F larger than the matrix read it all.
+; q: rows x HD, k and v: rows x GD, y: rows x HD.
+template window_attention(H,G,D,B,F) {
+fn result<RQ, RK, RV, RY>(
+  q: slice<RQ, shr, f32<ieee754>>,
+  k: slice<RK, shr, f32<ieee754>>,
+  v: slice<RV, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  sy: st<RY>,
+  sw: st<world>
+) -> (sy': st<RY>, sw': st<world>)
+where disjoint(RQ, RY), disjoint(RK, RY), disjoint(RV, RY)
+{
+  %w = u64.mul<wrap>(H:u64<wrap>, D:u64<wrap>)
+  %gw = u64.mul<wrap>(G:u64<wrap>, D:u64<wrap>)
+  %nq = slice.len(q)
+  %t = u64.div<wrap>(%nq, %w)
+  %span0 = u64.add<wrap>(B:u64<wrap>, F:u64<wrap>)
+  %span1 = u64.add<wrap>(%span0, 1:u64<wrap>)
+  %span = u64.min<wrap>(%span1, %t)
+  %share = u64.div<wrap>(H:u64<wrap>, G:u64<wrap>)
+  %rows = u64.mul<wrap>(%t, H:u64<wrap>)
+  %cells = u64.mul<trap>(%rows, %span)
+  (%s, %ts) = region.alloc<S>(%cells, f32<ieee754>)
+  %ws = par_for<S>(out = (%s, %ts)) |%e| {
+    %rh = u64.div<wrap>(%e, %span)
+    %c = u64.rem<wrap>(%e, %span)
+    %r = u64.div<wrap>(%rh, H:u64<wrap>)
+    %h = u64.rem<wrap>(%rh, H:u64<wrap>)
+    %g = u64.div<wrap>(%h, %share)
+    %back = u64.min<wrap>(%r, B:u64<wrap>)
+    %lo = u64.sub<wrap>(%r, %back)
+    %hi0 = u64.add<wrap>(%r, F:u64<wrap>)
+    %hi1 = u64.add<wrap>(%hi0, 1:u64<wrap>)
+    %hi = u64.min<wrap>(%hi1, %t)
+    %j = u64.add<wrap>(%lo, %c)
+    ; No products for the cells past the end of the window.
+    %cap = u64.max<wrap>(%hi, %j)
+    %left = u64.sub<wrap>(%cap, %j)
+    %in = u64.min<wrap>(%left, 1:u64<wrap>)
+    %n = u64.mul<wrap>(%in, D:u64<wrap>)
+    %qr = u64.mul<wrap>(%rh, D:u64<wrap>)
+    %kr = u64.mul<wrap>(%j, %gw)
+    %kh = u64.mul<wrap>(%g, D:u64<wrap>)
+    %kb = u64.add<wrap>(%kr, %kh)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..%n, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %qi = u64.add<wrap>(%qr, %i)
+      %ki = u64.add<wrap>(%kb, %i)
+      %p = f32.mul<ieee754>(q[%qi], k[%ki])
+      %pa = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pa
+    }
+    %d0 = cast<f32<ieee754>>(%dot)
+    %dd = cast<f32<ieee754>>(D:u64<wrap>)
+    %root = f32.sqrt<ieee754>(%dd)
+    %out = f32.div<ieee754>(%d0, %root)
+    yield %out
+  }
+  (%sf, %tf) = region.freeze<S -> SF>(%s, %ws)
+  (%m, %tm) = region.alloc<M>(%rows, f32<ieee754>)
+  %wm = par_for<M>(out = (%m, %tm)) |%rh| {
+    %r = u64.div<wrap>(%rh, H:u64<wrap>)
+    %back = u64.min<wrap>(%r, B:u64<wrap>)
+    %lo = u64.sub<wrap>(%r, %back)
+    %hi0 = u64.add<wrap>(%r, F:u64<wrap>)
+    %hi1 = u64.add<wrap>(%hi0, 1:u64<wrap>)
+    %hi = u64.min<wrap>(%hi1, %t)
+    %n = u64.sub<wrap>(%hi, %lo)
+    %base = u64.mul<wrap>(%rh, %span)
+    %mx = fold<max, f32<ieee754>>(0..%n, init = -340282346638528859811704183484516925440.0:f32<ieee754>) |%c| {
+      %at = u64.add<wrap>(%base, %c)
+      yield %sf[%at]
+    }
+    yield %mx
+  }
+  (%mf, %tmf) = region.freeze<M -> MF>(%m, %wm)
+  (%p, %tp) = region.alloc<P>(%cells, f32<ieee754>)
+  %wp = par_for<P>(out = (%p, %tp)) |%e| {
+    %rh = u64.div<wrap>(%e, %span)
+    %dx = f32.sub<ieee754>(%sf[%e], %mf[%rh])
+    %x = call approx_exp<>(%dx)
+    yield %x
+  }
+  (%pf, %tpf) = region.freeze<P -> PF>(%p, %wp)
+  (%z, %tz) = region.alloc<Z>(%rows, f32<ieee754>)
+  %wz = par_for<Z>(out = (%z, %tz)) |%rh| {
+    %r = u64.div<wrap>(%rh, H:u64<wrap>)
+    %back = u64.min<wrap>(%r, B:u64<wrap>)
+    %lo = u64.sub<wrap>(%r, %back)
+    %hi0 = u64.add<wrap>(%r, F:u64<wrap>)
+    %hi1 = u64.add<wrap>(%hi0, 1:u64<wrap>)
+    %hi = u64.min<wrap>(%hi1, %t)
+    %n = u64.sub<wrap>(%hi, %lo)
+    %base = u64.mul<wrap>(%rh, %span)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..%n, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+      %at = u64.add<wrap>(%base, %c)
+      %pa = cast<f32<reassoc(ulp=4)>>(%pf[%at])
+      yield %pa
+    }
+    %s1 = cast<f32<ieee754>>(%sum)
+    yield %s1
+  }
+  (%zf, %tzf) = region.freeze<Z -> ZF>(%z, %wz)
+  ; Values by columns: each output element is then a product of two rows.
+  %nv = slice.len(v)
+  (%tr, %ttr) = region.alloc<T>(%nv, f32<ieee754>)
+  %wt = par_for<T>(out = (%tr, %ttr)) |%e| {
+    %col = u64.div<wrap>(%e, %t)
+    %r = u64.rem<wrap>(%e, %t)
+    %row = u64.mul<wrap>(%r, %gw)
+    %at = u64.add<wrap>(%row, %col)
+    yield v[%at]
+  }
+  (%vt, %tvt) = region.freeze<T -> VT>(%tr, %wt)
+  %wy = par_for<RY>(out = (y, sy)) |%e| {
+    %rh = u64.div<wrap>(%e, D:u64<wrap>)
+    %i = u64.rem<wrap>(%e, D:u64<wrap>)
+    %r = u64.div<wrap>(%rh, H:u64<wrap>)
+    %h = u64.rem<wrap>(%rh, H:u64<wrap>)
+    %g = u64.div<wrap>(%h, %share)
+    %back = u64.min<wrap>(%r, B:u64<wrap>)
+    %lo = u64.sub<wrap>(%r, %back)
+    %hi0 = u64.add<wrap>(%r, F:u64<wrap>)
+    %hi1 = u64.add<wrap>(%hi0, 1:u64<wrap>)
+    %hi = u64.min<wrap>(%hi1, %t)
+    %n = u64.sub<wrap>(%hi, %lo)
+    %base = u64.mul<wrap>(%rh, %span)
+    %vh = u64.mul<wrap>(%g, D:u64<wrap>)
+    %col = u64.add<wrap>(%vh, %i)
+    %vr = u64.mul<wrap>(%col, %t)
+    %vb = u64.add<wrap>(%vr, %lo)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..%n, init = 0.0:f32<reassoc(ulp=4)>) |%c| {
+      %at = u64.add<wrap>(%base, %c)
+      %vi = u64.add<wrap>(%vb, %c)
+      %p1 = f32.mul<ieee754>(%pf[%at], %vt[%vi])
+      %pa = cast<f32<reassoc(ulp=4)>>(%p1)
+      yield %pa
+    }
+    %s1 = cast<f32<ieee754>>(%sum)
+    %out = f32.div<ieee754>(%s1, %zf[%rh])
+    yield %out
+  }
+  %o0 = region.escape(SF -> world, %tf, sw)
+  %o1 = region.escape(MF -> world, %tmf, %o0)
+  %o2 = region.escape(PF -> world, %tpf, %o1)
+  %o3 = region.escape(ZF -> world, %tzf, %o2)
+  %o4 = region.escape(VT -> world, %tvt, %o3)
+  return (%wy, %o4)
+}
+}
+
+; Linear attention (Katharopoulos et al., 2020) with feature map elu(x) + 1:
+; the cost grows with the rows, not with their square. It has no softmax, so a
+; model trained with softmax needs new weights to use it well.
+template linear_attention(K) {
+fn result<RQ, RK, RV, RY>(
+  q: slice<RQ, shr, f32<ieee754>>,
+  k: slice<RK, shr, f32<ieee754>>,
+  v: slice<RV, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  sy: st<RY>,
+  sw: st<world>
+) -> (sy': st<RY>, sw': st<world>)
+where disjoint(RQ, RY), disjoint(RK, RY), disjoint(RV, RY)
+{
+  %n = slice.len(q)
+  %t = u64.div<wrap>(%n, K:u64<wrap>)
+  (%fa, %ta) = region.alloc<Fa>(%n, f32<ieee754>)
+  %wa = par_for<Fa>(out = (%fa, %ta)) |%e| {
+    %pos = f32.max<ieee754>(q[%e], 0.0:f32<ieee754>)
+    %neg = f32.min<ieee754>(q[%e], 0.0:f32<ieee754>)
+    %ex = call approx_exp<>(%neg)
+    %r = f32.add<ieee754>(%pos, %ex)
+    yield %r
+  }
+  (%pa, %za) = region.freeze<Fa -> Pa>(%fa, %wa)
+  (%fb, %tb) = region.alloc<Fb>(%n, f32<ieee754>)
+  %wb = par_for<Fb>(out = (%fb, %tb)) |%e| {
+    %pos = f32.max<ieee754>(k[%e], 0.0:f32<ieee754>)
+    %neg = f32.min<ieee754>(k[%e], 0.0:f32<ieee754>)
+    %ex = call approx_exp<>(%neg)
+    %r = f32.add<ieee754>(%pos, %ex)
+    yield %r
+  }
+  (%pb, %zb) = region.freeze<Fb -> Pb>(%fb, %wb)
+  %kk = u64.mul<wrap>(K:u64<wrap>, K:u64<wrap>)
+  (%c, %tc) = region.alloc<C>(%kk, f32<ieee754>)
+  %wc = par_for<C>(out = (%c, %tc)) |%e| {
+    %a = u64.div<wrap>(%e, K:u64<wrap>)
+    %b = u64.rem<wrap>(%e, K:u64<wrap>)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..%t, init = 0.0:f32<reassoc(ulp=4)>) |%r| {
+      %row = u64.mul<wrap>(%r, K:u64<wrap>)
+      %ka = u64.add<wrap>(%row, %a)
+      %vb = u64.add<wrap>(%row, %b)
+      %p = f32.mul<ieee754>(%pb[%ka], v[%vb])
+      %pr = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pr
+    }
+    %out = cast<f32<ieee754>>(%sum)
+    yield %out
+  }
+  (%cf, %zc) = region.freeze<C -> CF>(%c, %wc)
+  (%s, %ts) = region.alloc<S>(K:u64<wrap>, f32<ieee754>)
+  %ws = par_for<S>(out = (%s, %ts)) |%a| {
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..%t, init = 0.0:f32<reassoc(ulp=4)>) |%r| {
+      %row = u64.mul<wrap>(%r, K:u64<wrap>)
+      %ka = u64.add<wrap>(%row, %a)
+      %pr = cast<f32<reassoc(ulp=4)>>(%pb[%ka])
+      yield %pr
+    }
+    %out = cast<f32<ieee754>>(%sum)
+    yield %out
+  }
+  (%sf, %zs) = region.freeze<S -> SF>(%s, %ws)
+  (%d, %td) = region.alloc<D>(%t, f32<ieee754>)
+  %wd = par_for<D>(out = (%d, %td)) |%r| {
+    %row = u64.mul<wrap>(%r, K:u64<wrap>)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..K:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%a| {
+      %qa = u64.add<wrap>(%row, %a)
+      %p = f32.mul<ieee754>(%pa[%qa], %sf[%a])
+      %pr = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pr
+    }
+    %out = cast<f32<ieee754>>(%sum)
+    yield %out
+  }
+  (%df, %zd) = region.freeze<D -> DF>(%d, %wd)
+  %wy = par_for<RY>(out = (y, sy)) |%e| {
+    %r = u64.div<wrap>(%e, K:u64<wrap>)
+    %b = u64.rem<wrap>(%e, K:u64<wrap>)
+    %row = u64.mul<wrap>(%r, K:u64<wrap>)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..K:u64<wrap>, init = 0.0:f32<reassoc(ulp=4)>) |%a| {
+      %qa = u64.add<wrap>(%row, %a)
+      %cr = u64.mul<wrap>(%a, K:u64<wrap>)
+      %ca = u64.add<wrap>(%cr, %b)
+      %p = f32.mul<ieee754>(%pa[%qa], %cf[%ca])
+      %pr = cast<f32<reassoc(ulp=4)>>(%p)
+      yield %pr
+    }
+    %num = cast<f32<ieee754>>(%sum)
+    %out = f32.div<ieee754>(%num, %df[%r])
+    yield %out
+  }
+  %o0 = region.escape(Pa -> world, %za, sw)
+  %o1 = region.escape(Pb -> world, %zb, %o0)
+  %o2 = region.escape(CF -> world, %zc, %o1)
+  %o3 = region.escape(SF -> world, %zs, %o2)
+  %o4 = region.escape(DF -> world, %zd, %o3)
+  return (%wy, %o4)
+}
+}

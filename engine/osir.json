@@ -1,0 +1,26 @@
+{
+  "osir_package": 1,
+  "name": "osir-llm",
+  "version": "1.0.0",
+  "description": "Ejecutor de modelos de lenguaje de OSIR: núcleos de lib/llm y osir-llm, que baja y prepara Qwen3.5, Qwen4 y Glimmer bajo demanda (osirc install ploybot-ai/osir-lang/engine)",
+  "libraries": [
+    {"name": "llm_gemv", "sources": ["../lib/llm/gemv.osir", "../lib/llm/gguf.osir"], "threads": "auto", "java_package": "org.osir.llm"},
+    {"name": "llm_decode", "sources": ["../lib/llm/decode.osir", "../lib/llm/elige.osir", "../lib/llm/pesos.osir"], "threads": "auto", "java_package": "org.osir.llm"},
+    {"name": "llm_memoria", "source": "../lib/llm/memoria.osir", "threads": "auto", "java_package": "org.osir.llm"},
+    {"name": "llm_edicion", "source": "../lib/llm/edicion.osir", "threads": "auto", "java_package": "org.osir.llm"},
+    {"name": "llm_texto", "sources": ["../lib/texto/json.osir", "../lib/texto/unicode.osir", "../lib/texto/tokens.osir", "../lib/llm/plantilla.osir",
+                 "../lib/red/http.osir", "../lib/llm/api.osir", "../lib/llm/gguf_lee.osir", "../lib/llm/safetensors_lee.osir", "../lib/llm/pesos_lee.osir"], "threads": 1, "java_package": "org.osir.llm"},
+    {"name": "llm_lote", "sources": ["../lib/llm/gemv.osir", "../lib/llm/gemv_e16.osir", "../lib/llm/gguf.osir", "../lib/llm/decode.osir", "../lib/llm/qwen35.osir", "../lib/llm/edicion.osir", "../lib/llm/bloque.osir", "../lib/llm/paso_qwen35.osir",
+                 "../lib/llm/paso_glimmer.osir", "../lib/llm/paso_dflash.osir", "../lib/llm/elige.osir", "../lib/llm/borrador.osir", "../lib/llm/pasada.osir", "../lib/llm/vuelta.osir", "../lib/llm/pesos.osir", "../lib/llm/gguf_matriz.osir"],
+     "threads": "auto", "target": "auto", "java": false, "rust": false}
+  ],
+  "programs": [
+    {"name": "osir-llm-py", "python": "osir_llm.py",
+     "modules": ["qwen35.py", "qwen4.py", "glimmer.py", "cuantiza.py", "nucleos.py", "pesos.py", "fuente.py",
+                 "qwen35_extrae.py", "qwen4_cuantiza.py", "memoria.py", "edicion.py", "parche.py", "mini_moe.py", "intervencion.py", "muestreo.py", "calculadora.py", "varias.py", "sirve.py", "glimmer_gpu.py", "qwen35_gpu.py", "lote_gpu.py", "automatico.py",
+                 "denso.py", "dflash.py", "especula.py", "bloque_gpu.py", "dflash_gpu.py", "mma_gpu.py", "paginas_gpu.py", "prefijo.py", "lote_osir.py", "borrador.py", "paso_qwen35.py", "paso_glimmer.py", "paso_dflash.py", "elige.py", "vuelta.py", "preparado.py", "texto.py", "red.py", "ngramas.py", "repetidas.py"],
+     "library_args": {"--gemv": "llm_gemv", "--decode": "llm_decode", "--lote": "llm_lote", "--texto": "llm_texto", "--memoria-lib": "llm_memoria", "--edicion-lib": "llm_edicion"}},
+    {"name": "osir-llm", "osir": ["../lib/texto/json.osir", "../lib/texto/unicode.osir", "../lib/texto/tokens.osir", "../lib/llm/plantilla.osir", "../lib/red/http.osir", "../lib/llm/api.osir", "../lib/llm/gemv.osir", "../lib/llm/gguf.osir", "../lib/llm/gguf_matriz.osir", "../lib/llm/decode.osir", "../lib/llm/qwen35.osir", "../lib/llm/edicion.osir", "../lib/llm/qwen4.osir", "../lib/llm/bloque.osir", "../lib/llm/gemv_e16.osir", "../lib/llm/pasada.osir", "../lib/llm/paso_qwen35.osir", "../lib/llm/paso_qwen4.osir", "../lib/llm/paso_glimmer.osir", "../lib/llm/paso_dflash.osir", "../lib/llm/borrador.osir", "../lib/llm/elige.osir", "../lib/llm/vuelta.osir", "../lib/llm/pesos.osir", "../lib/llm/gguf_lee.osir", "../lib/llm/safetensors_lee.osir", "../lib/llm/pesos_lee.osir", "../lib/llm/cuantiza.osir", "../lib/llm/calculadora.osir", "../lib/llm/parche.osir", "../lib/llm/paginas.osir", "../lib/llm/servidor.osir", "../lib/llm/servidor_qwen4.osir", "../lib/llm/onnx_lee.osir", "../lib/llm/modelos.osir"],
+     "threads": "auto", "target": "auto"}
+  ]
+}

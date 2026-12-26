@@ -1,0 +1,16 @@
+module example.prefix v1
+; A head-sized independent row transform with a stable leading block.
+workload requests {
+    rows(723,704,760,712,723,733)
+    prefix_rows(661)
+    changed_rows(0.933)
+}
+schedule changes { delta(rows,49152) }
+schedule leading { delta(append,49152) }
+schedule choose { autotune(algorithms(changes,leading),workload(requests)) }
+pipeline run using choose = graph(64) {
+    a = gelu(x)
+    b = softmax(a)
+    y = add(a,b)
+    output(y)
+}

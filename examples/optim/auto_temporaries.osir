@@ -1,0 +1,21 @@
+module example.auto_temporaries v1
+
+; Both branches read a. Its last consumer is inside the same pointwise group.
+pipeline branched = graph(8) {
+    a = add(x,x)
+    b = mul(a,x)
+    c = sub(a,x)
+    y = fma(a,b,c)
+    output(y)
+}
+
+; The normalizations need complete rows. Only the pointwise groups fuse.
+pipeline residual = graph(8) {
+    a = add(x,x)
+    b = mul(a,x)
+    p = softmax(b)
+    c = add(p,x)
+    d = mul(c,p)
+    y = softmax(d)
+    gather(y,rows)
+}

@@ -1,0 +1,275 @@
+module osir.llm.trozos v1
+
+; La atención por trozos de C posiciones, con las filas de una puntuación ordenadas por trozo, cabeza de claves y consulta:
+;   T = (ci·nkv + kv)·b + τ,  con b consultas por cabeza de claves (sus cabezas por los tokens del bloque, los de una cabeza seguidos).
+; Las b filas de un lote leen las mismas claves y valores, y las puntuaciones de un trozo se escriben y se leen seguidas. Los dos
+; productos son de f16 por f16, exactos en f32, y su suma se puede reordenar: con `mma` van por teselas (docs/44).
+;
+; La consulta y las probabilidades van en f16: es un redondeo que decide quien llama a estas funciones, no
+; el compilador. Lo que un token no ve suma un cero exacto. `k` y `v` van por trozos enteros. Más allá de lo escrito, una caché puede traer
+; cualquier cosa, y cero por un NaN no es cero: el último trozo, si no está lleno, va aparte en una copia (`llm_trozo_cola`).
+
+; La consulta por su escala, en f16.
+fn llm_trozo_consulta<RQ, RY>(
+  q: slice<RQ, shr, f32<ieee754>>,
+  y: slice<RY, mut, f16<ieee754>>,
+  escala: f32<ieee754>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RQ, RY), len(q) == len(y)
+{
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %x = f32.mul<ieee754>(q[%e], escala)
+    %r = cast<f16<ieee754>>(%x)
+    yield %r
+  }
+  return (%s1)
+}
+
+; y = los n elementos de x, y ceros hasta el final.
+fn llm_trozo_cola<RX, RY>(
+  x: slice<RX, shr, f16<ieee754>>,
+  y: slice<RY, mut, f16<ieee754>>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RX, RY)
+{
+  %n1 = u64.sub<wrap>(n, 1:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %i = u64.min<wrap>(%e, %n1)
+    %hay = u64.lt(%e, n)
+    %v = select(%hay, x[%i], 0.0:f16<ieee754>)
+    yield %v
+  }
+  return (%s1)
+}
+
+; s[T·c + o] = q[kv·b + τ, ·] · k[ci·c + o, kv, ·], y −1e38 en lo que no hay (desde `l`) o no se ve: el token t = τ mod nt está en la posición
+; t + p0, y ve la clave j si j + izq > t + p0 y j < t + p0 + der. La primera de `k` es la posición `j0`.
+fn llm_trozo_puntua<RQ, RK, RS>(
+  q: slice<RQ, shr, f16<ieee754>>,
+  k: slice<RK, shr, f16<ieee754>>,
+  s: slice<RS, mut, f32<ieee754>>,
+  dh: u64<wrap>,
+  nkv: u64<wrap>,
+  b: u64<wrap>,
+  c: u64<wrap>,
+  j0: u64<wrap>,
+  l: u64<wrap>,
+  nt: u64<wrap>,
+  p0: u64<wrap>,
+  izq: u64<wrap>,
+  der: u64<wrap>,
+  sy: st<RS>
+) -> (sy': st<RS>)
+where disjoint(RQ, RS), disjoint(RK, RS)
+{
+  %s1 = par_for<RS>(out = (s, sy)) |%e| {
+    %fila = u64.div<wrap>(%e, c)
+    %o = u64.rem<wrap>(%e, c)
+    %lote = u64.div<wrap>(%fila, b)
+    %tau = u64.rem<wrap>(%fila, b)
+    %ci = u64.div<wrap>(%lote, nkv)
+    %kv = u64.rem<wrap>(%lote, nkv)
+    %kvb = u64.mul<wrap>(%kv, b)
+    %hh = u64.add<wrap>(%kvb, %tau)
+    %qb = u64.mul<wrap>(%hh, dh)
+    %jc = u64.mul<wrap>(%ci, c)
+    %jd = u64.add<wrap>(%jc, %o)
+    %jr = u64.mul<wrap>(%jd, nkv)
+    %jk = u64.add<wrap>(%jr, %kv)
+    %kb = u64.mul<wrap>(%jk, dh)
+    %j = u64.add<wrap>(%jd, j0)
+    %dot = fold<+, f32<approx(eps=0.0001)>>(0..dh, init = 0.0:f32<approx(eps=0.0001)>) |%i| {
+      %qi = u64.add<wrap>(%qb, %i)
+      %ki = u64.add<wrap>(%kb, %i)
+      %qf = cast<f32<approx(eps=0.0001)>>(q[%qi])
+      %kf = cast<f32<approx(eps=0.0001)>>(k[%ki])
+      %p = f32.mul<approx(eps=0.0001)>(%qf, %kf)
+      yield %p
+    }
+    %v = cast<f32<ieee754>>(%dot)
+    %t = u64.rem<wrap>(%tau, nt)
+    %tp = u64.add<wrap>(%t, p0)
+    %ji = u64.add<wrap>(%j, izq)
+    %td = u64.add<wrap>(%tp, der)
+    %tarde = u64.lt(%tp, %ji)
+    %pronto = u64.lt(%j, %td)
+    %hay = u64.lt(%j, l)
+    %v1 = select(%hay, %v, -100000000000000000000000000000000000000.0:f32<ieee754>)
+    %v2 = select(%pronto, %v1, -100000000000000000000000000000000000000.0:f32<ieee754>)
+    %v3 = select(%tarde, %v2, -100000000000000000000000000000000000000.0:f32<ieee754>)
+    yield %v3
+  }
+  return (%s1)
+}
+
+; El máximo de cada fila: pm[T] = max_o s[T·c + o].
+fn llm_trozo_max<RS, RM>(
+  s: slice<RS, shr, f32<ieee754>>,
+  pm: slice<RM, mut, f32<ieee754>>,
+  c: u64<wrap>,
+  sy: st<RM>
+) -> (sy': st<RM>)
+where disjoint(RS, RM)
+{
+  %s1 = par_for<RM>(out = (pm, sy)) |%fila| {
+    %sb = u64.mul<wrap>(%fila, c)
+    %mx = fold<max, f32<ieee754>>(0..c, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%o| {
+      %si = u64.add<wrap>(%sb, %o)
+      yield s[%si]
+    }
+    yield %mx
+  }
+  return (%s1)
+}
+
+; p[T·c + o] = exp(s[T·c + o] − pm[T]) en f16, y un cero exacto en lo que no se ve.
+fn llm_trozo_probs<RS, RM, RP>(
+  s: slice<RS, shr, f32<ieee754>>,
+  pm: slice<RM, shr, f32<ieee754>>,
+  p: slice<RP, mut, f16<ieee754>>,
+  c: u64<wrap>,
+  sy: st<RP>
+) -> (sy': st<RP>)
+where disjoint(RS, RP), disjoint(RM, RP), len(s) == len(p)
+{
+  %s1 = par_for<RP>(out = (p, sy)) |%e| {
+    %fila = u64.div<wrap>(%e, c)
+    %d = f32.sub<ieee754>(s[%e], pm[%fila])
+    %ex = call llm_expf<>(%d)
+    %fuera = f32.le<ieee754>(s[%e], -100000000000000000000000000000000000000.0:f32<ieee754>)
+    %v = select(%fuera, 0.0:f32<ieee754>, %ex)
+    %r = cast<f16<ieee754>>(%v)
+    yield %r
+  }
+  return (%s1)
+}
+
+; La suma de cada fila: pl[T] = Σ_o p[T·c + o].
+fn llm_trozo_suma<RP, RL>(
+  p: slice<RP, shr, f16<ieee754>>,
+  pl: slice<RL, mut, f32<ieee754>>,
+  c: u64<wrap>,
+  sy: st<RL>
+) -> (sy': st<RL>)
+where disjoint(RP, RL)
+{
+  %s1 = par_for<RL>(out = (pl, sy)) |%fila| {
+    %pb = u64.mul<wrap>(%fila, c)
+    %sum = fold<+, f32<reassoc(ulp=4)>>(0..c, init = 0.0:f32<reassoc(ulp=4)>) |%o| {
+      %pi = u64.add<wrap>(%pb, %o)
+      %v = cast<f32<reassoc(ulp=4)>>(p[%pi])
+      yield %v
+    }
+    %r = cast<f32<ieee754>>(%sum)
+    yield %r
+  }
+  return (%s1)
+}
+
+; po[T·dh + i] = Σ_o p[T·c + o] · v[ci·c + o, kv, i].
+fn llm_trozo_valores<RP, RV, RO>(
+  p: slice<RP, shr, f16<ieee754>>,
+  v: slice<RV, shr, f16<ieee754>>,
+  po: slice<RO, mut, f32<ieee754>>,
+  dh: u64<wrap>,
+  nkv: u64<wrap>,
+  b: u64<wrap>,
+  c: u64<wrap>,
+  sy: st<RO>
+) -> (sy': st<RO>)
+where disjoint(RP, RO), disjoint(RV, RO)
+{
+  %s1 = par_for<RO>(out = (po, sy)) |%e| {
+    %fila = u64.div<wrap>(%e, dh)
+    %i = u64.rem<wrap>(%e, dh)
+    %lote = u64.div<wrap>(%fila, b)
+    %ci = u64.div<wrap>(%lote, nkv)
+    %kv = u64.rem<wrap>(%lote, nkv)
+    %pb = u64.mul<wrap>(%fila, c)
+    %j0 = u64.mul<wrap>(%ci, c)
+    %acc = fold<+, f32<approx(eps=0.0001)>>(0..c, init = 0.0:f32<approx(eps=0.0001)>) |%o| {
+      %pi = u64.add<wrap>(%pb, %o)
+      %j = u64.add<wrap>(%j0, %o)
+      %jr = u64.mul<wrap>(%j, nkv)
+      %jk = u64.add<wrap>(%jr, %kv)
+      %vb = u64.mul<wrap>(%jk, dh)
+      %vi = u64.add<wrap>(%vb, %i)
+      %pf = cast<f32<approx(eps=0.0001)>>(p[%pi])
+      %vf = cast<f32<approx(eps=0.0001)>>(v[%vi])
+      %x = f32.mul<approx(eps=0.0001)>(%pf, %vf)
+      yield %x
+    }
+    %r = cast<f32<ieee754>>(%acc)
+    yield %r
+  }
+  return (%s1)
+}
+
+; Junta los trozos de cada consulta: y[t, h, i] = Σ_ci e_ci · po[(ci·nh·nt + h·nt + t)·dh + i] / Σ_ci e_ci · pl[ci·nh·nt + h·nt + t], con
+; e_ci = exp(pm[…] − M) y M el mayor de sus máximos.
+fn llm_trozo_junta<RM, RL, RO, RY>(
+  pm: slice<RM, shr, f32<ieee754>>,
+  pl: slice<RL, shr, f32<ieee754>>,
+  po: slice<RO, shr, f32<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  nh: u64<wrap>,
+  nt: u64<wrap>,
+  dh: u64<wrap>,
+  nc: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RM, RY), disjoint(RL, RY), disjoint(RO, RY)
+{
+  %filas = u64.mul<wrap>(nh, nt)
+  %paso = u64.mul<wrap>(%filas, dh)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %th = u64.div<wrap>(%e, dh)
+    %i = u64.rem<wrap>(%e, dh)
+    %t = u64.div<wrap>(%th, nh)
+    %h = u64.rem<wrap>(%th, nh)
+    %hb = u64.mul<wrap>(%h, nt)
+    %hh = u64.add<wrap>(%hb, %t)
+    %ob = u64.mul<wrap>(%hh, dh)
+    %oh = u64.add<wrap>(%ob, %i)
+    %mx = fold<max, f32<ieee754>>(0..nc, init = -100000000000000000000000000000000000000.0:f32<ieee754>) |%ci| {
+      %mb = u64.mul<wrap>(%ci, %filas)
+      %mi = u64.add<wrap>(%mb, %hh)
+      yield pm[%mi]
+    }
+    %den = fold<+, f32<reassoc(ulp=4)>>(0..nc, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
+      %mb = u64.mul<wrap>(%ci, %filas)
+      %mi = u64.add<wrap>(%mb, %hh)
+      %dm = f32.sub<ieee754>(pm[%mi], %mx)
+      %w = call llm_expf<>(%dm)
+      %wl = f32.mul<ieee754>(%w, pl[%mi])
+      %r = cast<f32<reassoc(ulp=4)>>(%wl)
+      yield %r
+    }
+    %num = fold<+, f32<reassoc(ulp=4)>>(0..nc, init = 0.0:f32<reassoc(ulp=4)>) |%ci| {
+      %mb = u64.mul<wrap>(%ci, %filas)
+      %mi = u64.add<wrap>(%mb, %hh)
+      %dm = f32.sub<ieee754>(pm[%mi], %mx)
+      %w = call llm_expf<>(%dm)
+      %oc = u64.mul<wrap>(%ci, %paso)
+      %oi = u64.add<wrap>(%oc, %oh)
+      %wo = f32.mul<ieee754>(%w, po[%oi])
+      %r = cast<f32<reassoc(ulp=4)>>(%wo)
+      yield %r
+    }
+    %n = cast<f32<ieee754>>(%num)
+    %d = cast<f32<ieee754>>(%den)
+    %r = f32.div<ieee754>(%n, %d)
+    yield %r
+  }
+  return (%s1)
+}
+
+schedule trozos {
+  mma(auto)
+}
+
+optimize llm_trozo_puntua using trozos
+optimize llm_trozo_valores using trozos

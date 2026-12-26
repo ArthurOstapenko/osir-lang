@@ -1,0 +1,2097 @@
+module texto v1
+
+; Texto y números a la velocidad de la memoria (spec/io.md §8, «Consola y texto»). Todo es OSIR
+; sobre slices de bytes: no hay primitivas nuevas. Sirve igual para la consola, una tubería o
+; un fichero proyectado con io.map.
+;
+; Técnicas:
+; - Las cifras van de ocho en ocho dentro de un u64 (SWAR): se busca el primer byte que no es
+;   cifra con `ctz` y se convierten las ocho con tres productos, sin un salto por cifra.
+; - Dónde empieza y acaba cada número sale de máscaras de un bit por byte. Son un `fold<bitor>`
+;   que el compilador hace con la instrucción que junta los bits de un registro.
+; - Leer muchos números va por bloques de 1 KiB sin saltos que dependan de cuánto mide cada uno,
+;   que es lo que el procesador no acierta: hasta 16 cifras, se calcula a la vez el valor de todas
+;   las posiciones y se leen las que cierran un número; si los hay más largos, se apunta dónde
+;   empieza y acaba cada uno y se leen desde el final con tres palabras.
+; - Al escribir, el mismo camino al revés: ocho cifras con tres productos y una escritura. Muchos
+;   números van por tandas de 64: las cifras de todos a la vez y luego del último al primero, para
+;   que los ceros que sobran los pise el anterior.
+; - Contar y buscar bytes usa bloques que LLVM vectoriza y las mismas máscaras.
+; - Los lectores guardan su estado al llegar al final del bloque: un número
+;   partido entre dos lecturas sigue en la siguiente sin copiar la cola.
+;
+; Los bloques de texto llevan 8 bytes de margen: len(x) >= largo + 8. El contenido del margen
+; no importa. Un número que no cabe en su tipo da la vuelta, como `wrap`.
+
+; Ocho bytes de x[p..p+8) en un u64, el primero en los bits bajos. El corte en p deja los índices
+; constantes: con el 7 dentro sobran las demás comprobaciones y queda una sola lectura.
+fn txt_u64<T>(x: slice<T, shr, u8<wrap>>, p: u64<wrap>, sx: st<T>) -> (v: u64<wrap>, sx': st<T>)
+{
+  (%a, %o, %sa, %so) = region.split<T -> A, B>(x, p, sx)
+  %b7 = cast<u64<wrap>>(%o[7:u64<wrap>])
+  %b0 = cast<u64<wrap>>(%o[0:u64<wrap>])
+  %b1 = cast<u64<wrap>>(%o[1:u64<wrap>])
+  %b2 = cast<u64<wrap>>(%o[2:u64<wrap>])
+  %b3 = cast<u64<wrap>>(%o[3:u64<wrap>])
+  %b4 = cast<u64<wrap>>(%o[4:u64<wrap>])
+  %b5 = cast<u64<wrap>>(%o[5:u64<wrap>])
+  %b6 = cast<u64<wrap>>(%o[6:u64<wrap>])
+  %s1 = u64.shl<wrap>(%b1, 8:u64<wrap>)
+  %s2 = u64.shl<wrap>(%b2, 16:u64<wrap>)
+  %s3 = u64.shl<wrap>(%b3, 24:u64<wrap>)
+  %s4 = u64.shl<wrap>(%b4, 32:u64<wrap>)
+  %s5 = u64.shl<wrap>(%b5, 40:u64<wrap>)
+  %s6 = u64.shl<wrap>(%b6, 48:u64<wrap>)
+  %s7 = u64.shl<wrap>(%b7, 56:u64<wrap>)
+  %o1 = u64.or(%b0, %s1)
+  %o2 = u64.or(%o1, %s2)
+  %o3 = u64.or(%o2, %s3)
+  %o4 = u64.or(%o3, %s4)
+  %o5 = u64.or(%o4, %s5)
+  %o6 = u64.or(%o5, %s6)
+  %v = u64.or(%o6, %s7)
+  %sf = region.join<A, B -> T>(%sa, %so)
+  return (%v, %sf)
+}
+
+; Escribe los ocho bytes de v en out[p..p+8), los bits bajos primero. El corte en p deja los
+; índices constantes: con el 7 dentro sobran las demás comprobaciones y queda una sola escritura.
+fn txt_pon8<D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, sd: st<D>) -> (sd': st<D>)
+{
+  (%a, %o, %sa, %so) = region.split<D -> A, B>(out, p, sd)
+  %b0 = cast<u8<wrap>>(v)
+  %v1 = u64.shr<wrap>(v, 8:u64<wrap>)
+  %b1 = cast<u8<wrap>>(%v1)
+  %v2 = u64.shr<wrap>(v, 16:u64<wrap>)
+  %b2 = cast<u8<wrap>>(%v2)
+  %v3 = u64.shr<wrap>(v, 24:u64<wrap>)
+  %b3 = cast<u8<wrap>>(%v3)
+  %v4 = u64.shr<wrap>(v, 32:u64<wrap>)
+  %b4 = cast<u8<wrap>>(%v4)
+  %v5 = u64.shr<wrap>(v, 40:u64<wrap>)
+  %b5 = cast<u8<wrap>>(%v5)
+  %v6 = u64.shr<wrap>(v, 48:u64<wrap>)
+  %b6 = cast<u8<wrap>>(%v6)
+  %v7 = u64.shr<wrap>(v, 56:u64<wrap>)
+  %b7 = cast<u8<wrap>>(%v7)
+  %s7 = store<B>(%o, 7:u64<wrap>, %b7, %so)
+  %s0 = store<B>(%o, 0:u64<wrap>, %b0, %s7)
+  %s1 = store<B>(%o, 1:u64<wrap>, %b1, %s0)
+  %s2 = store<B>(%o, 2:u64<wrap>, %b2, %s1)
+  %s3 = store<B>(%o, 3:u64<wrap>, %b3, %s2)
+  %s4 = store<B>(%o, 4:u64<wrap>, %b4, %s3)
+  %s5 = store<B>(%o, 5:u64<wrap>, %b5, %s4)
+  %s6 = store<B>(%o, 6:u64<wrap>, %b6, %s5)
+  %sf = region.join<A, B -> D>(%sa, %s6)
+  return (%sf)
+}
+
+; --- Leer enteros ---------------------------------------------------------------------------
+
+; Cuántas cifras seguidas hay al principio de la palabra (0..8). t = w xor '0' en cada byte: es
+; cifra si vale 0..9, y la suma marca el bit alto de los demás sin pasar acarreo al vecino.
+fn txt_cifras(t: u64<wrap>) -> (k: u64<wrap>)
+{
+  %bajo = u64.and(t, 9187201950435737471:u64<wrap>)
+  %suma = u64.add<wrap>(%bajo, 8536140394893047414:u64<wrap>)
+  %o = u64.or(%suma, t)
+  %no = u64.and(%o, 9259542123273814144:u64<wrap>)
+  %bit = u64.ctz(%no)
+  %k = u64.shr<wrap>(%bit, 3:u64<wrap>)
+  return (%k)
+}
+
+; El valor de las k primeras cifras de t (0..8). Las lleva a los bytes altos, con ceros por
+; delante, y junta de dos en dos, de cuatro en cuatro y de ocho en ocho.
+fn txt_valor(t: u64<wrap>, k: u64<wrap>) -> (v: u64<wrap>)
+{
+  ; Dos desplazamientos de 32 - 4k en vez de uno de 64 - 8k, que con k = 0 no existe.
+  %k4 = u64.shl<wrap>(k, 2:u64<wrap>)
+  %sh = u64.sub<wrap>(32:u64<wrap>, %k4)
+  %t1 = u64.shl<wrap>(t, %sh)
+  %t2 = u64.shl<wrap>(%t1, %sh)
+  %d10 = u64.mul<wrap>(%t2, 10:u64<wrap>)
+  %d1 = u64.shr<wrap>(%t2, 8:u64<wrap>)
+  %par = u64.add<wrap>(%d10, %d1)
+  %a = u64.and(%par, 1095216660735:u64<wrap>)
+  %par16 = u64.shr<wrap>(%par, 16:u64<wrap>)
+  %b = u64.and(%par16, 1095216660735:u64<wrap>)
+  %ma = u64.mul<wrap>(%a, 4294967296000100:u64<wrap>)
+  %mb = u64.mul<wrap>(%b, 42949672960001:u64<wrap>)
+  %m = u64.add<wrap>(%ma, %mb)
+  %v = u64.shr<wrap>(%m, 32:u64<wrap>)
+  return (%v)
+}
+
+; 10^k para k en 0..8.
+fn txt_pot10(k: u64<wrap>) -> (p: u64<wrap>)
+{
+  %k1 = u64.and(k, 1:u64<wrap>)
+  %k2 = u64.and(k, 2:u64<wrap>)
+  %k4 = u64.and(k, 4:u64<wrap>)
+  %h1 = u64.ne(%k1, 0:u64<wrap>)
+  %h2 = u64.ne(%k2, 0:u64<wrap>)
+  %h4 = u64.ne(%k4, 0:u64<wrap>)
+  %h8 = u64.ge(k, 8:u64<wrap>)
+  %a = select(%h1, 10:u64<wrap>, 1:u64<wrap>)
+  %b = select(%h2, 100:u64<wrap>, 1:u64<wrap>)
+  %c = select(%h4, 10000:u64<wrap>, 1:u64<wrap>)
+  %d = select(%h8, 100000000:u64<wrap>, 1:u64<wrap>)
+  %ab = u64.mul<wrap>(%a, %b)
+  %cd = u64.mul<wrap>(%c, %d)
+  %p = u64.mul<wrap>(%ab, %cd)
+  return (%p)
+}
+
+; El entero de las l cifras de x[ini..ini+l), que no dejan de serlo. Los de hasta ocho (casi todos)
+; salen de una palabra y sin saltos.
+fn txt_entero<T>(x: slice<T, shr, u8<wrap>>, ini: u64<wrap>, l: u64<wrap>, sx: st<T>) -> (v: u64<wrap>, sx': st<T>)
+{
+  (%w, %sx1) = call txt_u64<T>(x, ini, sx)
+  %t = u64.xor(%w, 3472328296227680304:u64<wrap>)
+  %largo = u64.gt(l, 8:u64<wrap>)
+  (%v, %sx9) = gamma(%largo, then = {
+    ; Primero las que sobran de un múltiplo de ocho (de 1 a 8) y luego de ocho en ocho.
+    %l1 = u64.sub<wrap>(l, 1:u64<wrap>)
+    %r0 = u64.and(%l1, 7:u64<wrap>)
+    %r = u64.add<wrap>(%r0, 1:u64<wrap>)
+    %v0 = call txt_valor(%t, %r)
+    %mas = u64.shr<wrap>(%l1, 3:u64<wrap>)
+    %p0 = u64.add<wrap>(ini, %r)
+    (%v9, %sx8) = theta_while(max = %mas, init = (%v0, %sx1)) |%j, (%a, %sj)| {
+      %j8 = u64.shl<wrap>(%j, 3:u64<wrap>)
+      %p = u64.add<wrap>(%p0, %j8)
+      (%wj, %sj1) = call txt_u64<T>(x, %p, %sj)
+      %tj = u64.xor(%wj, 3472328296227680304:u64<wrap>)
+      %vj = call txt_valor(%tj, 8:u64<wrap>)
+      %alto = u64.mul<wrap>(%a, 100000000:u64<wrap>)
+      %a1 = u64.add<wrap>(%alto, %vj)
+      yield (continue = true, next_a = %a1, next_sj = %sj1)
+    }
+    yield (%v9, %sx8)
+  }, else = {
+    %v0 = call txt_valor(%t, l)
+    yield (%v0, %sx1)
+  })
+  return (%v, %sx9)
+}
+
+; Qué bytes de x[base..base+64) son cifras: el bit i es el byte base + i. El compilador compara los
+; 64 a la vez y junta un bit de cada uno.
+fn txt_mascara<T>(x: slice<T, shr, u8<wrap>>, base: u64<wrap>, sx: st<T>) -> (m: u64<wrap>, sx': st<T>)
+{
+  %m = fold<bitor, u64<wrap>>(0:u64<wrap>..64:u64<wrap>, init = 0:u64<wrap>) |%i| {
+    %p = u64.add<wrap>(base, %i)
+    %d = u8.sub<wrap>(x[%p], 48:u8<wrap>)
+    %cifra = u8.lt(%d, 10:u8<wrap>)
+    %uno = select(%cifra, 1:u64<wrap>, 0:u64<wrap>)
+    %bit = u64.shl<wrap>(%uno, %i)
+    yield %bit
+  }
+  return (%m, sx)
+}
+
+; Lee x[desde..largo) palabra a palabra, siguiendo el número que hubiera a medias en `est`. Con
+; `uno` para en cuanto lo cierra. Devuelve hasta dónde ha leído.
+fn txt_palabras<T, V, E>(x: slice<T, shr, u8<wrap>>, desde: u64<wrap>, largo: u64<wrap>, uno: bool, out: slice<V, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, sx: st<T>, sv: st<V>, se: st<E>) -> (p': u64<wrap>, sx': st<T>, sv': st<V>, se': st<E>)
+where disjoint(T, V), disjoint(T, E), disjoint(V, E), len(est) >= 3
+{
+  (%n, %e1) = load<E>(est, 0:u64<wrap>, se)
+  (%v, %e2) = load<E>(est, 1:u64<wrap>, %e1)
+  (%abierto, %e3) = load<E>(est, 2:u64<wrap>, %e2)
+  %max = u64.sub<sat>(largo, desde)
+  (%p9, %n9, %v9, %o9, %sx9, %sv9) = theta_while(max = %max, init = (desde, %n, %v, %abierto, sx, sv)) |%i, (%p, %m, %a, %o, %sq, %s)| {
+    (%w, %sq1) = call txt_u64<T>(x, %p, %sq)
+    %t = u64.xor(%w, 3472328296227680304:u64<wrap>)
+    %k0 = call txt_cifras(%t)
+    ; Lo que pasa de largo es de otro bloque: ni cifra ni separador.
+    %queda = u64.sub<wrap>(largo, %p)
+    %tope = u64.min(%queda, 8:u64<wrap>)
+    %k = u64.min(%k0, %tope)
+    %fin = u64.lt(%k0, %tope)
+    %val = call txt_valor(%t, %k)
+    %sigue = u64.ne(%o, 0:u64<wrap>)
+    %pot = call txt_pot10(%k)
+    %alto = u64.mul<wrap>(%a, %pot)
+    %junto = u64.add<wrap>(%alto, %val)
+    %num = select(%sigue, %junto, %val)
+    %hay_k = u64.ne(%k, 0:u64<wrap>)
+    %hay = bool.or(%sigue, %hay_k)
+    %sale = bool.and(%fin, %hay)
+    (%m1, %s1) = gamma(%sale, then = {
+      %s0 = store<V>(out, %m, %num, %s)
+      %m0 = u64.add<wrap>(%m, 1:u64<wrap>)
+      yield (%m0, %s0)
+    }, else = {
+      yield (%m, %s)
+    })
+    %hay1 = select(%hay, 1:u64<wrap>, 0:u64<wrap>)
+    %o1 = select(%fin, 0:u64<wrap>, %hay1)
+    %fin1 = select(%fin, 1:u64<wrap>, 0:u64<wrap>)
+    %pk = u64.add<wrap>(%p, %k)
+    %p1 = u64.add<wrap>(%pk, %fin1)
+    %quedan = u64.lt(%p1, largo)
+    %basta = bool.and(uno, %sale)
+    %sin = bool.xor(%basta, true)
+    %mas = bool.and(%quedan, %sin)
+    yield (continue = %mas, next_p = %p1, next_m = %m1, next_a = %num, next_o = %o1, next_sq = %sq1, next_s = %s1)
+  }
+  %e4 = store<E>(est, 0:u64<wrap>, %n9, %e3)
+  %e5 = store<E>(est, 1:u64<wrap>, %v9, %e4)
+  %e6 = store<E>(est, 2:u64<wrap>, %o9, %e5)
+  return (%p9, %sx9, %sv9, %e6)
+}
+
+; Los grupos de 64 bytes desde p0: primero dónde empieza y acaba cada número, con máscaras de bits, y
+; después el valor de cada uno. Así ninguno espera a que se lea el anterior. est[2] dice si viene un
+; número abierto, que empezó en est[1], y al volver, si queda.
+fn txt_grupos<T, V, E>(x: slice<T, shr, u8<wrap>>, p0: u64<wrap>, grupos: u64<wrap>, est: slice<E, mut, u64<wrap>>, out: slice<V, mut, u64<wrap>>, n0: u64<wrap>, sx: st<T>, sv: st<V>, se: st<E>) -> (n: u64<wrap>, sx': st<T>, sv': st<V>, se': st<E>)
+where disjoint(T, V), disjoint(T, E), disjoint(V, E), len(est) >= 3
+{
+  (%ini0, %e1) = load<E>(est, 1:u64<wrap>, se)
+  (%antes0, %e2) = load<E>(est, 2:u64<wrap>, %e1)
+  (%ini9, %antes9, %n9, %sx9, %sv9) = theta_while(max = grupos, init = (%ini0, %antes0, n0, sx, sv)) |%g, (%ini, %antes, %n, %sq, %s)| {
+    %g64 = u64.shl<wrap>(%g, 6:u64<wrap>)
+    %base = u64.add<wrap>(p0, %g64)
+    (%d, %sq1) = call txt_mascara<T>(x, %base, %sq)
+    %d1 = u64.shl<wrap>(%d, 1:u64<wrap>)
+    %prev = u64.or(%d1, %antes)
+    %cambia = u64.xor(%d, %prev)
+    %emp = u64.and(%cambia, %d)
+    %fin = u64.and(%cambia, %prev)
+    ; El primer final es del número que venía abierto, si lo hay, o del primero que empieza aquí.
+    %viene = u64.ne(%antes, 0:u64<wrap>)
+    %ib = u64.ctz(%emp)
+    %i0 = u64.add<wrap>(%base, %ib)
+    %emp1 = u64.sub<wrap>(%emp, 1:u64<wrap>)
+    %emp2 = u64.and(%emp, %emp1)
+    %ini0 = select(%viene, %ini, %i0)
+    %eq0 = select(%viene, %emp, %emp2)
+    %cuantos = u64.popcount(%fin)
+    %n1 = u64.add<wrap>(%n, %cuantos)
+    %sigue1 = u64.shr<wrap>(%d, 63:u64<wrap>)
+    ; Dónde empezó el que siga abierto: el último comienzo de este grupo, o el que ya venía.
+    %ceros = u64.clz(%emp)
+    %ult0 = u64.add<wrap>(%base, 63:u64<wrap>)
+    %ult = u64.sub<wrap>(%ult0, %ceros)
+    %hay_emp = u64.ne(%emp, 0:u64<wrap>)
+    %ini1 = select(%hay_emp, %ult, %ini)
+    ; De cuatro en cuatro: los que sobran leen de sitios válidos y los pisa el grupo siguiente.
+    %c3 = u64.add<wrap>(%cuantos, 3:u64<wrap>)
+    %rondas = u64.shr<wrap>(%c3, 2:u64<wrap>)
+    (%ini4, %eq4, %fq4, %sq2, %s4) = theta_while(max = %rondas, init = (%ini0, %eq0, %fin, %sq1, %s)) |%r, (%i1, %em, %fi, %sr0, %st)| {
+      %r4 = u64.shl<wrap>(%r, 2:u64<wrap>)
+      %m0 = u64.add<wrap>(%n, %r4)
+      (%hueco4, %o4, %sa, %so) = region.split<V -> VA, VB>(out, %m0, %st)
+      %z1 = u64.ctz(%fi)
+      %f1 = u64.add<wrap>(%base, %z1)
+      %l1 = u64.sub<wrap>(%f1, %i1)
+      (%v1, %sr1) = call txt_entero<T>(x, %i1, %l1, %sr0)
+      %so1 = store<VB>(%o4, 0:u64<wrap>, %v1, %so)
+      %y1 = u64.ctz(%em)
+      %i2 = u64.add<wrap>(%base, %y1)
+      %em1m = u64.sub<wrap>(%em, 1:u64<wrap>)
+      %em1 = u64.and(%em, %em1m)
+      %fi1m = u64.sub<wrap>(%fi, 1:u64<wrap>)
+      %fi1 = u64.and(%fi, %fi1m)
+      %z2 = u64.ctz(%fi1)
+      %f2 = u64.add<wrap>(%base, %z2)
+      %l2 = u64.sub<wrap>(%f2, %i2)
+      (%v2, %sr2) = call txt_entero<T>(x, %i2, %l2, %sr1)
+      %so2 = store<VB>(%o4, 1:u64<wrap>, %v2, %so1)
+      %y2 = u64.ctz(%em1)
+      %i3 = u64.add<wrap>(%base, %y2)
+      %em2m = u64.sub<wrap>(%em1, 1:u64<wrap>)
+      %em2 = u64.and(%em1, %em2m)
+      %fi2m = u64.sub<wrap>(%fi1, 1:u64<wrap>)
+      %fi2 = u64.and(%fi1, %fi2m)
+      %z3 = u64.ctz(%fi2)
+      %f3 = u64.add<wrap>(%base, %z3)
+      %l3 = u64.sub<wrap>(%f3, %i3)
+      (%v3, %sr3) = call txt_entero<T>(x, %i3, %l3, %sr2)
+      %so3 = store<VB>(%o4, 2:u64<wrap>, %v3, %so2)
+      %y3 = u64.ctz(%em2)
+      %i4 = u64.add<wrap>(%base, %y3)
+      %em3m = u64.sub<wrap>(%em2, 1:u64<wrap>)
+      %em3 = u64.and(%em2, %em3m)
+      %fi3m = u64.sub<wrap>(%fi2, 1:u64<wrap>)
+      %fi3 = u64.and(%fi2, %fi3m)
+      %z4 = u64.ctz(%fi3)
+      %f4 = u64.add<wrap>(%base, %z4)
+      %l4 = u64.sub<wrap>(%f4, %i4)
+      (%v4, %sr4) = call txt_entero<T>(x, %i4, %l4, %sr3)
+      %so4 = store<VB>(%o4, 3:u64<wrap>, %v4, %so3)
+      %y4 = u64.ctz(%em3)
+      %i5 = u64.add<wrap>(%base, %y4)
+      %em4m = u64.sub<wrap>(%em3, 1:u64<wrap>)
+      %em4 = u64.and(%em3, %em4m)
+      %fi4m = u64.sub<wrap>(%fi3, 1:u64<wrap>)
+      %fi4 = u64.and(%fi3, %fi4m)
+      %sf = region.join<VA, VB -> V>(%sa, %so4)
+      yield (continue = true, next_i1 = %i5, next_em = %em4, next_fi = %fi4, next_sr0 = %sr4, next_st = %sf)
+    }
+    yield (continue = true, next_ini = %ini1, next_antes = %sigue1, next_n = %n1, next_sq = %sq2, next_s = %s4)
+  }
+  %e3 = store<E>(est, 1:u64<wrap>, %ini9, %e2)
+  %e4 = store<E>(est, 2:u64<wrap>, %antes9, %e3)
+  return (%n9, %sx9, %sv9, %e4)
+}
+
+; --- Por columnas: los valores de todas las posiciones a la vez ---
+;
+; En bloques de 1024 bytes se calcula, para cada byte, el número que forman las cifras que acaban en
+; él: primero de dos en dos, luego de cuatro en cuatro. Todo son bucles por bytes que el compilador
+; hace de 16 en 16 o más. Después solo se leen las posiciones donde acaba un número.
+
+; Las parejas de cada posición de x[base..base+1184): `dos`, el valor de esa cifra y la anterior, y
+; `r2`, si las dos lo son (255 o 0).
+fn txt_parejas<T, A, B>(x: slice<T, shr, u8<wrap>>, base: u64<wrap>, m: u64<wrap>, dos: slice<A, mut, u8<wrap>>, r2: slice<B, mut, u8<wrap>>, sa: st<A>, sb: st<B>) -> (sa': st<A>, sb': st<B>)
+where disjoint(T, A), disjoint(T, B), disjoint(A, B), len(dos) == 1056, len(r2) == 1056
+{
+  %ante = u64.sub<wrap>(base, 1:u64<wrap>)
+  %max = u64.min(m, 1056:u64<wrap>)
+  (%a9, %b9) = theta_while(max = %max, init = (sa, sb)) |%i, (%ta, %tb)| {
+    %p = u64.add<wrap>(base, %i)
+    %q = u64.add<wrap>(%ante, %i)
+    %c = u8.sub<wrap>(x[%p], 48:u8<wrap>)
+    %d = u8.sub<wrap>(x[%q], 48:u8<wrap>)
+    %ec = u8.lt(%c, 10:u8<wrap>)
+    %ed = u8.lt(%d, 10:u8<wrap>)
+    %mc = select(%ec, 255:u8<wrap>, 0:u8<wrap>)
+    %md = select(%ed, 255:u8<wrap>, 0:u8<wrap>)
+    %d0 = u8.and(%d, %md)
+    %d10 = u8.mul<wrap>(%d0, 10:u8<wrap>)
+    %v = u8.add<wrap>(%c, %d10)
+    %v0 = u8.and(%v, %mc)
+    %r = u8.and(%mc, %md)
+    %ta1 = store<A>(dos, %i, %v0, %ta)
+    %tb1 = store<B>(r2, %i, %r, %tb)
+    yield (continue = true, next_ta = %ta1, next_tb = %tb1)
+  }
+  return (%a9, %b9)
+}
+
+; De cuatro en cuatro cifras, con las parejas de cada posición y de dos antes.
+fn txt_cuartetos<A, B, C, D>(m: u64<wrap>, dos: slice<A, shr, u8<wrap>>, r2: slice<B, shr, u8<wrap>>, cu: slice<C, mut, u16<wrap>>, r4: slice<D, mut, u8<wrap>>, sa: st<A>, sb: st<B>, sc: st<C>, sd: st<D>) -> (sa': st<A>, sb': st<B>, sc': st<C>, sd': st<D>)
+where disjoint(A, C), disjoint(A, D), disjoint(B, C), disjoint(B, D), disjoint(C, D), len(dos) == 1056, len(r2) == 1056, len(cu) >= 1056, len(r4) >= 1056
+{
+  %m2 = u64.sub<sat>(m, 2:u64<wrap>)
+  %max = u64.min(%m2, 1054:u64<wrap>)
+  (%c9, %d9) = theta_while(max = %max, init = (sc, sd)) |%i, (%tc, %td)| {
+    %p = u64.add<wrap>(%i, 2:u64<wrap>)
+    %baja = cast<u16<wrap>>(dos[%p])
+    %a0 = u8.and(dos[%i], r2[%p])
+    %a1 = cast<u16<wrap>>(%a0)
+    %a2 = u16.mul<wrap>(%a1, 100:u16<wrap>)
+    %v = u16.add<wrap>(%baja, %a2)
+    %r = u8.and(r2[%p], r2[%i])
+    %tc1 = store<C>(cu, %p, %v, %tc)
+    %td1 = store<D>(r4, %p, %r, %td)
+    yield (continue = true, next_tc = %tc1, next_td = %td1)
+  }
+  return (sa, sb, %c9, %d9)
+}
+
+; Si las cifras que acaban en cada posición llegan al doble: r[i] y r[i - k].
+fn txt_dobla<A, B>(m: u64<wrap>, r: slice<A, shr, u8<wrap>>, k: u64<wrap>, d: slice<B, mut, u8<wrap>>, sa: st<A>, sb: st<B>) -> (sa': st<A>, sb': st<B>)
+where disjoint(A, B), len(r) >= 1184, len(d) >= 1184
+{
+  %m1 = u64.min(m, 1056:u64<wrap>)
+  %max = u64.sub<sat>(%m1, k)
+  %b9 = theta_while(max = %max, init = sb) |%i, %t| {
+    %p = u64.add<wrap>(%i, k)
+    %v = u8.and(r[%p], r[%i])
+    %t1 = store<B>(d, %p, %v, %t)
+    yield (continue = true, next_acc = %t1)
+  }
+  return (sa, %b9)
+}
+
+; Lo largos que son los números que acaban en un bloque, con las máscaras de sus grupos y la del
+; anterior: el bit 0 si alguno pasa de 8 cifras, el 1 si pasa de 16 y el 2 si pasa de 24. Se mira en la
+; posición de después, que es donde se sabe que ha acabado.
+fn txt_largos<W>(grupos: u64<wrap>, w: slice<W, shr, u64<wrap>>, sw: st<W>) -> (m: u64<wrap>, sw': st<W>)
+where len(w) >= 17
+{
+  %max = u64.min(grupos, 16:u64<wrap>)
+  %m = fold<bitor, u64<wrap>>(0:u64<wrap>..%max, init = 0:u64<wrap>) |%j| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %da = u64.shl<wrap>(w[%j1], 1:u64<wrap>)
+    %db = u64.shr<wrap>(w[%j], 63:u64<wrap>)
+    %d = u64.or(%da, %db)
+    %p = u64.shl<wrap>(w[%j], 1:u64<wrap>)
+    %u1s = u64.shl<wrap>(%d, 1:u64<wrap>)
+    %u1t = u64.shr<wrap>(%p, 63:u64<wrap>)
+    %u1 = u64.or(%u1s, %u1t)
+    %a = u64.and(%d, %u1)
+    %ps = u64.shl<wrap>(%p, 1:u64<wrap>)
+    %ap = u64.and(%p, %ps)
+    %u2s = u64.shl<wrap>(%a, 2:u64<wrap>)
+    %u2t = u64.shr<wrap>(%ap, 62:u64<wrap>)
+    %u2 = u64.or(%u2s, %u2t)
+    %b = u64.and(%a, %u2)
+    %aps = u64.shl<wrap>(%ap, 2:u64<wrap>)
+    %bp = u64.and(%ap, %aps)
+    %u4s = u64.shl<wrap>(%b, 4:u64<wrap>)
+    %u4t = u64.shr<wrap>(%bp, 60:u64<wrap>)
+    %u4 = u64.or(%u4s, %u4t)
+    %c = u64.and(%b, %u4)
+    %bps = u64.shl<wrap>(%bp, 4:u64<wrap>)
+    %cp = u64.and(%bp, %bps)
+    %u8xs = u64.shl<wrap>(%d, 8:u64<wrap>)
+    %u8xt = u64.shr<wrap>(%p, 56:u64<wrap>)
+    %u8x = u64.or(%u8xs, %u8xt)
+    %n9 = u64.and(%c, %u8x)
+    %u8ys = u64.shl<wrap>(%c, 8:u64<wrap>)
+    %u8yt = u64.shr<wrap>(%cp, 56:u64<wrap>)
+    %u8y = u64.or(%u8ys, %u8yt)
+    %c16 = u64.and(%c, %u8y)
+    %u16xs = u64.shl<wrap>(%d, 16:u64<wrap>)
+    %u16xt = u64.shr<wrap>(%p, 48:u64<wrap>)
+    %u16x = u64.or(%u16xs, %u16xt)
+    %n17 = u64.and(%c16, %u16x)
+    %u16ys = u64.shl<wrap>(%c, 16:u64<wrap>)
+    %u16yt = u64.shr<wrap>(%cp, 48:u64<wrap>)
+    %u16y = u64.or(%u16ys, %u16yt)
+    %c24 = u64.and(%c16, %u16y)
+    %u24s = u64.shl<wrap>(%d, 24:u64<wrap>)
+    %u24t = u64.shr<wrap>(%p, 40:u64<wrap>)
+    %u24 = u64.or(%u24s, %u24t)
+    %n25 = u64.and(%c24, %u24)
+    %si9 = u64.ne(%n9, 0:u64<wrap>)
+    %si17 = u64.ne(%n17, 0:u64<wrap>)
+    %si25 = u64.ne(%n25, 0:u64<wrap>)
+    %x9 = select(%si9, 1:u64<wrap>, 0:u64<wrap>)
+    %x17 = select(%si17, 2:u64<wrap>, 0:u64<wrap>)
+    %x25 = select(%si25, 4:u64<wrap>, 0:u64<wrap>)
+    %y = u64.or(%x9, %x17)
+    %z = u64.or(%y, %x25)
+    yield %z
+  }
+  return (%m, sw)
+}
+
+; Escribe los números que acaban en el bloque, de hasta 8 cifras: lee el valor de su última posición.
+fn txt_recoge8<V, W, C, R4>(grupos: u64<wrap>, w: slice<W, shr, u64<wrap>>, cu: slice<C, shr, u16<wrap>>, r4: slice<R4, shr, u8<wrap>>, out: slice<V, mut, u64<wrap>>, n0: u64<wrap>, sv: st<V>, sw: st<W>, sc: st<C>, sd: st<R4>) -> (n: u64<wrap>, sv': st<V>, sw': st<W>, sc': st<C>, sd': st<R4>)
+where disjoint(W, V), disjoint(C, V), disjoint(R4, V), len(w) >= 17, len(cu) >= 1184, len(r4) >= 1184
+{
+  %max = u64.min(grupos, 16:u64<wrap>)
+  (%n9, %s9) = theta_while(max = %max, init = (n0, sv)) |%j, (%n, %s)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %b0 = u64.shl<wrap>(%j, 6:u64<wrap>)
+    %b = u64.add<wrap>(%b0, 31:u64<wrap>)
+    %d = u64.or(w[%j1], 0:u64<wrap>)
+    %d1 = u64.shl<wrap>(%d, 1:u64<wrap>)
+    %d0 = u64.shr<wrap>(w[%j], 63:u64<wrap>)
+    %prev = u64.or(%d1, %d0)
+    %nod = u64.xor(%d, 18446744073709551615:u64<wrap>)
+    %fin = u64.and(%nod, %prev)
+    %cuantos = u64.popcount(%fin)
+    %c3 = u64.add<wrap>(%cuantos, 3:u64<wrap>)
+    %rondas = u64.shr<wrap>(%c3, 2:u64<wrap>)
+    (%f9, %s4) = theta_while(max = %rondas, init = (%fin, %s)) |%r, (%f0, %st)| {
+      %r4x = u64.shl<wrap>(%r, 2:u64<wrap>)
+      %m0 = u64.add<wrap>(%n, %r4x)
+      (%hueco4, %o4, %sa, %so0) = region.split<V -> VA, VB>(out, %m0, %st)
+      %z0 = u64.ctz(%f0)
+      %q0 = u64.add<wrap>(%b, %z0)
+      %e0g0 = u64.sub<wrap>(%q0, 4:u64<wrap>)
+      %a0g0 = cast<u64<wrap>>(cu[%q0])
+      %h0g0 = cast<u64<wrap>>(cu[%e0g0])
+      %i0g0 = cast<i8<wrap>>(r4[%q0])
+      %j0g0 = cast<i64<wrap>>(%i0g0)
+      %k0g0 = cast<u64<wrap>>(%j0g0)
+      %l0g0 = u64.and(%h0g0, %k0g0)
+      %m0g0 = u64.mul<wrap>(%l0g0, 10000:u64<wrap>)
+      %v0g0 = u64.add<wrap>(%a0g0, %m0g0)
+      %so1 = store<VB>(%o4, 0:u64<wrap>, %v0g0, %so0)
+      %u0 = u64.sub<wrap>(%f0, 1:u64<wrap>)
+      %f1 = u64.and(%f0, %u0)
+      %z1 = u64.ctz(%f1)
+      %q1 = u64.add<wrap>(%b, %z1)
+      %e1g0 = u64.sub<wrap>(%q1, 4:u64<wrap>)
+      %a1g0 = cast<u64<wrap>>(cu[%q1])
+      %h1g0 = cast<u64<wrap>>(cu[%e1g0])
+      %i1g0 = cast<i8<wrap>>(r4[%q1])
+      %j1g0 = cast<i64<wrap>>(%i1g0)
+      %k1g0 = cast<u64<wrap>>(%j1g0)
+      %l1g0 = u64.and(%h1g0, %k1g0)
+      %m1g0 = u64.mul<wrap>(%l1g0, 10000:u64<wrap>)
+      %v1g0 = u64.add<wrap>(%a1g0, %m1g0)
+      %so2 = store<VB>(%o4, 1:u64<wrap>, %v1g0, %so1)
+      %u1 = u64.sub<wrap>(%f1, 1:u64<wrap>)
+      %f2 = u64.and(%f1, %u1)
+      %z2 = u64.ctz(%f2)
+      %q2 = u64.add<wrap>(%b, %z2)
+      %e2g0 = u64.sub<wrap>(%q2, 4:u64<wrap>)
+      %a2g0 = cast<u64<wrap>>(cu[%q2])
+      %h2g0 = cast<u64<wrap>>(cu[%e2g0])
+      %i2g0 = cast<i8<wrap>>(r4[%q2])
+      %j2g0 = cast<i64<wrap>>(%i2g0)
+      %k2g0 = cast<u64<wrap>>(%j2g0)
+      %l2g0 = u64.and(%h2g0, %k2g0)
+      %m2g0 = u64.mul<wrap>(%l2g0, 10000:u64<wrap>)
+      %v2g0 = u64.add<wrap>(%a2g0, %m2g0)
+      %so3 = store<VB>(%o4, 2:u64<wrap>, %v2g0, %so2)
+      %u2 = u64.sub<wrap>(%f2, 1:u64<wrap>)
+      %f3 = u64.and(%f2, %u2)
+      %z3 = u64.ctz(%f3)
+      %q3 = u64.add<wrap>(%b, %z3)
+      %e3g0 = u64.sub<wrap>(%q3, 4:u64<wrap>)
+      %a3g0 = cast<u64<wrap>>(cu[%q3])
+      %h3g0 = cast<u64<wrap>>(cu[%e3g0])
+      %i3g0 = cast<i8<wrap>>(r4[%q3])
+      %j3g0 = cast<i64<wrap>>(%i3g0)
+      %k3g0 = cast<u64<wrap>>(%j3g0)
+      %l3g0 = u64.and(%h3g0, %k3g0)
+      %m3g0 = u64.mul<wrap>(%l3g0, 10000:u64<wrap>)
+      %v3g0 = u64.add<wrap>(%a3g0, %m3g0)
+      %so4 = store<VB>(%o4, 3:u64<wrap>, %v3g0, %so3)
+      %u3 = u64.sub<wrap>(%f3, 1:u64<wrap>)
+      %f4 = u64.and(%f3, %u3)
+      %sf = region.join<VA, VB -> V>(%sa, %so4)
+      yield (continue = true, next_f0 = %f4, next_st = %sf)
+    }
+    %n1 = u64.add<wrap>(%n, %cuantos)
+    yield (continue = true, next_n = %n1, next_s = %s4)
+  }
+  return (%n9, %s9, sw, sc, sd)
+}
+
+
+; Lo mismo hasta 16 cifras.
+fn txt_recoge16<V, W, C, R4, R8>(grupos: u64<wrap>, w: slice<W, shr, u64<wrap>>, cu: slice<C, shr, u16<wrap>>, r4: slice<R4, shr, u8<wrap>>, r8: slice<R8, shr, u8<wrap>>, out: slice<V, mut, u64<wrap>>, n0: u64<wrap>, sv: st<V>, sw: st<W>, sc: st<C>, sd: st<R4>, se: st<R8>) -> (n: u64<wrap>, sv': st<V>, sw': st<W>, sc': st<C>, sd': st<R4>, se': st<R8>)
+where disjoint(W, V), disjoint(C, V), disjoint(R4, V), disjoint(R8, V), len(w) >= 17, len(cu) >= 1184, len(r4) >= 1184, len(r8) >= 1184
+{
+  %max = u64.min(grupos, 16:u64<wrap>)
+  (%n9, %s9) = theta_while(max = %max, init = (n0, sv)) |%j, (%n, %s)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %b0 = u64.shl<wrap>(%j, 6:u64<wrap>)
+    %b = u64.add<wrap>(%b0, 31:u64<wrap>)
+    %d = u64.or(w[%j1], 0:u64<wrap>)
+    %d1 = u64.shl<wrap>(%d, 1:u64<wrap>)
+    %d0 = u64.shr<wrap>(w[%j], 63:u64<wrap>)
+    %prev = u64.or(%d1, %d0)
+    %nod = u64.xor(%d, 18446744073709551615:u64<wrap>)
+    %fin = u64.and(%nod, %prev)
+    %cuantos = u64.popcount(%fin)
+    %c3 = u64.add<wrap>(%cuantos, 3:u64<wrap>)
+    %rondas = u64.shr<wrap>(%c3, 2:u64<wrap>)
+    (%f9, %s4) = theta_while(max = %rondas, init = (%fin, %s)) |%r, (%f0, %st)| {
+      %r4x = u64.shl<wrap>(%r, 2:u64<wrap>)
+      %m0 = u64.add<wrap>(%n, %r4x)
+      (%hueco4, %o4, %sa, %so0) = region.split<V -> VA, VB>(out, %m0, %st)
+      %z0 = u64.ctz(%f0)
+      %q0 = u64.add<wrap>(%b, %z0)
+      %e0g0 = u64.sub<wrap>(%q0, 4:u64<wrap>)
+      %a0g0 = cast<u64<wrap>>(cu[%q0])
+      %h0g0 = cast<u64<wrap>>(cu[%e0g0])
+      %i0g0 = cast<i8<wrap>>(r4[%q0])
+      %j0g0 = cast<i64<wrap>>(%i0g0)
+      %k0g0 = cast<u64<wrap>>(%j0g0)
+      %l0g0 = u64.and(%h0g0, %k0g0)
+      %m0g0 = u64.mul<wrap>(%l0g0, 10000:u64<wrap>)
+      %v0g0 = u64.add<wrap>(%a0g0, %m0g0)
+      %q0g1 = u64.sub<wrap>(%q0, 8:u64<wrap>)
+      %e0g1 = u64.sub<wrap>(%q0g1, 4:u64<wrap>)
+      %a0g1 = cast<u64<wrap>>(cu[%q0g1])
+      %h0g1 = cast<u64<wrap>>(cu[%e0g1])
+      %i0g1 = cast<i8<wrap>>(r4[%q0g1])
+      %j0g1 = cast<i64<wrap>>(%i0g1)
+      %k0g1 = cast<u64<wrap>>(%j0g1)
+      %l0g1 = u64.and(%h0g1, %k0g1)
+      %m0g1 = u64.mul<wrap>(%l0g1, 10000:u64<wrap>)
+      %v0g1 = u64.add<wrap>(%a0g1, %m0g1)
+      %n0g1 = cast<i8<wrap>>(r8[%q0])
+      %o0g1 = cast<i64<wrap>>(%n0g1)
+      %p0g1 = cast<u64<wrap>>(%o0g1)
+      %x0g1 = u64.and(%v0g1, %p0g1)
+      %y0g1 = u64.mul<wrap>(%x0g1, 100000000:u64<wrap>)
+      %t0g1 = u64.add<wrap>(%v0g0, %y0g1)
+      %so1 = store<VB>(%o4, 0:u64<wrap>, %t0g1, %so0)
+      %u0 = u64.sub<wrap>(%f0, 1:u64<wrap>)
+      %f1 = u64.and(%f0, %u0)
+      %z1 = u64.ctz(%f1)
+      %q1 = u64.add<wrap>(%b, %z1)
+      %e1g0 = u64.sub<wrap>(%q1, 4:u64<wrap>)
+      %a1g0 = cast<u64<wrap>>(cu[%q1])
+      %h1g0 = cast<u64<wrap>>(cu[%e1g0])
+      %i1g0 = cast<i8<wrap>>(r4[%q1])
+      %j1g0 = cast<i64<wrap>>(%i1g0)
+      %k1g0 = cast<u64<wrap>>(%j1g0)
+      %l1g0 = u64.and(%h1g0, %k1g0)
+      %m1g0 = u64.mul<wrap>(%l1g0, 10000:u64<wrap>)
+      %v1g0 = u64.add<wrap>(%a1g0, %m1g0)
+      %q1g1 = u64.sub<wrap>(%q1, 8:u64<wrap>)
+      %e1g1 = u64.sub<wrap>(%q1g1, 4:u64<wrap>)
+      %a1g1 = cast<u64<wrap>>(cu[%q1g1])
+      %h1g1 = cast<u64<wrap>>(cu[%e1g1])
+      %i1g1 = cast<i8<wrap>>(r4[%q1g1])
+      %j1g1 = cast<i64<wrap>>(%i1g1)
+      %k1g1 = cast<u64<wrap>>(%j1g1)
+      %l1g1 = u64.and(%h1g1, %k1g1)
+      %m1g1 = u64.mul<wrap>(%l1g1, 10000:u64<wrap>)
+      %v1g1 = u64.add<wrap>(%a1g1, %m1g1)
+      %n1g1 = cast<i8<wrap>>(r8[%q1])
+      %o1g1 = cast<i64<wrap>>(%n1g1)
+      %p1g1 = cast<u64<wrap>>(%o1g1)
+      %x1g1 = u64.and(%v1g1, %p1g1)
+      %y1g1 = u64.mul<wrap>(%x1g1, 100000000:u64<wrap>)
+      %t1g1 = u64.add<wrap>(%v1g0, %y1g1)
+      %so2 = store<VB>(%o4, 1:u64<wrap>, %t1g1, %so1)
+      %u1 = u64.sub<wrap>(%f1, 1:u64<wrap>)
+      %f2 = u64.and(%f1, %u1)
+      %z2 = u64.ctz(%f2)
+      %q2 = u64.add<wrap>(%b, %z2)
+      %e2g0 = u64.sub<wrap>(%q2, 4:u64<wrap>)
+      %a2g0 = cast<u64<wrap>>(cu[%q2])
+      %h2g0 = cast<u64<wrap>>(cu[%e2g0])
+      %i2g0 = cast<i8<wrap>>(r4[%q2])
+      %j2g0 = cast<i64<wrap>>(%i2g0)
+      %k2g0 = cast<u64<wrap>>(%j2g0)
+      %l2g0 = u64.and(%h2g0, %k2g0)
+      %m2g0 = u64.mul<wrap>(%l2g0, 10000:u64<wrap>)
+      %v2g0 = u64.add<wrap>(%a2g0, %m2g0)
+      %q2g1 = u64.sub<wrap>(%q2, 8:u64<wrap>)
+      %e2g1 = u64.sub<wrap>(%q2g1, 4:u64<wrap>)
+      %a2g1 = cast<u64<wrap>>(cu[%q2g1])
+      %h2g1 = cast<u64<wrap>>(cu[%e2g1])
+      %i2g1 = cast<i8<wrap>>(r4[%q2g1])
+      %j2g1 = cast<i64<wrap>>(%i2g1)
+      %k2g1 = cast<u64<wrap>>(%j2g1)
+      %l2g1 = u64.and(%h2g1, %k2g1)
+      %m2g1 = u64.mul<wrap>(%l2g1, 10000:u64<wrap>)
+      %v2g1 = u64.add<wrap>(%a2g1, %m2g1)
+      %n2g1 = cast<i8<wrap>>(r8[%q2])
+      %o2g1 = cast<i64<wrap>>(%n2g1)
+      %p2g1 = cast<u64<wrap>>(%o2g1)
+      %x2g1 = u64.and(%v2g1, %p2g1)
+      %y2g1 = u64.mul<wrap>(%x2g1, 100000000:u64<wrap>)
+      %t2g1 = u64.add<wrap>(%v2g0, %y2g1)
+      %so3 = store<VB>(%o4, 2:u64<wrap>, %t2g1, %so2)
+      %u2 = u64.sub<wrap>(%f2, 1:u64<wrap>)
+      %f3 = u64.and(%f2, %u2)
+      %z3 = u64.ctz(%f3)
+      %q3 = u64.add<wrap>(%b, %z3)
+      %e3g0 = u64.sub<wrap>(%q3, 4:u64<wrap>)
+      %a3g0 = cast<u64<wrap>>(cu[%q3])
+      %h3g0 = cast<u64<wrap>>(cu[%e3g0])
+      %i3g0 = cast<i8<wrap>>(r4[%q3])
+      %j3g0 = cast<i64<wrap>>(%i3g0)
+      %k3g0 = cast<u64<wrap>>(%j3g0)
+      %l3g0 = u64.and(%h3g0, %k3g0)
+      %m3g0 = u64.mul<wrap>(%l3g0, 10000:u64<wrap>)
+      %v3g0 = u64.add<wrap>(%a3g0, %m3g0)
+      %q3g1 = u64.sub<wrap>(%q3, 8:u64<wrap>)
+      %e3g1 = u64.sub<wrap>(%q3g1, 4:u64<wrap>)
+      %a3g1 = cast<u64<wrap>>(cu[%q3g1])
+      %h3g1 = cast<u64<wrap>>(cu[%e3g1])
+      %i3g1 = cast<i8<wrap>>(r4[%q3g1])
+      %j3g1 = cast<i64<wrap>>(%i3g1)
+      %k3g1 = cast<u64<wrap>>(%j3g1)
+      %l3g1 = u64.and(%h3g1, %k3g1)
+      %m3g1 = u64.mul<wrap>(%l3g1, 10000:u64<wrap>)
+      %v3g1 = u64.add<wrap>(%a3g1, %m3g1)
+      %n3g1 = cast<i8<wrap>>(r8[%q3])
+      %o3g1 = cast<i64<wrap>>(%n3g1)
+      %p3g1 = cast<u64<wrap>>(%o3g1)
+      %x3g1 = u64.and(%v3g1, %p3g1)
+      %y3g1 = u64.mul<wrap>(%x3g1, 100000000:u64<wrap>)
+      %t3g1 = u64.add<wrap>(%v3g0, %y3g1)
+      %so4 = store<VB>(%o4, 3:u64<wrap>, %t3g1, %so3)
+      %u3 = u64.sub<wrap>(%f3, 1:u64<wrap>)
+      %f4 = u64.and(%f3, %u3)
+      %sf = region.join<VA, VB -> V>(%sa, %so4)
+      yield (continue = true, next_f0 = %f4, next_st = %sf)
+    }
+    %n1 = u64.add<wrap>(%n, %cuantos)
+    yield (continue = true, next_n = %n1, next_s = %s4)
+  }
+  return (%n9, %s9, sw, sc, sd, se)
+}
+
+
+; --- Un número leído desde su final ---
+;
+; El valor de ocho cifras ya sin el '0', con ceros en las que no son del número.
+fn txt_valor8(t: u64<wrap>) -> (v: u64<wrap>)
+{
+  %d10 = u64.mul<wrap>(t, 10:u64<wrap>)
+  %d1 = u64.shr<wrap>(t, 8:u64<wrap>)
+  %par = u64.add<wrap>(%d10, %d1)
+  %a = u64.and(%par, 1095216660735:u64<wrap>)
+  %par16 = u64.shr<wrap>(%par, 16:u64<wrap>)
+  %b = u64.and(%par16, 1095216660735:u64<wrap>)
+  %ma = u64.mul<wrap>(%a, 4294967296000100:u64<wrap>)
+  %mb = u64.mul<wrap>(%b, 42949672960001:u64<wrap>)
+  %m = u64.add<wrap>(%ma, %mb)
+  %v = u64.shr<wrap>(%m, 32:u64<wrap>)
+  return (%v)
+}
+
+; Dónde empieza y dónde acaba cada número del bloque, seguido en p desde p[n0]: son los bits en los que la
+; máscara cambia. Se apuntan de 8 en 8: los que sobran los pisa el grupo siguiente.
+fn txt_bordes<W, P>(grupos: u64<wrap>, w: slice<W, shr, u64<wrap>>, p: slice<P, mut, u16<wrap>>, n0: u64<wrap>, sw: st<W>, sp: st<P>) -> (n: u64<wrap>, sw': st<W>, sp': st<P>)
+where disjoint(W, P), len(w) >= 17
+{
+  %max = u64.min(grupos, 16:u64<wrap>)
+  (%n9, %s9) = theta_while(max = %max, init = (n0, sp)) |%j, (%n, %s)| {
+    %j1 = u64.add<wrap>(%j, 1:u64<wrap>)
+    %b = u64.shl<wrap>(%j, 6:u64<wrap>)
+    %d = u64.or(w[%j1], 0:u64<wrap>)
+    %d1 = u64.shl<wrap>(%d, 1:u64<wrap>)
+    %d0 = u64.shr<wrap>(w[%j], 63:u64<wrap>)
+    %prev = u64.or(%d1, %d0)
+    %cambia = u64.xor(%d, %prev)
+    %cuantos = u64.popcount(%cambia)
+    %c7 = u64.add<wrap>(%cuantos, 7:u64<wrap>)
+    %rondas = u64.shr<wrap>(%c7, 3:u64<wrap>)
+    (%f9, %s4) = theta_while(max = %rondas, init = (%cambia, %s)) |%r, (%f0, %st)| {
+      %r8 = u64.shl<wrap>(%r, 3:u64<wrap>)
+      %m0 = u64.add<wrap>(%n, %r8)
+      (%hueco, %o1, %sa, %sb) = region.split<P -> PA, PB>(p, %m0, %st)
+      (%o, %o2, %so0, %sc) = region.split<PB -> PC, PD>(%o1, 8:u64<wrap>, %sb)
+      %z0 = u64.ctz(%f0)
+      %q0 = u64.add<wrap>(%b, %z0)
+      %h0 = cast<u16<wrap>>(%q0)
+      %so1 = store<PC>(%o, 0:u64<wrap>, %h0, %so0)
+      %u0 = u64.sub<wrap>(%f0, 1:u64<wrap>)
+      %f1 = u64.and(%f0, %u0)
+      %z1 = u64.ctz(%f1)
+      %q1 = u64.add<wrap>(%b, %z1)
+      %h1 = cast<u16<wrap>>(%q1)
+      %so2 = store<PC>(%o, 1:u64<wrap>, %h1, %so1)
+      %u1 = u64.sub<wrap>(%f1, 1:u64<wrap>)
+      %f2 = u64.and(%f1, %u1)
+      %z2 = u64.ctz(%f2)
+      %q2 = u64.add<wrap>(%b, %z2)
+      %h2 = cast<u16<wrap>>(%q2)
+      %so3 = store<PC>(%o, 2:u64<wrap>, %h2, %so2)
+      %u2 = u64.sub<wrap>(%f2, 1:u64<wrap>)
+      %f3 = u64.and(%f2, %u2)
+      %z3 = u64.ctz(%f3)
+      %q3 = u64.add<wrap>(%b, %z3)
+      %h3 = cast<u16<wrap>>(%q3)
+      %so4 = store<PC>(%o, 3:u64<wrap>, %h3, %so3)
+      %u3 = u64.sub<wrap>(%f3, 1:u64<wrap>)
+      %f4 = u64.and(%f3, %u3)
+      %z4 = u64.ctz(%f4)
+      %q4 = u64.add<wrap>(%b, %z4)
+      %h4 = cast<u16<wrap>>(%q4)
+      %so5 = store<PC>(%o, 4:u64<wrap>, %h4, %so4)
+      %u4 = u64.sub<wrap>(%f4, 1:u64<wrap>)
+      %f5 = u64.and(%f4, %u4)
+      %z5 = u64.ctz(%f5)
+      %q5 = u64.add<wrap>(%b, %z5)
+      %h5 = cast<u16<wrap>>(%q5)
+      %so6 = store<PC>(%o, 5:u64<wrap>, %h5, %so5)
+      %u5 = u64.sub<wrap>(%f5, 1:u64<wrap>)
+      %f6 = u64.and(%f5, %u5)
+      %z6 = u64.ctz(%f6)
+      %q6 = u64.add<wrap>(%b, %z6)
+      %h6 = cast<u16<wrap>>(%q6)
+      %so7 = store<PC>(%o, 6:u64<wrap>, %h6, %so6)
+      %u6 = u64.sub<wrap>(%f6, 1:u64<wrap>)
+      %f7 = u64.and(%f6, %u6)
+      %z7 = u64.ctz(%f7)
+      %q7 = u64.add<wrap>(%b, %z7)
+      %h7 = cast<u16<wrap>>(%q7)
+      %so8 = store<PC>(%o, 7:u64<wrap>, %h7, %so7)
+      %u7 = u64.sub<wrap>(%f7, 1:u64<wrap>)
+      %f8 = u64.and(%f7, %u7)
+      %sb1 = region.join<PC, PD -> PB>(%so8, %sc)
+      %sf = region.join<PA, PB -> P>(%sa, %sb1)
+      yield (continue = true, next_f0 = %f8, next_st = %sf)
+    }
+    %n1 = u64.add<wrap>(%n, %cuantos)
+    yield (continue = true, next_n = %n1, next_s = %s4)
+  }
+  return (%n9, sw, %s9)
+}
+
+; Lo mismo de hasta 24 cifras, con tres palabras.
+fn txt_lista3<X, P, V>(v: slice<X, shr, u8<wrap>>, p: slice<P, shr, u16<wrap>>, out: slice<V, mut, u64<wrap>>, sx: st<X>, sp: st<P>, sv: st<V>) -> (sx': st<X>, sp': st<P>, sv': st<V>)
+where disjoint(X, V), disjoint(P, V), disjoint(X, P)
+{
+  %n = slice.len(out)
+  (%x9, %v9) = theta_while(max = %n, init = (sx, sv)) |%k, (%s, %t)| {
+    %k2 = u64.shl<wrap>(%k, 1:u64<wrap>)
+    %k3 = u64.or(%k2, 1:u64<wrap>)
+    %fa = cast<u64<wrap>>(p[%k3])
+    %ia = cast<u64<wrap>>(p[%k2])
+    %neg = u64.sub<wrap>(%ia, %fa)
+    %lw = u16.sub<wrap>(p[%k3], p[%k2])
+    %l = cast<u64<wrap>>(%lw)
+    %fin = u64.and(%fa, 1023:u64<wrap>)
+    %neg8 = u64.shl<wrap>(%neg, 3:u64<wrap>)
+    %sh = u64.and(%neg8, 63:u64<wrap>)
+    %m = u64.shl<wrap>(18446744073709551615:u64<wrap>, %sh)
+    %b1 = u64.gt(%l, 8:u64<wrap>)
+    %m0 = select(%b1, 18446744073709551615:u64<wrap>, %m)
+    %b2 = u64.gt(%l, 16:u64<wrap>)
+    %m1a = select(%b2, 18446744073709551615:u64<wrap>, %m)
+    %m1 = select(%b1, %m1a, 0:u64<wrap>)
+    %m2 = select(%b2, %m, 0:u64<wrap>)
+    %p0 = u64.add<wrap>(%fin, 24:u64<wrap>)
+    (%w0, %s0) = call txt_u64<X>(v, %p0, %s)
+    %c0 = u64.xor(%w0, 3472328296227680304:u64<wrap>)
+    %t0 = u64.and(%c0, %m0)
+    %v0 = call txt_valor8(%t0)
+    %p1 = u64.add<wrap>(%fin, 16:u64<wrap>)
+    (%w1, %s1) = call txt_u64<X>(v, %p1, %s0)
+    %c1 = u64.xor(%w1, 3472328296227680304:u64<wrap>)
+    %t1 = u64.and(%c1, %m1)
+    %v1 = call txt_valor8(%t1)
+    %p2 = u64.add<wrap>(%fin, 8:u64<wrap>)
+    (%w2, %s2) = call txt_u64<X>(v, %p2, %s1)
+    %c2 = u64.xor(%w2, 3472328296227680304:u64<wrap>)
+    %t2 = u64.and(%c2, %m2)
+    %v2 = call txt_valor8(%t2)
+    %h1 = u64.mul<wrap>(%v1, 100000000:u64<wrap>)
+    %r1 = u64.add<wrap>(%v0, %h1)
+    %h2 = u64.mul<wrap>(%v2, 10000000000000000:u64<wrap>)
+    %r2 = u64.add<wrap>(%r1, %h2)
+    %t9 = store<V>(out, %k, %r2, %t)
+    yield (continue = true, next_s = %s2, next_t = %t9)
+  }
+  return (%x9, sp, %v9)
+}
+
+; Los números de los bloques de 1024 bytes desde p0, que tiene detrás al menos 64 bytes de x.
+fn txt_bloques<T, V, E>(x: slice<T, shr, u8<wrap>>, p0: u64<wrap>, grupos: u64<wrap>, est: slice<E, mut, u64<wrap>>, out: slice<V, mut, u64<wrap>>, n0: u64<wrap>, sx: st<T>, sv: st<V>, se: st<E>, w: st<world>) -> (n: u64<wrap>, sx': st<T>, sv': st<V>, se': st<E>, w': st<world>)
+where disjoint(T, V), disjoint(T, E), disjoint(V, E), len(est) >= 3
+{
+  (%mw, %tw0) = region.alloc<W>(17:u64<wrap>, u64<wrap>)
+  (%dos, %ta0) = region.alloc<A>(1056:u64<wrap>, u8<wrap>)
+  (%r2, %tb0) = region.alloc<B>(1056:u64<wrap>, u8<wrap>)
+  (%cu, %tc0) = region.alloc<C>(1184:u64<wrap>, u16<wrap>)
+  (%r4, %td0) = region.alloc<D>(1184:u64<wrap>, u8<wrap>)
+  (%lis, %te0) = region.alloc<G>(1096:u64<wrap>, u16<wrap>)
+  (%r8, %tf0) = region.alloc<H>(1184:u64<wrap>, u8<wrap>)
+  %g15 = u64.add<wrap>(grupos, 15:u64<wrap>)
+  %bloques = u64.shr<wrap>(%g15, 4:u64<wrap>)
+  (%n9, %sx9, %sv9, %se9, %tw9, %ta9, %tb9, %tc9, %td9, %te9, %tf9) = theta_while(max = %bloques, init = (n0, sx, sv, se, %tw0, %ta0, %tb0, %tc0, %td0, %te0, %tf0)) |%g, (%n, %sq, %s, %es, %tw, %ta, %tb, %tc, %td, %te, %tf)| {
+    %g4 = u64.shl<wrap>(%g, 10:u64<wrap>)
+    %base = u64.add<wrap>(p0, %g4)
+    %previa = u64.sub<wrap>(%base, 64:u64<wrap>)
+    ; Cuántos grupos tiene este: 16, menos quizá el último.
+    %antes16 = u64.shl<wrap>(%g, 4:u64<wrap>)
+    %faltan = u64.sub<wrap>(grupos, %antes16)
+    %gs = u64.min(%faltan, 16:u64<wrap>)
+    %gs1 = u64.add<wrap>(%gs, 1:u64<wrap>)
+    %bytes = u64.shl<wrap>(%gs, 6:u64<wrap>)
+    %bytes32 = u64.add<wrap>(%bytes, 32:u64<wrap>)
+    (%tw1, %sq1) = theta_while(max = %gs1, init = (%tw, %sq)) |%j, (%t, %sj)| {
+      %j6 = u64.shl<wrap>(%j, 6:u64<wrap>)
+      %pj = u64.add<wrap>(%previa, %j6)
+      (%m, %sj1) = call txt_mascara<T>(x, %pj, %sj)
+      %t1 = store<W>(%mw, %j, %m, %t)
+      yield (continue = true, next_t = %t1, next_sj = %sj1)
+    }
+    (%ultima, %tw2) = load<W>(%mw, %gs, %tw1)
+    (%tipo, %tw3) = call txt_largos<W>(%gs, %mw, %tw2)
+    %raro = u64.ge(%tipo, 4:u64<wrap>)
+    (%n1, %sq2, %s1, %es1, %tw4, %ta4, %tb4, %tc4, %td4, %te4, %tf4) = gamma(%raro, then = {
+      (%n2, %sq3, %s2, %es2) = call txt_grupos<T, V, E>(x, %base, %gs, est, out, %n, %sq1, %s, %es)
+      yield (%n2, %sq3, %s2, %es2, %tw3, %ta, %tb, %tc, %td, %te, %tf)
+    }, else = {
+      %b32 = u64.sub<wrap>(%base, 32:u64<wrap>)
+      %largo = u64.ge(%tipo, 2:u64<wrap>)
+      (%n2, %sq5, %s2, %es0, %tw5, %ta2, %tb2, %tc2, %td2, %te2, %tf2) = gamma(%largo, then = {
+        ; El que venía abierto va el primero, contado desde el principio de este bloque.
+        (%viene, %ea) = load<E>(est, 1:u64<wrap>, %es)
+        (%lleva, %eb) = load<E>(est, 2:u64<wrap>, %ea)
+        %viene0 = u64.sub<wrap>(%viene, %base)
+        %viene1 = cast<u16<wrap>>(%viene0)
+        %te1 = store<G>(%lis, 0:u64<wrap>, %viene1, %te)
+        (%bordes, %tw6, %te3) = call txt_bordes<W, G>(%gs, %mw, %lis, %lleva, %tw3, %te1)
+        %nums = u64.shr<wrap>(%bordes, 1:u64<wrap>)
+        (%oh, %o1, %soa, %sob) = region.split<V -> OA, OB>(out, %n, %s)
+        (%o, %or, %soc, %sod) = region.split<OB -> OC, OD>(%o1, %nums, %sob)
+        (%xh, %xv, %sxh, %sxv) = region.split<T -> TA, TB>(x, %b32, %sq1)
+        (%sxv1, %te4, %soc1) = call txt_lista3<TB, G, OC>(%xv, %lis, %o, %sxv, %te3, %soc)
+        %sob1 = region.join<OC, OD -> OB>(%soc1, %sod)
+        %s3 = region.join<OA, OB -> V>(%soa, %sob1)
+        %sq4 = region.join<TA, TB -> T>(%sxh, %sxv1)
+        %n3 = u64.add<wrap>(%n, %nums)
+        yield (%n3, %sq4, %s3, %eb, %tw6, %ta, %tb, %tc, %td, %te4, %tf)
+      }, else = {
+        (%ta1, %tb1) = call txt_parejas<T, A, B>(x, %b32, %bytes32, %dos, %r2, %ta, %tb)
+        (%ta3, %tb3, %tc1, %td1) = call txt_cuartetos<A, B, C, D>(%bytes32, %dos, %r2, %cu, %r4, %ta1, %tb1, %tc, %td)
+        %corto = u64.eq(%tipo, 0:u64<wrap>)
+        (%n3, %s3, %y1, %y2, %y3, %y4) = gamma(%corto, then = {
+          (%n5, %s5, %z1, %z2, %z3) = call txt_recoge8<V, W, C, D>(%gs, %mw, %cu, %r4, out, %n, %s, %tw3, %tc1, %td1)
+          yield (%n5, %s5, %z1, %z2, %z3, %tf)
+        }, else = {
+          (%td3, %tf1) = call txt_dobla<D, H>(%bytes32, %r4, 4:u64<wrap>, %r8, %td1, %tf)
+          (%n5, %s5, %z1, %z2, %z3, %z4) = call txt_recoge16<V, W, C, D, H>(%gs, %mw, %cu, %r4, %r8, out, %n, %s, %tw3, %tc1, %td3, %tf1)
+          yield (%n5, %s5, %z1, %z2, %z3, %z4)
+        })
+        yield (%n3, %sq1, %s3, %es, %y1, %ta3, %tb3, %y2, %y3, %te, %y4)
+      })
+      ; Dónde empezó el número que quede abierto, si lo hay: como mucho 24 cifras antes del final.
+      %no = u64.xor(%ultima, 18446744073709551615:u64<wrap>)
+      %cifras = u64.clz(%no)
+      %tope = u64.add<wrap>(%base, %bytes)
+      %i2 = u64.sub<wrap>(%tope, %cifras)
+      %a2 = u64.shr<wrap>(%ultima, 63:u64<wrap>)
+      %es2 = store<E>(est, 1:u64<wrap>, %i2, %es0)
+      %es3 = store<E>(est, 2:u64<wrap>, %a2, %es2)
+      yield (%n2, %sq5, %s2, %es3, %tw5, %ta2, %tb2, %tc2, %td2, %te2, %tf2)
+    })
+    yield (continue = true, next_n = %n1, next_sq = %sq2, next_s = %s1, next_es = %es1, next_tw = %tw4, next_ta = %ta4, next_tb = %tb4, next_tc = %tc4, next_td = %td4, next_te = %te4, next_tf = %tf4)
+  }
+  %w1 = region.escape(W -> world, %tw9, w)
+  %w2 = region.escape(A -> world, %ta9, %w1)
+  %w3 = region.escape(B -> world, %tb9, %w2)
+  %w4 = region.escape(C -> world, %tc9, %w3)
+  %w5 = region.escape(D -> world, %td9, %w4)
+  %w6 = region.escape(G -> world, %te9, %w5)
+  %w7 = region.escape(H -> world, %tf9, %w6)
+  return (%n9, %sx9, %sv9, %se9, %w7)
+}
+
+; Lee los enteros sin signo de x[0..largo), separados por cualquier byte que no sea cifra, y los
+; escribe desde out[est[0]]. `est` es el estado entre bloques: cuántos van escritos, lo leído del
+; número a medias y si lo hay (0 o 1). Empieza a cero. Tras el último bloque se llama a
+; texto_cierra_u64. En out tienen que caber est[0] + largo/2 + 4 números: puede ensuciar los tres
+; huecos que siguen al último. Devuelve est[0].
+;
+; Desde nueve grupos de 64 bytes va por txt_bloques, que gasta unos 9 KiB de memoria temporal: por eso
+; pide `w`. Los textos más cortos, el primer grupo y la cola van por el camino general.
+fn texto_lee_u64s<T, V, E>(x: slice<T, shr, u8<wrap>>, largo: u64<wrap>, out: slice<V, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, sx: st<T>, sv: st<V>, se: st<E>, w: st<world>) -> (n': u64<wrap>, sx': st<T>, sv': st<V>, se': st<E>, w': st<world>)
+where disjoint(T, V), disjoint(T, E), disjoint(V, E), len(est) >= 3
+{
+  ; El número que dejó a medias el bloque anterior.
+  (%abierto, %e1) = load<E>(est, 2:u64<wrap>, se)
+  %sigue = u64.ne(%abierto, 0:u64<wrap>)
+  (%p0, %sx1, %sv1, %e2) = gamma(%sigue, then = {
+    (%p, %a, %b, %c) = call txt_palabras<T, V, E>(x, 0:u64<wrap>, largo, true, out, est, sx, sv, %e1)
+    yield (%p, %a, %b, %c)
+  }, else = {
+    yield (0:u64<wrap>, sx, sv, %e1)
+  })
+  (%n0, %e3) = load<E>(est, 0:u64<wrap>, %e2)
+  %hueco = u64.sub<sat>(largo, %p0)
+  %grupos = u64.shr<wrap>(%hueco, 6:u64<wrap>)
+  ; Con texto de sobra, casi todo va por columnas. El primer grupo les da los 64 bytes de detrás.
+  %muchos = u64.ge(%grupos, 9:u64<wrap>)
+  %ante = select(%muchos, 1:u64<wrap>, %grupos)
+  %resto = u64.sub<wrap>(%grupos, %ante)
+  (%na, %sxa, %sva, %eb) = call txt_grupos<T, V, E>(x, %p0, %ante, est, out, %n0, %sx1, %sv1, %e3)
+  %ante64 = u64.shl<wrap>(%ante, 6:u64<wrap>)
+  %pb = u64.add<wrap>(%p0, %ante64)
+  (%nb, %sxb, %svb, %ec, %w1) = gamma(%muchos, then = {
+    (%q1, %q2, %q3, %q4, %q5) = call txt_bloques<T, V, E>(x, %pb, %resto, est, out, %na, %sxa, %sva, %eb, w)
+    yield (%q1, %q2, %q3, %q4, %q5)
+  }, else = {
+    yield (%na, %sxa, %sva, %eb, w)
+  })
+  ; txt_palabras empieza ahí desde cero. Sin ningún grupo, est sigue como estaba.
+  %hubo = u64.ne(%grupos, 0:u64<wrap>)
+  (%ini9, %ef) = load<E>(est, 1:u64<wrap>, %ec)
+  (%antes9, %eg) = load<E>(est, 2:u64<wrap>, %ef)
+  %ini10 = select(%hubo, 0:u64<wrap>, %ini9)
+  %antes10 = select(%hubo, 0:u64<wrap>, %antes9)
+  %eh = store<E>(est, 0:u64<wrap>, %nb, %eg)
+  %ei = store<E>(est, 1:u64<wrap>, %ini10, %eh)
+  %e4 = store<E>(est, 2:u64<wrap>, %antes10, %ei)
+  ; El final, desde el número que haya quedado abierto en el último grupo.
+  %hecho0 = u64.shl<wrap>(%grupos, 6:u64<wrap>)
+  %hecho = u64.add<wrap>(%p0, %hecho0)
+  %habia = u64.ne(%antes9, 0:u64<wrap>)
+  %queda = bool.and(%hubo, %habia)
+  %desde = select(%queda, %ini9, %hecho)
+  (%p9, %sx2, %sv2, %e5) = call txt_palabras<T, V, E>(x, %desde, largo, false, out, est, %sxb, %svb, %e4)
+  (%n2, %e6) = load<E>(est, 0:u64<wrap>, %e5)
+  return (%n2, %sx2, %sv2, %e6, %w1)
+}
+
+; El número que quedara a medias al acabarse el texto. Devuelve cuántos hay en total.
+fn texto_cierra_u64<V, E>(out: slice<V, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, sv: st<V>, se: st<E>) -> (n': u64<wrap>, sv': st<V>, se': st<E>)
+where disjoint(V, E), len(est) >= 3
+{
+  (%n, %e1) = load<E>(est, 0:u64<wrap>, se)
+  (%v, %e2) = load<E>(est, 1:u64<wrap>, %e1)
+  (%abierto, %e3) = load<E>(est, 2:u64<wrap>, %e2)
+  %hay = u64.ne(%abierto, 0:u64<wrap>)
+  (%n1, %s1) = gamma(%hay, then = {
+    %s = store<V>(out, %n, %v, sv)
+    %m = u64.add<wrap>(%n, 1:u64<wrap>)
+    yield (%m, %s)
+  }, else = {
+    yield (%n, sv)
+  })
+  %e4 = store<E>(est, 0:u64<wrap>, %n1, %e3)
+  %e5 = store<E>(est, 1:u64<wrap>, 0:u64<wrap>, %e4)
+  %e6 = store<E>(est, 2:u64<wrap>, 0:u64<wrap>, %e5)
+  return (%n1, %s1, %e6)
+}
+
+; --- Escribir enteros -----------------------------------------------------------------------
+
+; Las ocho cifras de v < 10^8, una por byte y la primera en los bits bajos. Parte en dos, cuatro
+; y ocho trozos dividiendo con productos.
+fn txt_ocho(v: u64<wrap>) -> (d: u64<wrap>)
+{
+  %a = u64.div<wrap>(v, 10000:u64<wrap>)
+  %a4 = u64.mul<wrap>(%a, 10000:u64<wrap>)
+  %b = u64.sub<wrap>(v, %a4)
+  %bs = u64.shl<wrap>(%b, 32:u64<wrap>)
+  %t = u64.or(%a, %bs)
+  %q1 = u64.mul<wrap>(%t, 10486:u64<wrap>)
+  %q2 = u64.shr<wrap>(%q1, 20:u64<wrap>)
+  %q = u64.and(%q2, 545460846719:u64<wrap>)
+  %q100 = u64.mul<wrap>(%q, 100:u64<wrap>)
+  %r = u64.sub<wrap>(%t, %q100)
+  %rs = u64.shl<wrap>(%r, 16:u64<wrap>)
+  %u = u64.or(%q, %rs)
+  %c1 = u64.mul<wrap>(%u, 103:u64<wrap>)
+  %c2 = u64.shr<wrap>(%c1, 10:u64<wrap>)
+  %c = u64.and(%c2, 4222189076152335:u64<wrap>)
+  %c10 = u64.mul<wrap>(%c, 10:u64<wrap>)
+  %e = u64.sub<wrap>(%u, %c10)
+  %es = u64.shl<wrap>(%e, 8:u64<wrap>)
+  %d = u64.or(%c, %es)
+  return (%d)
+}
+
+; Las ocho cifras de v < 10^8, con ceros por delante.
+fn txt_pon_ocho<D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, sd: st<D>) -> (p': u64<wrap>, sd': st<D>)
+{
+  %d = call txt_ocho(v)
+  %a = u64.or(%d, 3472328296227680304:u64<wrap>)
+  %s = call txt_pon8<D>(out, p, %a, sd)
+  %p1 = u64.add<wrap>(p, 8:u64<wrap>)
+  return (%p1, %s)
+}
+
+; Las cifras de v < 10^8 sin ceros por delante. Escribe ocho bytes y cuentan los que son.
+fn txt_pon_corto<D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, sd: st<D>) -> (p': u64<wrap>, sd': st<D>)
+{
+  %d = call txt_ocho(v)
+  ; El cero también tiene una cifra: la última.
+  %marca = u64.or(%d, 72057594037927936:u64<wrap>)
+  %bit = u64.ctz(%marca)
+  %ceros = u64.and(%bit, 56:u64<wrap>)
+  %a = u64.or(%d, 3472328296227680304:u64<wrap>)
+  %j = u64.shr<wrap>(%a, %ceros)
+  %s = call txt_pon8<D>(out, p, %j, sd)
+  %z = u64.shr<wrap>(%ceros, 3:u64<wrap>)
+  %p8 = u64.add<wrap>(p, 8:u64<wrap>)
+  %p1 = u64.sub<wrap>(%p8, %z)
+  return (%p1, %s)
+}
+
+; Escribe v en decimal desde out[p] y devuelve dónde acaba. Usa hasta 24 bytes de out.
+fn texto_pon_u64<D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, v: u64<wrap>, sd: st<D>) -> (p': u64<wrap>, sd': st<D>)
+{
+  %corto = u64.lt(v, 100000000:u64<wrap>)
+  (%p9, %s9) = gamma(%corto, then = {
+    (%p1, %s1) = call txt_pon_corto<D>(out, p, v, sd)
+    yield (%p1, %s1)
+  }, else = {
+    %alto = u64.div<wrap>(v, 100000000:u64<wrap>)
+    %alto8 = u64.mul<wrap>(%alto, 100000000:u64<wrap>)
+    %bajo = u64.sub<wrap>(v, %alto8)
+    %medio = u64.lt(%alto, 100000000:u64<wrap>)
+    (%p2, %s2) = gamma(%medio, then = {
+      (%p1, %s1) = call txt_pon_corto<D>(out, p, %alto, sd)
+      yield (%p1, %s1)
+    }, else = {
+      %mas = u64.div<wrap>(%alto, 100000000:u64<wrap>)
+      %mas8 = u64.mul<wrap>(%mas, 100000000:u64<wrap>)
+      %centro = u64.sub<wrap>(%alto, %mas8)
+      (%p0, %s0) = call txt_pon_corto<D>(out, p, %mas, sd)
+      (%p1, %s1) = call txt_pon_ocho<D>(out, %p0, %centro, %s0)
+      yield (%p1, %s1)
+    })
+    (%p3, %s3) = call txt_pon_ocho<D>(out, %p2, %bajo, %s2)
+    yield (%p3, %s3)
+  })
+  return (%p9, %s9)
+}
+
+; Copia el texto x en out desde p y devuelve dónde acaba. Con un `region.bytes`, que se conoce al
+; compilar, queda en un par de escrituras de constantes.
+fn texto_pega<C, D>(out: slice<D, mut, u8<wrap>>, p: u64<wrap>, x: slice<C, shr, u8<wrap>>, sd: st<D>) -> (p': u64<wrap>, sd': st<D>)
+where disjoint(C, D)
+{
+  %n = slice.len(x)
+  (%a, %b, %s0, %s1) = region.split<D -> TPA, TPB>(out, p, sd)
+  %s2 = theta_while(max = %n, init = %s1) |%i, %s| {
+    %t = store<TPB>(%b, %i, x[%i], %s)
+    yield (continue = true, next_acc = %t)
+  }
+  %s3 = region.join<TPA, TPB -> D>(%s0, %s2)
+  %q = u64.add<wrap>(p, %n)
+  return (%q, %s3)
+}
+
+; --- Muchos enteros a la vez ---
+;
+; Por tandas de 64 números. Cada uno se parte en trozos de ocho cifras, y las de todos salen a la vez:
+; partir en dos con enteros de 32 bits, otra vez con los de 16 y otra con los de 8. Son tres bucles
+; iguales para cada elemento, que el compilador hace de 4, 8 y 8 en paralelo.
+
+; Las ocho cifras, en ASCII, de cada uno de los m primeros trozos de p (menores que 10^8), en z. Usa p.
+fn txt_cifras_de<P, Z>(m: u64<wrap>, p: slice<P, mut, u32<wrap>>, z: slice<Z, mut, u64<wrap>>, sp: st<P>, sz: st<Z>) -> (sp': st<P>, sz': st<Z>)
+where disjoint(P, Z), len(p) == 192, len(z) == 200
+{
+  %n1 = u64.min(m, 192:u64<wrap>)
+  %a9 = theta_while(max = %n1, init = sp) |%i, %s| {
+    (%v, %s1) = load<P>(p, %i, %s)
+    %a = u32.div<wrap>(%v, 10000:u32<wrap>)
+    %a4 = u32.mul<wrap>(%a, 10000:u32<wrap>)
+    %b = u32.sub<wrap>(%v, %a4)
+    %bs = u32.shl<wrap>(%b, 16:u32<wrap>)
+    %t = u32.or(%a, %bs)
+    %s2 = store<P>(p, %i, %t, %s1)
+    yield (continue = true, next_acc = %s2)
+  }
+  (%p16, %sq0) = region.view<P -> Q, u16<wrap>>(p, %a9)
+  %n2 = u64.shl<wrap>(%n1, 1:u64<wrap>)
+  %b9 = theta_while(max = %n2, init = %sq0) |%i, %s| {
+    (%v, %s1) = load<Q>(%p16, %i, %s)
+    %q = u16.div<wrap>(%v, 100:u16<wrap>)
+    %q100 = u16.mul<wrap>(%q, 100:u16<wrap>)
+    %r = u16.sub<wrap>(%v, %q100)
+    %rs = u16.shl<wrap>(%r, 8:u16<wrap>)
+    %t = u16.or(%q, %rs)
+    %s2 = store<Q>(%p16, %i, %t, %s1)
+    yield (continue = true, next_acc = %s2)
+  }
+  %sp1 = region.unview<Q -> P>(%b9)
+  (%p8, %sr0) = region.view<P -> R, u8<wrap>>(p, %sp1)
+  (%z16, %sy0) = region.view<Z -> Y, u16<wrap>>(z, sz)
+  %n4 = u64.shl<wrap>(%n1, 2:u64<wrap>)
+  (%r9, %y9) = theta_while(max = %n4, init = (%sr0, %sy0)) |%i, (%s, %t)| {
+    (%v0, %s1) = load<R>(%p8, %i, %s)
+    %v = cast<u16<wrap>>(%v0)
+    %c1 = u16.mul<wrap>(%v, 103:u16<wrap>)
+    %c = u16.shr<wrap>(%c1, 10:u16<wrap>)
+    %c10 = u16.mul<wrap>(%c, 10:u16<wrap>)
+    %e = u16.sub<wrap>(%v, %c10)
+    %es = u16.shl<wrap>(%e, 8:u16<wrap>)
+    %d = u16.or(%c, %es)
+    %a = u16.or(%d, 12336:u16<wrap>)
+    %t1 = store<Y>(%z16, %i, %a, %t)
+    yield (continue = true, next_s = %s1, next_t = %t1)
+  }
+  %sp2 = region.unview<R -> P>(%r9)
+  %sz2 = region.unview<Y -> Z>(%y9)
+  return (%sp2, %sz2)
+}
+
+; Reparte k números de menos de nueve cifras en t y cuántas cifras tiene cada uno en c. Devuelve cuántas son
+; en total.
+fn txt_reparte1<V, P, N>(xs: slice<V, shr, u64<wrap>>, i0: u64<wrap>, k: u64<wrap>, t: slice<P, mut, u32<wrap>>, c: slice<N, mut, u32<wrap>>, sp: st<P>, sn: st<N>) -> (total: u64<wrap>, sp': st<P>, sn': st<N>)
+where disjoint(V, P), disjoint(V, N), disjoint(P, N), len(t) == 192, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  (%h9, %a9, %b9) = theta_while(max = %kk, init = (0:u32<wrap>, sp, sn)) |%i, (%h, %a, %b)| {
+    %j = u64.add<wrap>(i0, %i)
+    %v = cast<u32<wrap>>(xs[%j])
+    %a1 = store<P>(t, %i, %v, %a)
+    %e1 = u32.ge(%v, 10:u32<wrap>)
+    %u1 = select(%e1, 1:u32<wrap>, 0:u32<wrap>)
+    %n1 = u32.add<wrap>(1:u32<wrap>, %u1)
+    %e2 = u32.ge(%v, 100:u32<wrap>)
+    %u2 = select(%e2, 1:u32<wrap>, 0:u32<wrap>)
+    %n2 = u32.add<wrap>(%n1, %u2)
+    %e3 = u32.ge(%v, 1000:u32<wrap>)
+    %u3 = select(%e3, 1:u32<wrap>, 0:u32<wrap>)
+    %n3 = u32.add<wrap>(%n2, %u3)
+    %e4 = u32.ge(%v, 10000:u32<wrap>)
+    %u4 = select(%e4, 1:u32<wrap>, 0:u32<wrap>)
+    %n4 = u32.add<wrap>(%n3, %u4)
+    %e5 = u32.ge(%v, 100000:u32<wrap>)
+    %u5 = select(%e5, 1:u32<wrap>, 0:u32<wrap>)
+    %n5 = u32.add<wrap>(%n4, %u5)
+    %e6 = u32.ge(%v, 1000000:u32<wrap>)
+    %u6 = select(%e6, 1:u32<wrap>, 0:u32<wrap>)
+    %n6 = u32.add<wrap>(%n5, %u6)
+    %e7 = u32.ge(%v, 10000000:u32<wrap>)
+    %u7 = select(%e7, 1:u32<wrap>, 0:u32<wrap>)
+    %n7 = u32.add<wrap>(%n6, %u7)
+    %b1 = store<N>(c, %i, %n7, %b)
+    %h1 = u32.add<wrap>(%h, %n7)
+    yield (continue = true, next_h = %h1, next_a = %a1, next_b = %b1)
+  }
+  %total = cast<u64<wrap>>(%h9)
+  return (%total, %a9, %b9)
+}
+
+; Lo mismo con números de hasta dieciséis cifras, en dos trozos.
+fn txt_reparte2<V, P, N, E>(xs: slice<V, shr, u64<wrap>>, i0: u64<wrap>, k: u64<wrap>, t: slice<P, mut, u32<wrap>>, c: slice<N, mut, u32<wrap>>, pot: slice<E, shr, u64<wrap>>, sp: st<P>, sn: st<N>) -> (total: u64<wrap>, sp': st<P>, sn': st<N>)
+where disjoint(V, P), disjoint(V, N), disjoint(P, N), disjoint(E, P), disjoint(E, N), len(t) == 192, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  ; Los trozos j de todos van seguidos, desde t[paso · j]: tantos como números, de 16 en 16.
+  %k15 = u64.add<wrap>(%kk, 15:u64<wrap>)
+  %paso = u64.and(%k15, 112:u64<wrap>)
+  (%h9, %a9, %b9) = theta_while(max = %kk, init = (0:u64<wrap>, sp, sn)) |%i, (%h, %a, %b)| {
+    %j = u64.add<wrap>(i0, %i)
+    %v = u64.or(xs[%j], 0:u64<wrap>)
+    %alto = u64.div<wrap>(%v, 100000000:u64<wrap>)
+    %alto8 = u64.mul<wrap>(%alto, 100000000:u64<wrap>)
+    %bajo = u64.sub<wrap>(%v, %alto8)
+    %c0 = cast<u32<wrap>>(%bajo)
+    %c1 = cast<u32<wrap>>(%alto)
+    %i1 = u64.add<wrap>(%i, %paso)
+    %a1 = store<P>(t, %i, %c0, %a)
+    %a2 = store<P>(t, %i1, %c1, %a1)
+    ; Cuántas cifras tiene: por sus bits, y una más si llega a la potencia de diez siguiente.
+    %v1 = u64.or(%v, 1:u64<wrap>)
+    %cz = u64.clz(%v1)
+    %bits = u64.sub<wrap>(64:u64<wrap>, %cz)
+    %q1 = u64.mul<wrap>(%bits, 1233:u64<wrap>)
+    %q2 = u64.shr<wrap>(%q1, 12:u64<wrap>)
+    %llega = u64.ge(%v, pot[%q2])
+    %uno = select(%llega, 1:u64<wrap>, 0:u64<wrap>)
+    %n = u64.add<wrap>(%q2, %uno)
+    %n32 = cast<u32<wrap>>(%n)
+    %b1 = store<N>(c, %i, %n32, %b)
+    %h1 = u64.add<wrap>(%h, %n)
+    yield (continue = true, next_h = %h1, next_a = %a2, next_b = %b1)
+  }
+  return (%h9, %a9, %b9)
+}
+
+; Lo mismo con números de cualquier tamaño, en tres trozos.
+fn txt_reparte3<V, P, N, E>(xs: slice<V, shr, u64<wrap>>, i0: u64<wrap>, k: u64<wrap>, t: slice<P, mut, u32<wrap>>, c: slice<N, mut, u32<wrap>>, pot: slice<E, shr, u64<wrap>>, sp: st<P>, sn: st<N>) -> (total: u64<wrap>, sp': st<P>, sn': st<N>)
+where disjoint(V, P), disjoint(V, N), disjoint(P, N), disjoint(E, P), disjoint(E, N), len(t) == 192, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  ; Los trozos j de todos van seguidos, desde t[paso · j]: tantos como números, de 16 en 16.
+  %k15 = u64.add<wrap>(%kk, 15:u64<wrap>)
+  %paso = u64.and(%k15, 112:u64<wrap>)
+  (%h9, %a9, %b9) = theta_while(max = %kk, init = (0:u64<wrap>, sp, sn)) |%i, (%h, %a, %b)| {
+    %j = u64.add<wrap>(i0, %i)
+    %v = u64.or(xs[%j], 0:u64<wrap>)
+    %alto = u64.div<wrap>(%v, 100000000:u64<wrap>)
+    %alto8 = u64.mul<wrap>(%alto, 100000000:u64<wrap>)
+    %bajo = u64.sub<wrap>(%v, %alto8)
+    %c0 = cast<u32<wrap>>(%bajo)
+    %mas = u64.div<wrap>(%alto, 100000000:u64<wrap>)
+    %mas8 = u64.mul<wrap>(%mas, 100000000:u64<wrap>)
+    %centro = u64.sub<wrap>(%alto, %mas8)
+    %c1 = cast<u32<wrap>>(%centro)
+    %c2 = cast<u32<wrap>>(%mas)
+    %i1 = u64.add<wrap>(%i, %paso)
+    %a1 = store<P>(t, %i, %c0, %a)
+    %a2 = store<P>(t, %i1, %c1, %a1)
+    %i2 = u64.add<wrap>(%i1, %paso)
+    %a3 = store<P>(t, %i2, %c2, %a2)
+    ; Cuántas cifras tiene: por sus bits, y una más si llega a la potencia de diez siguiente.
+    %v1 = u64.or(%v, 1:u64<wrap>)
+    %cz = u64.clz(%v1)
+    %bits = u64.sub<wrap>(64:u64<wrap>, %cz)
+    %q1 = u64.mul<wrap>(%bits, 1233:u64<wrap>)
+    %q2 = u64.shr<wrap>(%q1, 12:u64<wrap>)
+    %llega = u64.ge(%v, pot[%q2])
+    %uno = select(%llega, 1:u64<wrap>, 0:u64<wrap>)
+    %n = u64.add<wrap>(%q2, %uno)
+    %n32 = cast<u32<wrap>>(%n)
+    %b1 = store<N>(c, %i, %n32, %b)
+    %h1 = u64.add<wrap>(%h, %n)
+    yield (continue = true, next_h = %h1, next_a = %a3, next_b = %b1)
+  }
+  return (%h9, %a9, %b9)
+}
+
+; Escribe la tanda de k números que acaba en out[fin), del último al primero: cada uno se guarda con sus 8
+; cifras y los ceros que le sobran delante los pisa el anterior.
+fn txt_junta1<D, Z, N>(k: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, fin: u64<wrap>, z: slice<Z, shr, u64<wrap>>, c: slice<N, shr, u32<wrap>>, sd: st<D>, sz: st<Z>, sn: st<N>) -> (sd': st<D>, sz': st<Z>, sn': st<N>)
+where disjoint(D, Z), disjoint(D, N), disjoint(Z, N), len(z) == 200, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  (%e9, %s9, %z9, %n9) = theta_while(max = %kk, init = (fin, sd, sz, sn)) |%i, (%e, %s, %z, %n)| {
+    %r1i = u64.sub<wrap>(%kk, %i)
+    %rr = u64.sub<wrap>(%r1i, 1:u64<wrap>)
+    %r = u64.and(%rr, 63:u64<wrap>)
+    %r0 = u64.add<wrap>(%r, 0:u64<wrap>)
+    (%w0, %z1) = load<Z>(z, %r0, %z)
+    (%n32, %nn) = load<N>(c, %r, %n)
+    %de = u64.sub<wrap>(%e, 9:u64<wrap>)
+    (%oa, %ob, %sa, %sb) = region.split<D -> DA, DB>(out, %de, %s)
+    (%o, %oc, %ok, %sc) = region.split<DB -> DC, DD>(%ob, 9:u64<wrap>, %sb)
+    %o1 = call txt_pon8<DC>(%o, 0:u64<wrap>, %w0, %ok)
+    %o9 = store<DC>(%o, 8:u64<wrap>, sep, %o1)
+    %sb1 = region.join<DC, DD -> DB>(%o9, %sc)
+    %s1 = region.join<DA, DB -> D>(%sa, %sb1)
+    %c64 = cast<u64<wrap>>(%n32)
+    %e1 = u64.sub<wrap>(%e, %c64)
+    %e2 = u64.sub<wrap>(%e1, 1:u64<wrap>)
+    yield (continue = true, next_e = %e2, next_s = %s1, next_z = %z1, next_n = %nn)
+  }
+  return (%s9, %z9, %n9)
+}
+
+; Escribe la tanda de k números que acaba en out[fin), del último al primero: cada uno se guarda con sus 16
+; cifras y los ceros que le sobran delante los pisa el anterior.
+fn txt_junta2<D, Z, N>(k: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, fin: u64<wrap>, z: slice<Z, shr, u64<wrap>>, c: slice<N, shr, u32<wrap>>, sd: st<D>, sz: st<Z>, sn: st<N>) -> (sd': st<D>, sz': st<Z>, sn': st<N>)
+where disjoint(D, Z), disjoint(D, N), disjoint(Z, N), len(z) == 200, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  %k15 = u64.add<wrap>(%kk, 15:u64<wrap>)
+  %paso = u64.and(%k15, 112:u64<wrap>)
+  (%e9, %s9, %z9, %n9) = theta_while(max = %kk, init = (fin, sd, sz, sn)) |%i, (%e, %s, %z, %n)| {
+    %r1i = u64.sub<wrap>(%kk, %i)
+    %rr = u64.sub<wrap>(%r1i, 1:u64<wrap>)
+    %r = u64.and(%rr, 63:u64<wrap>)
+    %r0 = u64.add<wrap>(%r, 0:u64<wrap>)
+    (%w0, %z1) = load<Z>(z, %r0, %z)
+    %r1 = u64.add<wrap>(%r0, %paso)
+    (%w1, %z2) = load<Z>(z, %r1, %z1)
+    (%n32, %nn) = load<N>(c, %r, %n)
+    %de = u64.sub<wrap>(%e, 17:u64<wrap>)
+    (%oa, %ob, %sa, %sb) = region.split<D -> DA, DB>(out, %de, %s)
+    (%o, %oc, %ok, %sc) = region.split<DB -> DC, DD>(%ob, 17:u64<wrap>, %sb)
+    %o1 = call txt_pon8<DC>(%o, 8:u64<wrap>, %w0, %ok)
+    %o2 = call txt_pon8<DC>(%o, 0:u64<wrap>, %w1, %o1)
+    %o9 = store<DC>(%o, 16:u64<wrap>, sep, %o2)
+    %sb1 = region.join<DC, DD -> DB>(%o9, %sc)
+    %s1 = region.join<DA, DB -> D>(%sa, %sb1)
+    %c64 = cast<u64<wrap>>(%n32)
+    %e1 = u64.sub<wrap>(%e, %c64)
+    %e2 = u64.sub<wrap>(%e1, 1:u64<wrap>)
+    yield (continue = true, next_e = %e2, next_s = %s1, next_z = %z2, next_n = %nn)
+  }
+  return (%s9, %z9, %n9)
+}
+
+; Escribe la tanda de k números que acaba en out[fin), del último al primero: cada uno se guarda con sus 24
+; cifras y los ceros que le sobran delante los pisa el anterior.
+fn txt_junta3<D, Z, N>(k: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, fin: u64<wrap>, z: slice<Z, shr, u64<wrap>>, c: slice<N, shr, u32<wrap>>, sd: st<D>, sz: st<Z>, sn: st<N>) -> (sd': st<D>, sz': st<Z>, sn': st<N>)
+where disjoint(D, Z), disjoint(D, N), disjoint(Z, N), len(z) == 200, len(c) == 64
+{
+  %kk = u64.min(k, 64:u64<wrap>)
+  %k15 = u64.add<wrap>(%kk, 15:u64<wrap>)
+  %paso = u64.and(%k15, 112:u64<wrap>)
+  (%e9, %s9, %z9, %n9) = theta_while(max = %kk, init = (fin, sd, sz, sn)) |%i, (%e, %s, %z, %n)| {
+    %r1i = u64.sub<wrap>(%kk, %i)
+    %rr = u64.sub<wrap>(%r1i, 1:u64<wrap>)
+    %r = u64.and(%rr, 63:u64<wrap>)
+    %r0 = u64.add<wrap>(%r, 0:u64<wrap>)
+    (%w0, %z1) = load<Z>(z, %r0, %z)
+    %r1 = u64.add<wrap>(%r0, %paso)
+    (%w1, %z2) = load<Z>(z, %r1, %z1)
+    %r2 = u64.add<wrap>(%r1, %paso)
+    (%w2, %z3) = load<Z>(z, %r2, %z2)
+    (%n32, %nn) = load<N>(c, %r, %n)
+    %de = u64.sub<wrap>(%e, 25:u64<wrap>)
+    (%oa, %ob, %sa, %sb) = region.split<D -> DA, DB>(out, %de, %s)
+    (%o, %oc, %ok, %sc) = region.split<DB -> DC, DD>(%ob, 25:u64<wrap>, %sb)
+    %o1 = call txt_pon8<DC>(%o, 16:u64<wrap>, %w0, %ok)
+    %o2 = call txt_pon8<DC>(%o, 8:u64<wrap>, %w1, %o1)
+    %o3 = call txt_pon8<DC>(%o, 0:u64<wrap>, %w2, %o2)
+    %o9 = store<DC>(%o, 24:u64<wrap>, sep, %o3)
+    %sb1 = region.join<DC, DD -> DB>(%o9, %sc)
+    %s1 = region.join<DA, DB -> D>(%sa, %sb1)
+    %c64 = cast<u64<wrap>>(%n32)
+    %e1 = u64.sub<wrap>(%e, %c64)
+    %e2 = u64.sub<wrap>(%e1, 1:u64<wrap>)
+    yield (continue = true, next_e = %e2, next_s = %s1, next_z = %z3, next_n = %nn)
+  }
+  return (%s9, %z9, %n9)
+}
+
+; Escribe xs[0..n) desde out[p], cada uno seguido de `sep`. En out tienen que caber p + 21·n + 8
+; bytes. Devuelve dónde acaba. Las tandas usan 2,6 KiB de memoria temporal: por eso pide `w`.
+fn texto_pon_u64s<V, D>(xs: slice<V, shr, u64<wrap>>, n: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, p: u64<wrap>, sv: st<V>, sd: st<D>, w: st<world>) -> (p': u64<wrap>, sv': st<V>, sd': st<D>, w': st<world>)
+where disjoint(V, D)
+{
+  ; Con menos de 48 sale mejor de uno en uno.
+  %muchos = u64.ge(n, 48:u64<wrap>)
+  (%p9, %s9, %w1) = gamma(%muchos, then = {
+    (%q1, %q2, %q3) = call txt_tandas<V, D>(xs, n, sep, out, p, sd, w)
+    yield (%q1, %q2, %q3)
+  }, else = {
+    (%q1, %q2) = call txt_uno_a_uno<V, D>(xs, 0:u64<wrap>, n, sep, out, p, sd)
+    yield (%q1, %q2, w)
+  })
+  return (%p9, sv, %s9, %w1)
+}
+
+; De uno en uno: xs[i0..n).
+fn txt_uno_a_uno<V, D>(xs: slice<V, shr, u64<wrap>>, i0: u64<wrap>, n: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, p: u64<wrap>, sd: st<D>) -> (p': u64<wrap>, sd': st<D>)
+where disjoint(V, D)
+{
+  %resto = u64.sub<sat>(n, i0)
+  (%p9, %s9) = theta_while(max = %resto, init = (p, sd)) |%i, (%q, %s)| {
+    %j = u64.add<wrap>(i0, %i)
+    (%q1, %s1) = call texto_pon_u64<D>(out, %q, xs[%j], %s)
+    %s2 = store<D>(out, %q1, sep, %s1)
+    %q2 = u64.add<wrap>(%q1, 1:u64<wrap>)
+    yield (continue = true, next_q = %q2, next_s = %s2)
+  }
+  return (%p9, %s9)
+}
+
+fn txt_tandas<V, D>(xs: slice<V, shr, u64<wrap>>, n: u64<wrap>, sep: u8<wrap>, out: slice<D, mut, u8<wrap>>, p: u64<wrap>, sd: st<D>, w: st<world>) -> (p': u64<wrap>, sd': st<D>, w': st<world>)
+where disjoint(V, D)
+{
+  (%t, %st0) = region.alloc<P>(192:u64<wrap>, u32<wrap>)
+  (%z, %sz0) = region.alloc<Z>(200:u64<wrap>, u64<wrap>)
+  (%c, %sn0) = region.alloc<N>(64:u64<wrap>, u32<wrap>)
+  ; Las potencias de diez, de 8 en 8 bytes. La primera es 0 para que el cero tenga una cifra.
+  (%pot8, %sb0) = region.bytes<B>("\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x00\x00\x00\x00\x00\x00\x00\x64\x00\x00\x00\x00\x00\x00\x00\xe8\x03\x00\x00\x00\x00\x00\x00\x10\x27\x00\x00\x00\x00\x00\x00\xa0\x86\x01\x00\x00\x00\x00\x00\x40\x42\x0f\x00\x00\x00\x00\x00\x80\x96\x98\x00\x00\x00\x00\x00\x00\xe1\xf5\x05\x00\x00\x00\x00\x00\xca\x9a\x3b\x00\x00\x00\x00\x00\xe4\x0b\x54\x02\x00\x00\x00\x00\xe8\x76\x48\x17\x00\x00\x00\x00\x10\xa5\xd4\xe8\x00\x00\x00\x00\xa0\x72\x4e\x18\x09\x00\x00\x00\x40\x7a\x10\xf3\x5a\x00\x00\x00\x80\xc6\xa4\x7e\x8d\x03\x00\x00\x00\xc1\x6f\xf2\x86\x23\x00\x00\x00\x8a\x5d\x78\x45\x63\x01\x00\x00\x64\xa7\xb3\xb6\xe0\x0d\x00\x00\xe8\x89\x04\x23\xc7\x8a")
+  (%pot, %se0) = region.view<B -> E, u64<wrap>>(%pot8, %sb0)
+  ; Una tanda escribe hasta 24 bytes por delante de su sitio, que se guardan y se reponen. Los primeros
+  ; números van de uno en uno hasta que los hay.
+  (%i0, %p0, %sd0) = theta_while(max = 12:u64<wrap>, init = (0:u64<wrap>, p, sd)) |%i, (%h, %q, %s)| {
+    %pocos = u64.lt(%q, 24:u64<wrap>)
+    (%h1, %q2, %s2) = gamma(%pocos, then = {
+      (%q1, %s1) = call texto_pon_u64<D>(out, %q, xs[%h], %s)
+      %s3 = store<D>(out, %q1, sep, %s1)
+      %q3 = u64.add<wrap>(%q1, 1:u64<wrap>)
+      %h3 = u64.add<wrap>(%h, 1:u64<wrap>)
+      yield (%h3, %q3, %s3)
+    }, else = {
+      yield (%h, %q, %s)
+    })
+    yield (continue = %pocos, next_h = %h1, next_q = %q2, next_s = %s2)
+  }
+  %quedan0 = u64.sub<wrap>(n, %i0)
+  %q32 = u64.add<wrap>(%quedan0, 32:u64<wrap>)
+  %tandas0 = u64.shr<wrap>(%q32, 6:u64<wrap>)
+  %listo = u64.ge(%p0, 24:u64<wrap>)
+  %tandas = select(%listo, %tandas0, 0:u64<wrap>)
+  (%i9, %p9, %sd9, %st9, %sz9, %sn9) = theta_while(max = %tandas, init = (%i0, %p0, %sd0, %st0, %sz0, %sn0)) |%b, (%h, %q, %s, %a, %y, %m)| {
+    %quedan = u64.sub<wrap>(n, %h)
+    %k = u64.min(%quedan, 64:u64<wrap>)
+    %h1 = u64.add<wrap>(%h, %k)
+    %mayor = fold<max, u64<wrap>>(%h..%h1, init = 0:u64<wrap>) |%i| {
+      yield xs[%i]
+    }
+    %q8 = u64.sub<wrap>(%q, 8:u64<wrap>)
+    %q16 = u64.sub<wrap>(%q, 16:u64<wrap>)
+    %q24 = u64.sub<wrap>(%q, 24:u64<wrap>)
+    (%g1, %s1) = call txt_u64<D>(out, %q8, %s)
+    (%g2, %s2) = call txt_u64<D>(out, %q16, %s1)
+    (%g3, %s3) = call txt_u64<D>(out, %q24, %s2)
+    %k15 = u64.add<wrap>(%k, 15:u64<wrap>)
+    %m1 = u64.and(%k15, 112:u64<wrap>)
+    %m2 = u64.mul<wrap>(%m1, 2:u64<wrap>)
+    %m3 = u64.mul<wrap>(%m1, 3:u64<wrap>)
+    %cortos = u64.lt(%mayor, 100000000:u64<wrap>)
+    (%f, %s4, %a4, %y4, %m4) = gamma(%cortos, then = {
+      (%tot, %a1, %mm) = call txt_reparte1<V, P, N>(xs, %h, %k, %t, %c, %a, %m)
+      (%a2, %y2) = call txt_cifras_de<P, Z>(%m1, %t, %z, %a1, %y)
+      %f1 = u64.add<wrap>(%q, %tot)
+      %f2 = u64.add<wrap>(%f1, %k)
+      (%x1, %x2, %x3) = call txt_junta1<D, Z, N>(%k, sep, out, %f2, %z, %c, %s3, %y2, %mm)
+      yield (%f2, %x1, %a2, %x2, %x3)
+    }, else = {
+      %medios = u64.lt(%mayor, 10000000000000000:u64<wrap>)
+      (%f3, %x4, %x5, %x6, %x7) = gamma(%medios, then = {
+        (%tot, %a1, %mm) = call txt_reparte2<V, P, N, E>(xs, %h, %k, %t, %c, %pot, %a, %m)
+        (%a2, %y2) = call txt_cifras_de<P, Z>(%m2, %t, %z, %a1, %y)
+        %f1 = u64.add<wrap>(%q, %tot)
+        %f2 = u64.add<wrap>(%f1, %k)
+        (%x1, %x2, %x3) = call txt_junta2<D, Z, N>(%k, sep, out, %f2, %z, %c, %s3, %y2, %mm)
+        yield (%f2, %x1, %a2, %x2, %x3)
+      }, else = {
+        (%tot, %a1, %mm) = call txt_reparte3<V, P, N, E>(xs, %h, %k, %t, %c, %pot, %a, %m)
+        (%a2, %y2) = call txt_cifras_de<P, Z>(%m3, %t, %z, %a1, %y)
+        %f1 = u64.add<wrap>(%q, %tot)
+        %f2 = u64.add<wrap>(%f1, %k)
+        (%x1, %x2, %x3) = call txt_junta3<D, Z, N>(%k, sep, out, %f2, %z, %c, %s3, %y2, %mm)
+        yield (%f2, %x1, %a2, %x2, %x3)
+      })
+      yield (%f3, %x4, %x5, %x6, %x7)
+    })
+    %s5 = call txt_pon8<D>(out, %q8, %g1, %s4)
+    %s6 = call txt_pon8<D>(out, %q16, %g2, %s5)
+    %s7 = call txt_pon8<D>(out, %q24, %g3, %s6)
+    yield (continue = true, next_h = %h1, next_q = %f, next_s = %s7, next_a = %a4, next_y = %y4, next_m = %m4)
+  }
+  %sb1 = region.unview<E -> B>(%se0)
+  %w1 = region.escape(B -> world, %sb1, w)
+  %w2 = region.escape(P -> world, %st9, %w1)
+  %w3 = region.escape(Z -> world, %sz9, %w2)
+  %w4 = region.escape(N -> world, %sn9, %w3)
+  (%pf, %sf) = call txt_uno_a_uno<V, D>(xs, %i9, n, sep, out, %p9, %sd9)
+  return (%pf, %sf, %w4)
+}
+
+; --- Bytes y líneas -------------------------------------------------------------------------
+
+; Cuántas veces está el byte b en x[0..largo). Suma en 8 bits de 128 en 128 (no puede dar la
+; vuelta) y solo pasa a 64 el total de cada grupo.
+fn texto_cuenta<T>(x: slice<T, shr, u8<wrap>>, largo: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (n: u64<wrap>, sx': st<T>)
+{
+  %grupos = u64.shr<wrap>(largo, 7:u64<wrap>)
+  %n0 = fold<+, u64<wrap>>(0:u64<wrap>..%grupos, init = 0:u64<wrap>) |%g| {
+    %base = u64.shl<wrap>(%g, 7:u64<wrap>)
+    %c = fold<+, u8<wrap>>(0:u64<wrap>..128:u64<wrap>, init = 0:u8<wrap>) |%i| {
+      %p = u64.add<wrap>(%base, %i)
+      %es = u8.eq(x[%p], b)
+      %u = select(%es, 1:u8<wrap>, 0:u8<wrap>)
+      yield %u
+    }
+    %c64 = cast<u64<wrap>>(%c)
+    yield %c64
+  }
+  %hecho = u64.shl<wrap>(%grupos, 7:u64<wrap>)
+  %n = fold<+, u64<wrap>>(%hecho..largo, init = %n0) |%i| {
+    %es = u8.eq(x[%i], b)
+    %u = select(%es, 1:u64<wrap>, 0:u64<wrap>)
+    yield %u
+  }
+  return (%n, sx)
+}
+
+; Un bit por byte de x[p..p + 64): 1 si es b. El corte deja a la vista que son 64 y se comprueba una vez.
+fn txt_iguales<T>(x: slice<T, shr, u8<wrap>>, p: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (m: u64<wrap>, sx': st<T>)
+{
+  (%a, %o, %sa, %so) = region.split<T -> A, B>(x, p, sx)
+  (%v, %r, %sv, %sr) = region.split<B -> C, D>(%o, 64:u64<wrap>, %so)
+  %m = fold<bitor, u64<wrap>>(0:u64<wrap>..64:u64<wrap>, init = 0:u64<wrap>) |%i| {
+    %es = u8.eq(%v[%i], b)
+    %u = select(%es, 1:u64<wrap>, 0:u64<wrap>)
+    %bit = u64.shl<wrap>(%u, %i)
+    yield %bit
+  }
+  %so1 = region.join<C, D -> B>(%sv, %sr)
+  %sx1 = region.join<A, B -> T>(%sa, %so1)
+  return (%m, %sx1)
+}
+
+; La primera posición de b en x[desde..largo), o largo si no está. Primero mira ocho bytes, que es lo más
+; rápido cuando está cerca.
+fn texto_busca<T>(x: slice<T, shr, u8<wrap>>, desde: u64<wrap>, largo: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (p: u64<wrap>, sx': st<T>)
+{
+  %dentro = u64.lt(desde, largo)
+  (%p, %sx9) = gamma(%dentro, then = {
+    (%k, %s1) = call txt_busca8<T>(x, desde, b, sx)
+    %cerca = u64.lt(%k, 8:u64<wrap>)
+    (%p1, %s2) = gamma(%cerca, then = {
+      %pk = u64.add<wrap>(desde, %k)
+      %p0 = u64.min(%pk, largo)
+      yield (%p0, %s1)
+    }, else = {
+      %sigue = u64.add<wrap>(desde, 8:u64<wrap>)
+      (%p0, %s3) = call txt_busca64<T>(x, %sigue, largo, b, %s1)
+      yield (%p0, %s3)
+    })
+    yield (%p1, %s2)
+  }, else = {
+    yield (largo, sx)
+  })
+  return (%p, %sx9)
+}
+
+; Dónde está b en x[p..p + 8), contado desde p, u 8 si no está: el primer byte que se anula al compararlo.
+fn txt_busca8<T>(x: slice<T, shr, u8<wrap>>, p: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (k: u64<wrap>, sx': st<T>)
+{
+  %b64 = cast<u64<wrap>>(b)
+  %rep = u64.mul<wrap>(%b64, 72340172838076673:u64<wrap>)
+  (%w, %sx1) = call txt_u64<T>(x, p, sx)
+  %t = u64.xor(%w, %rep)
+  %m1 = u64.sub<wrap>(%t, 72340172838076673:u64<wrap>)
+  %nt = u64.xor(%t, 18446744073709551615:u64<wrap>)
+  %m2 = u64.and(%m1, %nt)
+  %m = u64.and(%m2, 9259542123273814144:u64<wrap>)
+  %bit = u64.ctz(%m)
+  %k = u64.shr<wrap>(%bit, 3:u64<wrap>)
+  return (%k, %sx1)
+}
+
+; Lo mismo que texto_busca de 64 en 64 bytes con una máscara: si está, el primer bit dice dónde, sin
+; buscarlo dentro. La cola, de ocho en ocho.
+fn txt_busca64<T>(x: slice<T, shr, u8<wrap>>, desde: u64<wrap>, largo: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (p: u64<wrap>, sx': st<T>)
+{
+  %hueco = u64.sub<sat>(largo, desde)
+  %bloques = u64.shr<wrap>(%hueco, 6:u64<wrap>)
+  (%q9, %m9, %sx1) = theta_while(max = %bloques, init = (desde, 0:u64<wrap>, sx)) |%j, (%q, %nadie, %s)| {
+    (%m, %s1) = call txt_iguales<T>(x, %q, b, %s)
+    %nada = u64.eq(%m, 0:u64<wrap>)
+    %qs = u64.add<wrap>(%q, 64:u64<wrap>)
+    %q1 = select(%nada, %qs, %q)
+    yield (continue = %nada, next_q = %q1, next_nadie = %m, next_s = %s1)
+  }
+  %esta = u64.ne(%m9, 0:u64<wrap>)
+  (%p, %sx9) = gamma(%esta, then = {
+    %k = u64.ctz(%m9)
+    %pk = u64.add<wrap>(%q9, %k)
+    yield (%pk, %sx1)
+  }, else = {
+    (%pc, %sc) = call txt_busca_cola<T>(x, %q9, largo, b, %sx1)
+    yield (%pc, %sc)
+  })
+  return (%p, %sx9)
+}
+
+; Lo mismo cuando quedan menos de 64 bytes.
+fn txt_busca_cola<T>(x: slice<T, shr, u8<wrap>>, desde: u64<wrap>, largo: u64<wrap>, b: u8<wrap>, sx: st<T>) -> (p: u64<wrap>, sx': st<T>)
+{
+  (%r9, %sx9) = theta_while(max = 9:u64<wrap>, init = (desde, sx)) |%j, (%q, %sq)| {
+    %dentro = u64.lt(%q, largo)
+    (%q1, %ninguno, %sq1) = gamma(%dentro, then = {
+      (%k, %sw) = call txt_busca8<T>(x, %q, b, %sq)
+      %qk = u64.add<wrap>(%q, %k)
+      %nada = u64.eq(%k, 8:u64<wrap>)
+      yield (%qk, %nada, %sw)
+    }, else = {
+      yield (%q, false, %sq)
+    })
+    yield (continue = %ninguno, next_q = %q1, next_sq = %sq1)
+  }
+  %p = u64.min(%r9, largo)
+  return (%p, %sx9)
+}
+
+; Una a una, cuando en out quedan pocas plazas.
+fn txt_apunta_justas<L>(m: u64<wrap>, cuantas: u64<wrap>, base: u64<wrap>, out: slice<L, mut, u64<wrap>>, sl: st<L>) -> (sl': st<L>)
+{
+  (%f9, %s9) = theta_while(max = cuantas, init = (m, sl)) |%r, (%f, %u)| {
+    %z = u64.ctz(%f)
+    %p = u64.add<wrap>(base, %z)
+    %u1 = store<L>(out, %r, %p, %u)
+    %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+    %f1 = u64.and(%f, %menos)
+    yield (continue = true, next_f = %f1, next_u = %u1)
+  }
+  return (%s9)
+}
+
+; Apunta en out[n..] las posiciones de los 64 bytes que empiezan en base, según su máscara. Devuelve
+; cuántas van. Guarda siempre FIJAS, luego hasta HASTA y luego de ocho en ocho: las que sobran las pisa
+; el grupo siguiente. Lo caro no es guardar de más, es que el procesador no acierte cuántas tocan.
+template txt_apuntador(FIJAS, HASTA) {
+fn result<L>(m: u64<wrap>, base: u64<wrap>, out: slice<L, mut, u64<wrap>>, n: u64<wrap>, sl: st<L>) -> (n': u64<wrap>, sl': st<L>)
+{
+  %cuantos = u64.popcount(m)
+  %n1 = u64.add<wrap>(n, %cuantos)
+  (%h, %oh, %sa, %sb) = region.split<L -> LA, LB>(out, n, sl)
+  %sitio = slice.len(%oh)
+  ; Las plazas que toca la última ronda.
+  %l1 = u64.sub<wrap>(71:u64<wrap>, HASTA:u64<wrap>)
+  %l8 = u64.and(%l1, 120:u64<wrap>)
+  %plazas = u64.add<wrap>(%l8, HASTA:u64<wrap>)
+  %cabe = u64.ge(%sitio, %plazas)
+  %sb1 = gamma(%cabe, then = {
+    ; Con esas plazas a la vista no hay que mirar en cada una si cabe.
+    (%o, %oq, %sc, %sd) = region.split<LB -> LC, LD>(%oh, %plazas, %sb)
+    (%fa, %sca) = theta_while(max = FIJAS:u64<wrap>, init = (m, %sc)) |%k, (%f, %v)| {
+      %z = u64.ctz(%f)
+      %p = u64.add<wrap>(base, %z)
+      %rk = u64.add<wrap>(0:u64<wrap>, %k)
+      %v1 = store<LC>(%o, %rk, %p, %v)
+      %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+      %f1 = u64.and(%f, %menos)
+      yield (continue = true, next_f = %f1, next_v = %v1)
+    }
+    %mas = u64.gt(%cuantos, FIJAS:u64<wrap>)
+    %sc9 = gamma(%mas, then = {
+      %medio = u64.sub<wrap>(HASTA:u64<wrap>, FIJAS:u64<wrap>)
+      (%fb, %scb) = theta_while(max = %medio, init = (%fa, %sca)) |%k, (%f, %v)| {
+        %z = u64.ctz(%f)
+        %p = u64.add<wrap>(base, %z)
+        %rk = u64.add<wrap>(FIJAS:u64<wrap>, %k)
+        %v1 = store<LC>(%o, %rk, %p, %v)
+        %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+        %f1 = u64.and(%f, %menos)
+        yield (continue = true, next_f = %f1, next_v = %v1)
+      }
+      %faltan = u64.sub<sat>(%cuantos, HASTA:u64<wrap>)
+      %f7 = u64.add<wrap>(%faltan, 7:u64<wrap>)
+      %rondas = u64.shr<wrap>(%f7, 3:u64<wrap>)
+      (%fc, %scc) = theta_while(max = %rondas, init = (%fb, %scb)) |%r, (%f0, %u)| {
+        %r8 = u64.shl<wrap>(%r, 3:u64<wrap>)
+        %r16 = u64.add<wrap>(%r8, HASTA:u64<wrap>)
+        (%fk, %uk) = theta_while(max = 8:u64<wrap>, init = (%f0, %u)) |%k, (%f, %v)| {
+          %z = u64.ctz(%f)
+          %p = u64.add<wrap>(base, %z)
+          %rk = u64.add<wrap>(%r16, %k)
+          %v1 = store<LC>(%o, %rk, %p, %v)
+          %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+          %f1 = u64.and(%f, %menos)
+          yield (continue = true, next_f = %f1, next_v = %v1)
+        }
+        yield (continue = true, next_f0 = %fk, next_u = %uk)
+      }
+      yield %scc
+    }, else = {
+      yield %sca
+    })
+    %sb9 = region.join<LC, LD -> LB>(%sc9, %sd)
+    yield %sb9
+  }, else = {
+    %sb9 = call txt_apunta_justas<LB>(m, %cuantos, base, %oh, %sb)
+    yield %sb9
+  })
+  %t1 = region.join<LA, LB -> L>(%sa, %sb1)
+  return (%n1, %t1)
+}
+}
+specialize txt_apunta_1 = txt_apuntador(autotune(3, 2, 4), autotune(7, 6, 8, 12, 16))
+specialize txt_apunta_2 = txt_apuntador(autotune(6, 5, 7, 8), autotune(10, 12, 16))
+specialize txt_apunta_3 = txt_apuntador(autotune(10, 8, 9, 12), autotune(14, 16, 20))
+specialize txt_apunta_4 = txt_apuntador(autotune(16, 12, 14, 20), autotune(24, 28, 32))
+specialize txt_apunta_5 = txt_apuntador(24, 32)
+
+; Las posiciones de b en los grupos de 64 bytes de x desde el desde, detrás de las van que ya hay en
+; out. Cada tramo elige forma por las que hubo en el anterior, contadas por cada 64 grupos: por debajo
+; de D1 se pregunta en cada grupo si hay alguna, y desde ahí una forma que guarda cada vez más.
+template txt_por_tramos(D1, D2, D3, D4, D5, TRAMO, TOPE) {
+fn result<T, L>(x: slice<T, shr, u8<wrap>>, grupos: u64<wrap>, desde: u64<wrap>, b: u8<wrap>, out: slice<L, mut, u64<wrap>>, van: u64<wrap>, sx: st<T>, sl: st<L>) -> (n: u64<wrap>, sx': st<T>, sl': st<L>)
+where disjoint(T, L)
+{
+  %max = u64.sub<sat>(grupos, desde)
+  (%n9, %h9, %d9, %w9, %a9, %sx1, %sl1) = theta_while(max = %max, init = (van, desde, van, desde, desde, sx, sl)) |%g, (%n, %hechos, %antes, %tramo, %ancho, %s, %t)| {
+    ; Cuántas por cada 64 grupos hubo en el tramo anterior.
+    %van64 = u64.shl<wrap>(%antes, 6:u64<wrap>)
+    %tope1 = u64.mul<wrap>(%tramo, D1:u64<wrap>)
+    %tope2 = u64.mul<wrap>(%tramo, D2:u64<wrap>)
+    %tope3 = u64.mul<wrap>(%tramo, D3:u64<wrap>)
+    %tope4 = u64.mul<wrap>(%tramo, D4:u64<wrap>)
+    %tope5 = u64.mul<wrap>(%tramo, D5:u64<wrap>)
+    %pocas = u64.lt(%van64, %tope1)
+    %doble = u64.shl<wrap>(%ancho, 1:u64<wrap>)
+    %crece = u64.min(%doble, TOPE:u64<wrap>)
+    %ancho1 = select(%pocas, %crece, TRAMO:u64<wrap>)
+    %quedan = u64.sub<wrap>(grupos, %hechos)
+    %cuantos = u64.min(%quedan, %ancho1)
+    (%n1, %s1, %t1) = gamma(%pocas, then = {
+      (%n7, %s7, %t7) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%n, %s, %t)| {
+        %bk = u64.add<wrap>(%hechos, %k)
+        %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+        (%m, %s1) = call txt_iguales<T>(x, %base, b, %s)
+        %alguno = u64.ne(%m, 0:u64<wrap>)
+        (%n2, %t2) = gamma(%alguno, then = {
+          %cuantos = u64.popcount(%m)
+          %n1 = u64.add<wrap>(%n, %cuantos)
+          (%h, %oh, %sa, %sb) = region.split<L -> LA, LB>(out, %n, %t)
+          %sitio = slice.len(%oh)
+          %cabe = u64.ge(%sitio, 64:u64<wrap>)
+          %sb1 = gamma(%cabe, then = {
+            ; Con 64 plazas a la vista no hay que mirar en cada una si cabe.
+            (%o, %oq, %sc, %sd) = region.split<LB -> LC, LD>(%oh, 64:u64<wrap>, %sb)
+            (%fa, %sca) = theta_while(max = 4:u64<wrap>, init = (%m, %sc)) |%k, (%f, %v)| {
+              %z = u64.ctz(%f)
+              %p = u64.add<wrap>(%base, %z)
+              %rk = u64.add<wrap>(0:u64<wrap>, %k)
+              %v1 = store<LC>(%o, %rk, %p, %v)
+              %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+              %f1 = u64.and(%f, %menos)
+              yield (continue = true, next_f = %f1, next_v = %v1)
+            }
+            %mas = u64.gt(%cuantos, 4:u64<wrap>)
+            %sc9 = gamma(%mas, then = {
+              (%fb, %scb) = theta_while(max = 12:u64<wrap>, init = (%fa, %sca)) |%k, (%f, %v)| {
+                %z = u64.ctz(%f)
+                %p = u64.add<wrap>(%base, %z)
+                %rk = u64.add<wrap>(4:u64<wrap>, %k)
+                %v1 = store<LC>(%o, %rk, %p, %v)
+                %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+                %f1 = u64.and(%f, %menos)
+                yield (continue = true, next_f = %f1, next_v = %v1)
+              }
+              %faltan = u64.sub<sat>(%cuantos, 16:u64<wrap>)
+              %f7 = u64.add<wrap>(%faltan, 7:u64<wrap>)
+              %rondas = u64.shr<wrap>(%f7, 3:u64<wrap>)
+              (%fc, %scc) = theta_while(max = %rondas, init = (%fb, %scb)) |%r, (%f0, %u)| {
+                %r8 = u64.shl<wrap>(%r, 3:u64<wrap>)
+                %r16 = u64.add<wrap>(%r8, 16:u64<wrap>)
+                (%fk, %uk) = theta_while(max = 8:u64<wrap>, init = (%f0, %u)) |%k, (%f, %v)| {
+                  %z = u64.ctz(%f)
+                  %p = u64.add<wrap>(%base, %z)
+                  %rk = u64.add<wrap>(%r16, %k)
+                  %v1 = store<LC>(%o, %rk, %p, %v)
+                  %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+                  %f1 = u64.and(%f, %menos)
+                  yield (continue = true, next_f = %f1, next_v = %v1)
+                }
+                yield (continue = true, next_f0 = %fk, next_u = %uk)
+              }
+              yield %scc
+            }, else = {
+              yield %sca
+            })
+            %sb9 = region.join<LC, LD -> LB>(%sc9, %sd)
+            yield %sb9
+          }, else = {
+            (%f9, %sb9) = theta_while(max = %cuantos, init = (%m, %sb)) |%r, (%f, %u)| {
+              %z = u64.ctz(%f)
+              %p = u64.add<wrap>(%base, %z)
+              %u1 = store<LB>(%oh, %r, %p, %u)
+              %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+              %f1 = u64.and(%f, %menos)
+              yield (continue = true, next_f = %f1, next_u = %u1)
+            }
+            yield %sb9
+          })
+          %t1 = region.join<LA, LB -> L>(%sa, %sb1)
+          yield (%n1, %t1)
+        }, else = {
+          yield (%n, %t)
+        })
+        yield (continue = true, next_n = %n2, next_s = %s1, next_t = %t2)
+      }
+      yield (%n7, %s7, %t7)
+    }, else = {
+      %es0 = u64.lt(%van64, %tope2)
+      (%n40, %s40, %t40) = gamma(%es0, then = {
+        (%n20, %s20, %t20) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%nk, %sk, %tk)| {
+          %bk = u64.add<wrap>(%hechos, %k)
+          %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+          (%m, %sk1) = call txt_iguales<T>(x, %base, b, %sk)
+          (%nk1, %tk1) = call txt_apunta_1<L>(%m, %base, out, %nk, %tk)
+          yield (continue = true, next_nk = %nk1, next_sk = %sk1, next_tk = %tk1)
+        }
+        yield (%n20, %s20, %t20)
+      }, else = {
+        %es1 = u64.lt(%van64, %tope3)
+        (%n41, %s41, %t41) = gamma(%es1, then = {
+          (%n21, %s21, %t21) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%nk, %sk, %tk)| {
+            %bk = u64.add<wrap>(%hechos, %k)
+            %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+            (%m, %sk1) = call txt_iguales<T>(x, %base, b, %sk)
+            (%nk1, %tk1) = call txt_apunta_2<L>(%m, %base, out, %nk, %tk)
+            yield (continue = true, next_nk = %nk1, next_sk = %sk1, next_tk = %tk1)
+          }
+          yield (%n21, %s21, %t21)
+        }, else = {
+          %es2 = u64.lt(%van64, %tope4)
+          (%n42, %s42, %t42) = gamma(%es2, then = {
+            (%n22, %s22, %t22) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%nk, %sk, %tk)| {
+              %bk = u64.add<wrap>(%hechos, %k)
+              %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+              (%m, %sk1) = call txt_iguales<T>(x, %base, b, %sk)
+              (%nk1, %tk1) = call txt_apunta_3<L>(%m, %base, out, %nk, %tk)
+              yield (continue = true, next_nk = %nk1, next_sk = %sk1, next_tk = %tk1)
+            }
+            yield (%n22, %s22, %t22)
+          }, else = {
+            %es3 = u64.lt(%van64, %tope5)
+            (%n43, %s43, %t43) = gamma(%es3, then = {
+              (%n23, %s23, %t23) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%nk, %sk, %tk)| {
+                %bk = u64.add<wrap>(%hechos, %k)
+                %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+                (%m, %sk1) = call txt_iguales<T>(x, %base, b, %sk)
+                (%nk1, %tk1) = call txt_apunta_4<L>(%m, %base, out, %nk, %tk)
+                yield (continue = true, next_nk = %nk1, next_sk = %sk1, next_tk = %tk1)
+              }
+              yield (%n23, %s23, %t23)
+            }, else = {
+              (%n24, %s24, %t24) = theta_while(max = %cuantos, init = (%n, %s, %t)) |%k, (%nk, %sk, %tk)| {
+                %bk = u64.add<wrap>(%hechos, %k)
+                %base = u64.shl<wrap>(%bk, 6:u64<wrap>)
+                (%m, %sk1) = call txt_iguales<T>(x, %base, b, %sk)
+                (%nk1, %tk1) = call txt_apunta_5<L>(%m, %base, out, %nk, %tk)
+                yield (continue = true, next_nk = %nk1, next_sk = %sk1, next_tk = %tk1)
+              }
+              yield (%n24, %s24, %t24)
+            })
+            yield (%n43, %s43, %t43)
+          })
+          yield (%n42, %s42, %t42)
+        })
+        yield (%n41, %s41, %t41)
+      })
+      yield (%n40, %s40, %t40)
+    })
+    %nuevas = u64.sub<wrap>(%n1, %n)
+    %h1 = u64.add<wrap>(%hechos, %cuantos)
+    %sigue = u64.lt(%h1, grupos)
+    yield (continue = %sigue, next_n = %n1, next_hechos = %h1, next_antes = %nuevas, next_tramo = %cuantos, next_ancho = %ancho1, next_s = %s1, next_t = %t1)
+  }
+  return (%n9, %sx1, %sl1)
+}
+}
+specialize txt_posiciones_tramos = txt_por_tramos(
+  autotune(10, 6, 14, 20, 30), autotune(144, 110, 180, 220), autotune(300, 240, 360, 420), autotune(560, 460, 660), autotune(1000, 800, 1300),
+  autotune(64, 16, 32, 128), autotune(256, 64, 1024))
+
+; Las posiciones de b en x, en orden. Atrapa si no caben en out. La máscara de cada 64 bytes dice cuántas
+; hay y dónde. Los primeros 512 bytes dicen cómo seguir, y el final se mira como los últimos 64 bytes.
+fn texto_posiciones<T, L>(x: slice<T, shr, u8<wrap>>, b: u8<wrap>, out: slice<L, mut, u64<wrap>>, sx: st<T>, sl: st<L>) -> (n: u64<wrap>, sx': st<T>, sl': st<L>)
+where disjoint(T, L)
+{
+  %largo = slice.len(x)
+  %grupos = u64.shr<wrap>(%largo, 6:u64<wrap>)
+  %primeros = u64.min(%grupos, 8:u64<wrap>)
+  (%na, %sxa, %sla) = theta_while(max = %primeros, init = (0:u64<wrap>, sx, sl)) |%g, (%n, %s, %t)| {
+    %base = u64.shl<wrap>(%g, 6:u64<wrap>)
+    (%m, %s1) = call txt_iguales<T>(x, %base, b, %s)
+    %alguno = u64.ne(%m, 0:u64<wrap>)
+    (%n2, %t2) = gamma(%alguno, then = {
+      %cuantos = u64.popcount(%m)
+      %n1 = u64.add<wrap>(%n, %cuantos)
+      (%h, %oh, %sa, %sb) = region.split<L -> LA, LB>(out, %n, %t)
+      %sitio = slice.len(%oh)
+      %cabe = u64.ge(%sitio, 64:u64<wrap>)
+      %sb1 = gamma(%cabe, then = {
+        ; Con 64 plazas a la vista no hay que mirar en cada una si cabe.
+        (%o, %oq, %sc, %sd) = region.split<LB -> LC, LD>(%oh, 64:u64<wrap>, %sb)
+        (%fa, %sca) = theta_while(max = 4:u64<wrap>, init = (%m, %sc)) |%k, (%f, %v)| {
+          %z = u64.ctz(%f)
+          %p = u64.add<wrap>(%base, %z)
+          %rk = u64.add<wrap>(0:u64<wrap>, %k)
+          %v1 = store<LC>(%o, %rk, %p, %v)
+          %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+          %f1 = u64.and(%f, %menos)
+          yield (continue = true, next_f = %f1, next_v = %v1)
+        }
+        %mas = u64.gt(%cuantos, 4:u64<wrap>)
+        %sc9 = gamma(%mas, then = {
+          (%fb, %scb) = theta_while(max = 12:u64<wrap>, init = (%fa, %sca)) |%k, (%f, %v)| {
+            %z = u64.ctz(%f)
+            %p = u64.add<wrap>(%base, %z)
+            %rk = u64.add<wrap>(4:u64<wrap>, %k)
+            %v1 = store<LC>(%o, %rk, %p, %v)
+            %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+            %f1 = u64.and(%f, %menos)
+            yield (continue = true, next_f = %f1, next_v = %v1)
+          }
+          %faltan = u64.sub<sat>(%cuantos, 16:u64<wrap>)
+          %f7 = u64.add<wrap>(%faltan, 7:u64<wrap>)
+          %rondas = u64.shr<wrap>(%f7, 3:u64<wrap>)
+          (%fc, %scc) = theta_while(max = %rondas, init = (%fb, %scb)) |%r, (%f0, %u)| {
+            %r8 = u64.shl<wrap>(%r, 3:u64<wrap>)
+            %r16 = u64.add<wrap>(%r8, 16:u64<wrap>)
+            (%fk, %uk) = theta_while(max = 8:u64<wrap>, init = (%f0, %u)) |%k, (%f, %v)| {
+              %z = u64.ctz(%f)
+              %p = u64.add<wrap>(%base, %z)
+              %rk = u64.add<wrap>(%r16, %k)
+              %v1 = store<LC>(%o, %rk, %p, %v)
+              %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+              %f1 = u64.and(%f, %menos)
+              yield (continue = true, next_f = %f1, next_v = %v1)
+            }
+            yield (continue = true, next_f0 = %fk, next_u = %uk)
+          }
+          yield %scc
+        }, else = {
+          yield %sca
+        })
+        %sb9 = region.join<LC, LD -> LB>(%sc9, %sd)
+        yield %sb9
+      }, else = {
+        (%f9, %sb9) = theta_while(max = %cuantos, init = (%m, %sb)) |%r, (%f, %u)| {
+          %z = u64.ctz(%f)
+          %p = u64.add<wrap>(%base, %z)
+          %u1 = store<LB>(%oh, %r, %p, %u)
+          %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+          %f1 = u64.and(%f, %menos)
+          yield (continue = true, next_f = %f1, next_u = %u1)
+        }
+        yield %sb9
+      })
+      %t1 = region.join<LA, LB -> L>(%sa, %sb1)
+      yield (%n1, %t1)
+    }, else = {
+      yield (%n, %t)
+    })
+    yield (continue = true, next_n = %n2, next_s = %s1, next_t = %t2)
+  }
+  %mas = u64.gt(%grupos, 8:u64<wrap>)
+  (%n9, %sx1, %sl1) = gamma(%mas, then = {
+    (%nb, %sxb, %slb) = call txt_posiciones_tramos<T, L>(x, %grupos, 8:u64<wrap>, b, out, %na, %sxa, %sla)
+    yield (%nb, %sxb, %slb)
+  }, else = {
+    yield (%na, %sxa, %sla)
+  })
+  %hecho = u64.shl<wrap>(%grupos, 6:u64<wrap>)
+  %resto = u64.sub<wrap>(%largo, %hecho)
+  %lleno = u64.ge(%largo, 64:u64<wrap>)
+  %otro = select(%lleno, %resto, 0:u64<wrap>)
+  %solapa = u64.ne(%otro, 0:u64<wrap>)
+  (%n2, %sx2, %sl2) = gamma(%solapa, then = {
+    %n = u64.add<wrap>(%n9, 0:u64<wrap>)
+    %base = u64.sub<wrap>(%largo, 64:u64<wrap>)
+    (%mt, %s1) = call txt_iguales<T>(x, %base, b, %sx1)
+    %vistos = u64.sub<wrap>(%hecho, %base)
+    %mv = u64.shr<wrap>(%mt, %vistos)
+    %m = u64.shl<wrap>(%mv, %vistos)
+    %alguno = u64.ne(%m, 0:u64<wrap>)
+    (%n2, %t2) = gamma(%alguno, then = {
+      %cuantos = u64.popcount(%m)
+      %n1 = u64.add<wrap>(%n, %cuantos)
+      (%h, %oh, %sa, %sb) = region.split<L -> LA, LB>(out, %n, %sl1)
+      %sitio = slice.len(%oh)
+      %cabe = u64.ge(%sitio, 64:u64<wrap>)
+      %sb1 = gamma(%cabe, then = {
+        ; Con 64 plazas a la vista no hay que mirar en cada una si cabe.
+        (%o, %oq, %sc, %sd) = region.split<LB -> LC, LD>(%oh, 64:u64<wrap>, %sb)
+        (%fa, %sca) = theta_while(max = 4:u64<wrap>, init = (%m, %sc)) |%k, (%f, %v)| {
+          %z = u64.ctz(%f)
+          %p = u64.add<wrap>(%base, %z)
+          %rk = u64.add<wrap>(0:u64<wrap>, %k)
+          %v1 = store<LC>(%o, %rk, %p, %v)
+          %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+          %f1 = u64.and(%f, %menos)
+          yield (continue = true, next_f = %f1, next_v = %v1)
+        }
+        %mas = u64.gt(%cuantos, 4:u64<wrap>)
+        %sc9 = gamma(%mas, then = {
+          (%fb, %scb) = theta_while(max = 12:u64<wrap>, init = (%fa, %sca)) |%k, (%f, %v)| {
+            %z = u64.ctz(%f)
+            %p = u64.add<wrap>(%base, %z)
+            %rk = u64.add<wrap>(4:u64<wrap>, %k)
+            %v1 = store<LC>(%o, %rk, %p, %v)
+            %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+            %f1 = u64.and(%f, %menos)
+            yield (continue = true, next_f = %f1, next_v = %v1)
+          }
+          %faltan = u64.sub<sat>(%cuantos, 16:u64<wrap>)
+          %f7 = u64.add<wrap>(%faltan, 7:u64<wrap>)
+          %rondas = u64.shr<wrap>(%f7, 3:u64<wrap>)
+          (%fc, %scc) = theta_while(max = %rondas, init = (%fb, %scb)) |%r, (%f0, %u)| {
+            %r8 = u64.shl<wrap>(%r, 3:u64<wrap>)
+            %r16 = u64.add<wrap>(%r8, 16:u64<wrap>)
+            (%fk, %uk) = theta_while(max = 8:u64<wrap>, init = (%f0, %u)) |%k, (%f, %v)| {
+              %z = u64.ctz(%f)
+              %p = u64.add<wrap>(%base, %z)
+              %rk = u64.add<wrap>(%r16, %k)
+              %v1 = store<LC>(%o, %rk, %p, %v)
+              %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+              %f1 = u64.and(%f, %menos)
+              yield (continue = true, next_f = %f1, next_v = %v1)
+            }
+            yield (continue = true, next_f0 = %fk, next_u = %uk)
+          }
+          yield %scc
+        }, else = {
+          yield %sca
+        })
+        %sb9 = region.join<LC, LD -> LB>(%sc9, %sd)
+        yield %sb9
+      }, else = {
+        (%f9, %sb9) = theta_while(max = %cuantos, init = (%m, %sb)) |%r, (%f, %u)| {
+          %z = u64.ctz(%f)
+          %p = u64.add<wrap>(%base, %z)
+          %u1 = store<LB>(%oh, %r, %p, %u)
+          %menos = u64.sub<wrap>(%f, 1:u64<wrap>)
+          %f1 = u64.and(%f, %menos)
+          yield (continue = true, next_f = %f1, next_u = %u1)
+        }
+        yield %sb9
+      })
+      %t1 = region.join<LA, LB -> L>(%sa, %sb1)
+      yield (%n1, %t1)
+    }, else = {
+      yield (%n, %sl1)
+    })
+    yield (%n2, %s1, %t2)
+  }, else = {
+    (%nc, %sxc, %slc) = theta_while(max = %resto, init = (%n9, %sx1, %sl1)) |%p, (%n, %s, %t)| {
+      (%c, %s1) = load<T>(x, %p, %s)
+      %es = u8.eq(%c, b)
+      %t1 = gamma(%es, then = {
+        %u = store<L>(out, %n, %p, %t)
+        yield %u
+      }, else = {
+        yield %t
+      })
+      %uno = select(%es, 1:u64<wrap>, 0:u64<wrap>)
+      %n1 = u64.add<wrap>(%n, %uno)
+      yield (continue = true, next_n = %n1, next_s = %s1, next_t = %t1)
+    }
+    yield (%nc, %sxc, %slc)
+  })
+  return (%n2, %sx2, %sl2)
+}

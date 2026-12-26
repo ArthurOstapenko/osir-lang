@@ -1,0 +1,29 @@
+module example.motion v1
+schedule move { hoist(scalars) sink(scalars) rematerialize(scalars) }
+fn shift(a: u64<wrap>, b: u64<wrap>, n: u64<wrap>, flag: bool) -> (r: u64<wrap>)
+{
+  %bias = u64.add<wrap>(a, b)
+  %scale = u64.mul<wrap>(a, b)
+  %seed = gamma(flag, then = {
+    %v = u64.add<wrap>(%bias, %scale)
+    yield %v
+  }, else = { yield %scale })
+  %end = theta_while(max = n, init = %seed) |%i, %x| {
+    %step = u64.sub<wrap>(a, b)
+    %r = u64.add<wrap>(%x, %step)
+    yield (continue = true, next_acc = %r)
+  }
+  return (%end)
+}
+optimize shift using move
+
+schedule rows { parallel(4) partition(8) group(64) batch(8192) }
+fn generate<O>(y: slice<O, mut, u64<wrap>>, sy: st<O>) -> (sy': st<O>)
+{
+  %out = par_for<O>(out = (y, sy)) |%j| {
+    %v = u64.mul<wrap>(%j, 3:u64<wrap>)
+    yield %v
+  }
+  return (%out)
+}
+optimize generate using rows

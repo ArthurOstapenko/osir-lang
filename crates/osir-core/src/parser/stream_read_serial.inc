@@ -1,0 +1,32 @@
+    (%err, %sx9, %sy9, %w9) = theta_while(max = %n, init = (0:u32<wrap>, %sxa, %sya, %ws)) |%k, (%e, %ix, %oy, %ww)| {
+      %off = u64.mul<wrap>(%k, @block:u64<wrap>)
+      %left = u64.sub<wrap>(%n, %off)
+      %want = u64.min(%left, @block:u64<wrap>)
+      (%input, %unused, %si, %su) = region.split<IA -> Input,Unused>(%xa, %want, %ix)
+      (%got, %er, %si1, %w1) = io.read(src, %input, %off, %si, %ww)
+      %read_ok = u32.eq(%er, 0:u32<wrap>)
+      %complete = u64.eq(%got, %want)
+      %ready = bool.and(%read_ok, %complete)
+      (%status, %si2, %oy2, %w2) = gamma(%ready, then = {
+        (%len, %sx, %sy, %wc) = call @name_chunk<Input,OA>(%input, %ya, %off, @args %si1, %oy, %w1)
+        %fits = u64.le(%len, %ca)
+        (%res, %sy1, %we) = gamma(%fits, then = {
+          (%part, %rest, %sp, %sr) = region.split<OA -> P,R>(%ya, %len, %sy)
+          (%written, %ew, %sp1, %wo) = io.write(fd, %part, %sp, %wc)
+          %s = region.join<P,R -> OA>(%sp1, %sr)
+          yield (%ew, %s, %wo)
+        }, else = { yield (1:u32<wrap>, %sy, %wc) })
+        yield (%res, %sx, %sy1, %we)
+      }, else = {
+        %rc = select(%read_ok, 1:u32<wrap>, %er)
+        yield (%rc, %si1, %oy, %w1)
+      })
+      %ix2 = region.join<Input,Unused -> IA>(%si2, %su)
+      %success = u32.eq(%status, 0:u32<wrap>)
+      %more = u64.gt(%left, @block:u64<wrap>)
+      %go = bool.and(%success, %more)
+      yield (continue = %go, next_e = %status, next_ix = %ix2, next_oy = %oy2, next_ww = %w2)
+    }
+    %wi = region.escape(IA -> world, %sx9, %w9)
+    %wo = region.escape(OA -> world, %sy9, %wi)
+    yield (%err, %wo)

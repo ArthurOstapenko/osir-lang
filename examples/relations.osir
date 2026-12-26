@@ -1,0 +1,13 @@
+module example.relations v1
+; Evidence about the statement: it names quantities, not steps of this program.
+quantities left : f64 {
+  %boxes = quantity(boxes, box)
+  %rate = quantity(rate, pen / box)
+  %sold = quantity(sold, pen)
+  %total = step(mul, %boxes, %rate)
+  %left = step(sub, %total, %sold)
+  relation(likely(groups(%boxes, %rate), 0.8, total(%boxes, %rate), 0.1, unknown, 0.1))
+  relation(likely(remaining(%rate, %sold), 0.6, remaining(%sold, %rate), 0.1, total(%rate, %sold), 0.3))
+  confidence(0.5)
+  output(%left, pen)
+}

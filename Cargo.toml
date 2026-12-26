@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/osir-core",
+    "crates/osir-verify",
+    "crates/osir-opt",
+    "crates/osir-eval",
+    "crates/osir-run",
+    "crates/osir-plan",
+    "crates/osir-llvm",
+    "crates/osir-import-llvm",
+    "crates/osir-bindings",
+    "crates/osir-ext-tensor",
+    "crates/osirc",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0 WITH LLVM-exception"

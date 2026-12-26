@@ -1,0 +1,9 @@
+module example.panels v1
+tensor plain = contract_tensor(specialize(256,256), frozen prepare(tile=16))
+schedule matrix { reuse(invariant) }
+schedule parts { reuse(tiles) }
+tensor cached using matrix = contract_tensor(specialize(256,256), frozen prepare(tile=16))
+tensor tiled using parts = contract_tensor(specialize(256,256), frozen prepare(tile=16))
+workload edits { rows(256,256,256,256) prefix_rows(255) changed_rows(1.0) }
+schedule choose { autotune(algorithms(matrix,parts),workload(edits)) }
+tensor tuned using choose = contract_tensor(specialize(256,256), frozen prepare(tile=16))

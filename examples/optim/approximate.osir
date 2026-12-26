@@ -1,0 +1,9 @@
+module example.approximate v1
+; The same model with its exact attention, with a window and with a search that
+; only accepts the window if the author's data stays within the quality limits.
+; osirc plan --recipes=lib/optim/approximate.osirlib,examples/optim/approximate.osirlib examples/optim/approximate.osir
+tensor project = contract_tensor(specialize(64, 64), f32)
+stage layer(x) = add(x, attention(project(x), project(x), project(x)))
+pipeline exact = graph(64) { a = layer(x) y = layer(a) output(y) }
+pipeline local using near = graph(64) { a = layer(x) y = layer(a) output(y) }
+pipeline measured using search = graph(64) { a = layer(x) y = layer(a) output(y) }

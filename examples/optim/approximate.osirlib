@@ -1,0 +1,25 @@
+; What this model may change. The library brings the algorithms; the widths and
+; the limits belong to the model.
+specialize window_16 = window_attention(1,1,64,16,16)
+specialize window_64 = window_attention(1,1,64,64,64)
+specialize linear_64 = linear_attention(64)
+operation near16(q: 64, k: 64, v: 64) -> 64 = window_16
+operation near64(q: 64, k: 64, v: 64) -> 64 = window_64
+operation linear(q: 64, k: 64, v: 64) -> 64 = linear_64
+
+approximate narrow = attention(q,k,v) -> near16(q,k,v)
+approximate wide = attention(q,k,v) -> near64(q,k,v)
+approximate kernel = attention(q,k,v) -> linear(q,k,v)
+
+schedule near { substitute(narrow, first(1)) }
+schedule narrow_all { substitute(narrow) }
+schedule wide_all { substitute(wide) }
+schedule linear_all { substitute(kernel) }
+
+workload documents { rows(128,256) }
+strategy search {
+    explore(near,narrow_all,wide_all,linear_all)
+    workload(documents)
+    cost(median)
+    verify(relative(0.05),worst_row(0.2))
+}

@@ -1,0 +1,57 @@
+{
+  "osir_package": 1,
+  "name": "osir-llm-neural",
+  "version": "1.0.0",
+  "description": "osir-llm que lee los prompts de Qwen3.5 en el Neural Engine de un Mac: más deprisa, con otros bits (osirc install ploybot-ai/osir-lang/engine/neural)",
+  "programs": [
+    {
+      "name": "osir-llm-neural",
+      "osir": [
+        "../../lib/texto/json.osir",
+        "../../lib/texto/unicode.osir",
+        "../../lib/texto/tokens.osir",
+        "../../lib/llm/plantilla.osir",
+        "../../lib/red/http.osir",
+        "../../lib/llm/api.osir",
+        "../../lib/llm/gemv.osir",
+        "../../lib/llm/gguf.osir",
+        "../../lib/llm/gguf_matriz.osir",
+        "../../lib/llm/decode.osir",
+        "../../lib/llm/qwen35.osir",
+        "../../lib/llm/edicion.osir",
+        "../../lib/llm/qwen4.osir",
+        "../../lib/llm/bloque.osir",
+        "../../lib/llm/gemv_e16.osir",
+        "../../lib/llm/pasada.osir",
+        "../../lib/llm/paso_qwen35.osir",
+        "../../lib/llm/delta_bloques.osir",
+        "../../lib/llm/atencion_bloques.osir",
+        "../../lib/llm/paso_neural.osir",
+        "../../lib/llm/coreml.osir",
+        "../../lib/llm/paso_qwen4.osir",
+        "../../lib/llm/paso_glimmer.osir",
+        "../../lib/llm/paso_dflash.osir",
+        "../../lib/llm/borrador.osir",
+        "../../lib/llm/elige.osir",
+        "../../lib/llm/vuelta.osir",
+        "../../lib/llm/pesos.osir",
+        "../../lib/llm/gguf_lee.osir",
+        "../../lib/llm/safetensors_lee.osir",
+        "../../lib/llm/pesos_lee.osir",
+        "../../lib/llm/cuantiza.osir",
+        "../../lib/llm/calculadora.osir",
+        "../../lib/llm/parche.osir",
+        "../../lib/llm/paginas.osir",
+        "../../lib/llm/servidor.osir",
+        "../../lib/llm/servidor_qwen4.osir",
+        "../../lib/llm/onnx_lee.osir",
+        "../../lib/llm/modelos.osir"
+      ],
+      "overrides": [
+        "../../lib/llm/servidor_neural.osir"
+      ],
+      "threads": "auto",
+      "target": "auto"
+    }
+  ]
+}

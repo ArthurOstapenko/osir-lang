@@ -1,0 +1,18 @@
+module rolling.hash v1
+
+; Huella secuencial de una entrada: h = (h * 31 + x[i]) mod 65521, desde h = 1.
+; Cada paso necesita el anterior, así que no admite bloques ni hilos. Es el caso
+; contrario a `vector_search.osir` para medir `osirc run` (spec/run.md).
+
+fn rolling_hash<R_x>(x: slice<R_x, shr, u32<wrap>>) -> (h: u64<wrap>)
+{
+  %n = slice.len(x)
+  %h = theta_while(max = %n, init = 1:u64<wrap>) |%i, %acc| {
+    %m = u64.mul<wrap>(%acc, 31:u64<wrap>)
+    %v = cast<u64<wrap>>(x[%i])
+    %s = u64.add<wrap>(%m, %v)
+    %r = u64.rem<wrap>(%s, 65521:u64<wrap>)
+    yield (continue = true, next_acc = %r)
+  }
+  return (%h)
+}

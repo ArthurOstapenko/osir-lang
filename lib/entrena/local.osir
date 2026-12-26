@@ -1,0 +1,162 @@
+module osir.entrena.local v1
+
+; Pasos locales (DiLoCo, arxiv.org/abs/2311.08105): G trabajadores, cada uno con sus pesos y su Adam,
+; dan H pasos por su cuenta y solo entonces se juntan. Así la red se usa una vez cada H pasos.
+;
+; Para que no dependa del reparto, un trabajador no es un equipo sino un grupo fijo de c = K/G trozos
+; seguidos del lote, alineado: es una rama del árbol de lib/entrena/arbol.osir, y su gradiente sale con
+; los mismos bits lo calcule quien lo calcule. Un equipo hace los trabajadores enteros que le tocan.
+;
+; Al juntarse, cada trabajador pone lo que ha cambiado, d_g = w - w_g, y la suma de sus pérdidas en la
+; hoja g de otro árbol fijo, de G hojas. La raíz, entre G, es la media de lo que han cambiado, y el
+; paso de fuera es SGD con Nesterov sobre ella, como en DiLoCo: m = μ·m + d, w = w - ritmo·(d + μ·m).
+; Con ritmo 1 y μ = 0 es la media de los pesos (local SGD). Después todos empiezan desde w y siguen
+; con su Adam. Se compila con lib/entrena/mlp.osir, arbol.osir y bf16.osir.
+
+; Un paso de los `gl` trabajadores de este equipo, del gde en adelante, cada uno con sus pesos
+; wl[j·pt ..), su Adam y sus c trozos. Suma la pérdida de cada uno en ls[j] y da la de todos.
+fn lo_pasos<T, WL, ML, VL, TT, K, LS, P, X, Y, Z, M, L, D, O, DX, Q>(texto: slice<T, shr, u8<wrap>>, wl: slice<WL, mut, f32<ieee754>>, ml: slice<ML, mut, f32<ieee754>>, vl: slice<VL, mut, f32<ieee754>>, t: slice<TT, mut, f32<ieee754>>, mk: slice<K, mut, u8<wrap>>, ls: slice<LS, mut, f32<ieee754>>, paso: u64<wrap>, lote: u64<wrap>, filas: u64<wrap>, gde: u64<wrap>, gl: u64<wrap>, c: u64<wrap>, s: u64<wrap>, oc: u64<wrap>, rapido: bool, c1: f32<ieee754>, c2: f32<ieee754>, pos: slice<P, mut, u64<wrap>>, x: slice<X, mut, f32<ieee754>>, pre: slice<Y, mut, f32<ieee754>>, z: slice<Z, mut, f32<ieee754>>, mx: slice<M, mut, f32<ieee754>>, lse: slice<L, mut, f32<ieee754>>, dz: slice<D, mut, f32<ieee754>>, dp: slice<O, mut, f32<ieee754>>, dx: slice<DX, mut, f32<ieee754>>, q: slice<Q, mut, f32<ieee754>>, swl: st<WL>, sml: st<ML>, svl: st<VL>, st: st<TT>, sk: st<K>, sls: st<LS>, sp: st<P>, sx: st<X>, sy: st<Y>, sz: st<Z>, sm: st<M>, sl: st<L>, sd: st<D>, so: st<O>, sdx: st<DX>, sq: st<Q>) -> (perdida: f32<ieee754>, swl': st<WL>, sml': st<ML>, svl': st<VL>, st': st<TT>, sk': st<K>, sls': st<LS>, sp': st<P>, sx': st<X>, sy': st<Y>, sz': st<Z>, sm': st<M>, sl': st<L>, sd': st<D>, so': st<O>, sdx': st<DX>, sq': st<Q>)
+where disjoint(T, WL, ML, VL, TT, K, LS, P, X, Y, Z, M, L, D, O, DX, Q)
+{
+  %cfgbeta2 = call en_beta2<>()
+  %cfgbeta1 = call en_beta1<>()
+  %cfgtasa = call en_tasa<>()
+  %pt = u64.sub<wrap>(s, 1:u64<wrap>)
+  ; El desplazamiento global solo interviene al escoger los ejemplos.
+  ; Cada trabajador reutiliza el mismo subárbol completo de c hojas.
+  %dos = u64.shl<wrap>(c, 1:u64<wrap>)
+  %nudo = u64.sub<wrap>(%dos, 2:u64<wrap>)
+  %rw = u64.mul<wrap>(%nudo, s)
+  %rl = u64.add<wrap>(%rw, %pt)
+  (%l9, %aw9, %am9, %av9, %at9, %ak9, %as9, %ap9, %ax9, %ay9, %az9, %amx9, %al9, %ad9, %ao9, %adx9, %aq9) = theta_while(max = gl, init = (0.0:f32<ieee754>, swl, sml, svl, st, sk, sls, sp, sx, sy, sz, sm, sl, sd, so, sdx, sq)) |%j, (%la, %aw, %am, %av, %at, %ak, %as, %ap, %ax, %ay, %az, %amx, %al, %ad, %ao, %adx, %aq)| {
+    %gw = u64.add<wrap>(gde, %j)
+    %cde = u64.mul<wrap>(%gw, c)
+    %ca = u64.add<wrap>(%cde, c)
+    %off = u64.mul<wrap>(%j, %pt)
+    %wj = slice.sub(wl, %off, %pt)
+    %mj = slice.sub(ml, %off, %pt)
+    %vj = slice.sub(vl, %off, %pt)
+    (%t1, %p1, %x1, %y1, %z1, %m1, %l1, %d1, %o1, %dx1, %q1, %aw1) = call en_trozos<T, WL, TT, P, X, Y, Z, M, L, D, O, DX, Q>(texto, %wj, t, paso, lote, filas, %cde, %ca, 4:u64<wrap>, 16:u64<wrap>, oc, rapido, pos, x, pre, z, mx, lse, dz, dp, dx, q, %at, %ap, %ax, %ay, %az, %amx, %al, %ad, %ao, %adx, %aq) lend(%aw)
+    (%t2, %k2) = call ar_raiz<TT, K>(t, mk, c, s, %t1, %ak)
+    (%lj, %t3) = load<TT>(t, %rl, %t2)
+    (%lsj, %as1) = load<LS>(ls, %j, %as)
+    %lsn = f32.add<ieee754>(%lsj, %lj)
+    %as2 = store<LS>(ls, %j, %lsn, %as1)
+    %la1 = f32.add<ieee754>(%la, %lj)
+    %g = slice.sub(t, %rw, %pt)
+    (%aw2, %am2, %av2, %t4) = call en_adam<TT, WL, ML, VL>(%g, %wj, %mj, %vj, %cfgtasa, %cfgbeta1, %cfgbeta2, c1, c2, %aw1, %am, %av) lend(%t3)
+    yield (continue = true, next_la = %la1, next_aw = %aw2, next_am = %am2, next_av = %av2, next_at = %t4, next_ak = %k2, next_as = %as2, next_ap = %p1, next_ax = %x1, next_ay = %y1, next_az = %z1, next_amx = %m1, next_al = %l1, next_ad = %d1, next_ao = %o1, next_adx = %dx1, next_aq = %q1)
+  }
+  return (%l9, %aw9, %am9, %av9, %at9, %ak9, %as9, %ap9, %ax9, %ay9, %az9, %amx9, %al9, %ad9, %ao9, %adx9, %aq9)
+}
+
+; y[i] = a[i] - b[de + i].
+fn lo_resta<A, B, Y>(a: slice<A, shr, f32<ieee754>>, b: slice<B, shr, f32<ieee754>>, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(A, B, Y)
+{
+  %s = par_for<Y>(out = (y, sy)) |%i| {
+    %k = u64.add<wrap>(de, %i)
+    %v = f32.sub<ieee754>(a[%i], b[%k])
+    yield %v
+  }
+  return (%s)
+}
+
+; Lo de mis trabajadores en sus hojas del árbol de fuera: lo que ha cambiado cada uno desde w y la suma
+; de sus pérdidas, que vuelve a 0. Después, las ramas que salen de ellos (en bf16 si nred > 0).
+fn lo_deltas<WO, WL, LS, TO, KO>(wo: slice<WO, shr, f32<ieee754>>, wl: slice<WL, shr, f32<ieee754>>, ls: slice<LS, mut, f32<ieee754>>, to: slice<TO, mut, f32<ieee754>>, mko: slice<KO, mut, u8<wrap>>, gde: u64<wrap>, gl: u64<wrap>, g: u64<wrap>, s: u64<wrap>, nred: u64<wrap>, sls: st<LS>, sto: st<TO>, sko: st<KO>) -> (sls': st<LS>, sto': st<TO>, sko': st<KO>)
+where disjoint(WO, WL, LS, TO, KO)
+{
+  %pt = u64.sub<wrap>(s, 1:u64<wrap>)
+  (%as9, %ao9) = theta_while(max = gl, init = (sls, sto)) |%j, (%as, %ao)| {
+    %hoja = u64.add<wrap>(gde, %j)
+    %d0 = u64.mul<wrap>(%hoja, s)
+    %off = u64.mul<wrap>(%j, %pt)
+    %y = slice.sub(to, %d0, %pt)
+    %ao1 = call lo_resta<WO, WL, TO>(wo, wl, %off, %y, %ao)
+    (%lj, %as1) = load<LS>(ls, %j, %as)
+    %dl = u64.add<wrap>(%d0, %pt)
+    %ao2 = store<TO>(to, %dl, %lj, %ao1)
+    %as2 = store<LS>(ls, %j, 0.0:f32<ieee754>, %as1)
+    yield (continue = true, next_as = %as2, next_ao = %ao2)
+  }
+  %ga = u64.add<wrap>(gde, gl)
+  %k1 = call ar_hojas<KO>(mko, gde, %ga, sko)
+  (%t2, %k2) = call ar_suma_bf16<TO, KO>(to, mko, g, s, nred, %ao9, %k1)
+  return (%as9, %t2, %k2)
+}
+
+; El paso de fuera con la raíz d (la suma de lo que han cambiado los g trabajadores): d/g es la media,
+; m = μ·m + d/g, w = w - ritmo·(d/g + μ·m). Por bloques de 64, como en_adam.
+fn lo_externo<D, WO, MO>(d: slice<D, shr, f32<ieee754>>, g: u64<wrap>, ritmo: f32<ieee754>, mu: f32<ieee754>, wo: slice<WO, mut, f32<ieee754>>, mo: slice<MO, mut, f32<ieee754>>, swo: st<WO>, smo: st<MO>) -> (swo': st<WO>, smo': st<MO>)
+where disjoint(D, WO, MO)
+{
+  ; 1/g sin error: g es una potencia de dos.
+  %niveles = call ar_niveles(g)
+  %inv = theta_while(max = %niveles, init = 1.0:f32<ieee754>) |%i, %v| {
+    %v1 = f32.mul<ieee754>(%v, 0.5:f32<ieee754>)
+    yield (continue = true, next_acc = %v1)
+  }
+  %n = slice.len(wo)
+  %bloques = u64.div<wrap>(%n, 64:u64<wrap>)
+  (%w9, %m9) = par_blocks<WO -> WB, MO -> MB>(count = %bloques, out = ((wo, swo, 64:u64<wrap>), (mo, smo, 64:u64<wrap>))) |%j, (%wb, %tw), (%mb, %tm)| {
+    %base = u64.mul<wrap>(%j, 64:u64<wrap>)
+    (%tw9, %tm9) = theta_while(max = 64:u64<wrap>, init = (%tw, %tm)) |%i, (%aw, %am)| {
+      %k = u64.add<wrap>(%base, %i)
+      %di = f32.mul<ieee754>(d[%k], %inv)
+      (%mi, %am1) = load<MB>(%mb, %i, %am)
+      (%wi, %aw1) = load<WB>(%wb, %i, %aw)
+      %ma = f32.mul<ieee754>(mu, %mi)
+      %m1 = f32.add<ieee754>(%ma, %di)
+      %mm = f32.mul<ieee754>(mu, %m1)
+      %paso = f32.add<ieee754>(%di, %mm)
+      %dw = f32.mul<ieee754>(ritmo, %paso)
+      %w1 = f32.sub<ieee754>(%wi, %dw)
+      %am2 = store<MB>(%mb, %i, %m1, %am1)
+      %aw2 = store<WB>(%wb, %i, %w1, %aw1)
+      yield (continue = true, next_aw = %aw2, next_am = %am2)
+    }
+    yield (next_tw = %tw9, next_tm = %tm9)
+  }
+  return (%w9, %m9)
+}
+
+; Todos mis trabajadores vuelven a empezar desde w.
+fn lo_reparte<WO, WL>(wo: slice<WO, shr, f32<ieee754>>, wl: slice<WL, mut, f32<ieee754>>, gl: u64<wrap>, swl: st<WL>) -> (swl': st<WL>)
+where disjoint(WO, WL)
+{
+  %pt = slice.len(wo)
+  %s9 = theta_while(max = gl, init = swl) |%j, %a| {
+    %off = u64.mul<wrap>(%j, %pt)
+    %y = slice.sub(wl, %off, %pt)
+    %a1 = call en_copia<WO, WL>(wo, 0:u64<wrap>, %y, %a)
+    yield (continue = true, next_acc = %a1)
+  }
+  return (%s9)
+}
+
+; ¿Valen g trabajadores con estos trozos? g es una potencia de dos que no pasa del número de trozos, y
+; cada equipo empieza y acaba en el borde de un trabajador: lim[j] múltiplo de K/g.
+fn lo_valen<LM>(lim: slice<LM, shr, u64<wrap>>, g: u64<wrap>) -> (bien: bool)
+{
+  %n1 = slice.len(lim)
+  %n = u64.sub<wrap>(%n1, 1:u64<wrap>)
+  %k = u64.add<wrap>(lim[%n], 0:u64<wrap>)
+  %g1 = u64.sub<wrap>(g, 1:u64<wrap>)
+  %gg = u64.and<wrap>(g, %g1)
+  %dos = u64.eq(%gg, 0:u64<wrap>)
+  %hay = u64.gt(g, 0:u64<wrap>)
+  %cabe = u64.le(g, %k)
+  %b1 = bool.and(%dos, %hay)
+  %b2 = bool.and(%b1, %cabe)
+  %gs = select(%b2, g, 1:u64<wrap>)
+  %c0 = u64.div<wrap>(%k, %gs)
+  %c = u64.max(%c0, 1:u64<wrap>)
+  %b9 = theta_while(max = %n1, init = %b2) |%j, %b| {
+    %r = u64.rem<wrap>(lim[%j], %c)
+    %cero = u64.eq(%r, 0:u64<wrap>)
+    %b3 = bool.and(%b, %cero)
+    yield (continue = %b3, next_acc = %b3)
+  }
+  return (%b9)
+}

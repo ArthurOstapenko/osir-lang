@@ -1,0 +1,23 @@
+module example.sequences v1
+
+schedule serial { parallel(1) }
+schedule pair { parallel(2) }
+schedule workers { autotune(algorithms(serial,pair),rows(257,65536)) }
+tensor prefix using workers = scan(sum,u64)
+
+; Each call prepares all 64 weight rows of width 32.
+workload weights { rows(64,64,64,64,64) repetition(0.75) }
+schedule retain { reuse(prepared) }
+schedule packing { autotune(algorithms(retain),workload(weights)) }
+tensor layer using packing = contract_tensor(specialize(32,64),frozen prepare(tile=16))
+
+workload alternating { rows(128,128,128,128,128,128) cycle(2) }
+workload insertion { rows(120,128,120,128) prefix_rows(16) suffix_rows(104) }
+schedule rows_cache { delta(rows,8192) }
+schedule leading { delta(append,8192) }
+schedule edits { delta(edits,8192) }
+schedule memo { reuse(memo,8192) }
+schedule periodic { autotune(algorithms(rows_cache,leading,edits,memo),workload(alternating)) }
+schedule shifted { autotune(algorithms(rows_cache,leading,edits,memo),workload(insertion)) }
+pipeline recurring using periodic = graph(64) { a = gelu(x) y = add(a,softmax(a)) output(y) }
+pipeline updated using shifted = graph(64) { a = gelu(x) y = add(a,softmax(a)) output(y) }

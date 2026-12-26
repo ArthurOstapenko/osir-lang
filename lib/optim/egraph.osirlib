@@ -1,0 +1,14 @@
+; Only proved pointwise equations may merge classes.
+law push_positive = relu(minimum(a,b)) -> minimum(relu(a),relu(b)) by lattice
+law positive_once = relu(relu(x)) -> relu(x) by signs
+law positive_square = relu(mul(x,x)) -> mul(x,x) by signs
+law magnitude_bits = abs(neg(x)) -> abs(x) by bits
+rewrite push = apply(push_positive)
+rewrite once = apply(positive_once)
+rewrite square = apply(positive_square)
+rewrite magnitude = apply(magnitude_bits)
+strategy rows_m4 { egraph(push,once,square,magnitude) cost(cpu(apple_m4)) verify(exact) }
+strategy rows_avx { egraph(push,once,square,magnitude) cost(cpu(avx2)) verify(exact) }
+strategy rows_scalar { egraph(push,once,square,magnitude) cost(cpu(scalar)) verify(exact) }
+schedule offsets_m4 { egraph(wrap,cpu(apple_m4)) }
+schedule offsets_avx { egraph(wrap,cpu(avx2)) }

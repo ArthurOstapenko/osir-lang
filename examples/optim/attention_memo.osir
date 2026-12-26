@@ -1,0 +1,26 @@
+module example.dependencies v1
+tensor project = contract_tensor(specialize(4,4),f32)
+pipeline original = graph(4) {
+    q = project(x)
+    k = project(x)
+    v = project(x)
+    out = attention(q,k,v)
+    output(out)
+}
+tensor bias_ref = graph(16) {
+    mask = relative_bias(x,2,4)
+    gather(mask,rows)
+}
+schedule full { reuse(memo,512,48) }
+pipeline cached using full = graph(4) {
+    q = project(x)
+    k = project(x)
+    v = project(x)
+    out = attention(q,k,v)
+    output(out)
+}
+schedule whole { reuse(memo,4096) }
+tensor bias_cached using whole = graph(16) {
+    mask = relative_bias(x,2,4)
+    gather(mask,rows)
+}

@@ -1,0 +1,76 @@
+module consola.dialogo v1
+
+; Pide números por la consola y dice cuánto suman los de cada línea. Acaba con Ctrl-D.
+; Ejemplo de uso interactivo de lib/texto/consola.osir (examples/consola/compila.sh).
+;
+;   > 12 30
+;   = 42
+
+fn dialogo_suma<V>(xs: slice<V, shr, u64<wrap>>, n: u64<wrap>, sv: st<V>) -> (s: u64<wrap>, sv': st<V>)
+{
+  %s = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    yield xs[%i]
+  }
+  return (%s, sv)
+}
+
+; Escribe un carácter y un espacio al principio de out.
+fn dialogo_marca<D>(out: slice<D, mut, u8<wrap>>, c: u8<wrap>, sd: st<D>) -> (sd': st<D>)
+{
+  %s0 = store<D>(out, 0:u64<wrap>, c, sd)
+  %s1 = store<D>(out, 1:u64<wrap>, 32:u8<wrap>, %s0)
+  return (%s1)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sargv: st<A>, w: st<world>) -> (code: u32<wrap>, sargv': st<A>, w': st<world>)
+{
+  (%lin, %sl0) = region.alloc<L>(1032:u64<wrap>, u8<wrap>)
+  (%out, %so0) = region.alloc<O>(64:u64<wrap>, u8<wrap>)
+  (%xs, %sv0) = region.alloc<V>(520:u64<wrap>, u64<wrap>)
+  (%est, %se0) = region.alloc<E>(3:u64<wrap>, u64<wrap>)
+  (%pos9, %sl9, %so9, %sv9, %se9, %err9, %w9) = theta_while(max = 4611686018427387904:u64<wrap>, init = (0:u64<wrap>, %sl0, %so0, %sv0, %se0, 0:u32<wrap>, w)) |%j, (%pos, %sl, %so, %sv, %se, %err, %ww)| {
+    %o1 = call dialogo_marca<O>(%out, 62:u8<wrap>, %so)
+    (%e1, %o2, %w1) = call consola_escribe<O>(1:i32<wrap>, %out, 2:u64<wrap>, %o1, %ww)
+    ; La línea deja libres los ocho bytes de margen que pide texto_lee_u64s.
+    (%la, %lb, %sla, %slb) = region.split<L -> LA, LB>(%lin, 1024:u64<wrap>, %sl)
+    (%n, %sla1, %w2) = call consola_lee_linea<LA>(0:i32<wrap>, %pos, %la, %sla, %w1)
+    %sl1 = region.join<LA, LB -> L>(%sla1, %slb)
+    %hay = u64.ne(%n, 18446744073709551615:u64<wrap>)
+    (%sl2, %o3, %sv1, %se1, %e2, %w3) = gamma(%hay, then = {
+      %t0 = store<E>(%est, 0:u64<wrap>, 0:u64<wrap>, %se)
+      %t1 = store<E>(%est, 1:u64<wrap>, 0:u64<wrap>, %t0)
+      %t2 = store<E>(%est, 2:u64<wrap>, 0:u64<wrap>, %t1)
+      (%k0, %l1, %v1, %t3, %wl) = call texto_lee_u64s<L, V, E>(%lin, %n, %xs, %est, %sl1, %sv, %t2, %w2)
+      (%k1, %v2, %t4) = call texto_cierra_u64<V, E>(%xs, %est, %v1, %t3)
+      (%suma, %v3) = call dialogo_suma<V>(%xs, %k1, %v2)
+      %q0 = call dialogo_marca<O>(%out, 61:u8<wrap>, %o2)
+      (%p, %q1) = call texto_pon_u64<O>(%out, 2:u64<wrap>, %suma, %q0)
+      %q2 = store<O>(%out, %p, 10:u8<wrap>, %q1)
+      %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+      (%e, %q3, %x) = call consola_escribe<O>(1:i32<wrap>, %out, %p1, %q2, %wl)
+      yield (%l1, %q3, %v3, %t4, %e, %x)
+    }, else = {
+      yield (%sl1, %o2, %sv, %se, 0:u32<wrap>, %w2)
+    })
+    ; En un fichero regular, la línea siguiente empieza tras el salto, si se ha llegado a leer.
+    %pos1 = u64.add<wrap>(%pos, %n)
+    %entera = u64.lt(%n, 1024:u64<wrap>)
+    %salto = select(%entera, 1:u64<wrap>, 0:u64<wrap>)
+    %pos2 = u64.add<wrap>(%pos1, %salto)
+    %e3 = u32.or(%e1, %e2)
+    %err1 = u32.or(%err, %e3)
+    %bien = u32.eq(%err1, 0:u32<wrap>)
+    %mas = bool.and(%hay, %bien)
+    yield (continue = %mas, next_pos = %pos2, next_sl = %sl2, next_so = %o3, next_sv = %sv1, next_se = %se1, next_err = %err1, next_ww = %w3)
+  }
+  %o4 = store<O>(%out, 0:u64<wrap>, 10:u8<wrap>, %so9)
+  (%ez, %o5, %w10) = call consola_escribe<O>(1:i32<wrap>, %out, 1:u64<wrap>, %o4, %w9)
+  %et = u32.or(%err9, %ez)
+  %bien = u32.eq(%et, 0:u32<wrap>)
+  %code = select(%bien, 0:u32<wrap>, 1:u32<wrap>)
+  %w11 = region.escape(L -> world, %sl9, %w10)
+  %w12 = region.escape(O -> world, %o5, %w11)
+  %w13 = region.escape(V -> world, %sv9, %w12)
+  %w14 = region.escape(E -> world, %se9, %w13)
+  return (%code, sargv, %w14)
+}

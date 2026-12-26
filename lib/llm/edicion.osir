@@ -1,0 +1,161 @@
+module llm.edicion v1
+
+; Edición de pesos de rango bajo (opcional, engine/edicion.py). Una edición de una matriz
+; W (n×k) es ΔW = A·Bᵀ con A (n×r) y B (k×r); en vez de reescribir los pesos cuantizados
+; (que perderían una edición pequeña al volver a cuantizar), se suma en tiempo de ejecución:
+;   y' = W·x + A·(Bᵀ·x)
+; En dos pasos: t = Bᵀ·x (r productos de k) y y'[o] = y[o] + Σ_j A[o, j]·t[j].
+; B se guarda por filas de k (bt[j*k + i] = B[i, j]) y A por filas de r (a[o*r + j]).
+
+fn llm_lowrank_proj<RX, RB, RT>(
+  x:  slice<RX, shr, f32<ieee754>>,
+  bt: slice<RB, shr, f32<ieee754>>,
+  t:  slice<RT, mut, f32<ieee754>>,
+  k:  u64<wrap>,
+  st: st<RT>
+) -> (st': st<RT>)
+where
+  disjoint(RX, RT),
+  disjoint(RB, RT)
+{
+  %s1 = par_for<RT>(out = (t, st)) |%j| {
+    %base = u64.mul<wrap>(%j, k)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %bi = u64.add<wrap>(%base, %i)
+      %p = f32.mul<reassoc(ulp=4)>(x[%i], bt[%bi])
+      yield %p
+    }
+    %r = cast<f32<ieee754>>(%dot)
+    yield %r
+  }
+  return (%s1)
+}
+
+fn llm_lowrank_add<RY, RA, RT, RO>(
+  y:   slice<RY, shr, f32<ieee754>>,
+  a:   slice<RA, shr, f32<ieee754>>,
+  t:   slice<RT, shr, f32<ieee754>>,
+  out: slice<RO, mut, f32<ieee754>>,
+  r:   u64<wrap>,
+  so:  st<RO>
+) -> (so': st<RO>)
+where
+  disjoint(RY, RO),
+  disjoint(RA, RO),
+  disjoint(RT, RO)
+{
+  %s1 = par_for<RO>(out = (out, so)) |%o| {
+    %base = u64.mul<wrap>(%o, r)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..r, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %ai = u64.add<wrap>(%base, %j)
+      %p = f32.mul<reassoc(ulp=4)>(a[%ai], t[%j])
+      yield %p
+    }
+    %d = cast<f32<ieee754>>(%acc)
+    %v = f32.add<ieee754>(y[%o], %d)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Lo mismo con T filas a la vez, para la pasada entera (paso_qwen35.osir): x (T, k), bt (r, k) y t (T, r).
+fn llm_lowrank_proj_filas<RX, RB, RT>(x: slice<RX, shr, f32<ieee754>>, bt: slice<RB, shr, f32<ieee754>>, t: slice<RT, mut, f32<ieee754>>, k: u64<wrap>, r: u64<wrap>, st: st<RT>) -> (st': st<RT>)
+where disjoint(RX, RT), disjoint(RB, RT)
+{
+  %s1 = par_for<RT>(out = (t, st)) |%e| {
+    %f = u64.div<wrap>(%e, r)
+    %f0 = u64.mul<wrap>(%f, r)
+    %j = u64.sub<wrap>(%e, %f0)
+    %bx = u64.mul<wrap>(%f, k)
+    %bb = u64.mul<wrap>(%j, k)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%i| {
+      %xi = u64.add<wrap>(%bx, %i)
+      %bi = u64.add<wrap>(%bb, %i)
+      %p = f32.mul<reassoc(ulp=4)>(x[%xi], bt[%bi])
+      yield %p
+    }
+    %v = cast<f32<ieee754>>(%dot)
+    yield %v
+  }
+  return (%s1)
+}
+
+; out = y, de (T, ancho), con A·t sumado en las `n` columnas que empiezan en `off`: a (n, r) y t (T, r).
+fn llm_lowrank_suma_filas<RY, RA, RT, RO>(y: slice<RY, shr, f32<ieee754>>, a: slice<RA, shr, f32<ieee754>>, t: slice<RT, shr, f32<ieee754>>, out: slice<RO, mut, f32<ieee754>>, ancho: u64<wrap>, off: u64<wrap>, n: u64<wrap>, r: u64<wrap>, so: st<RO>) -> (so': st<RO>)
+where disjoint(RY, RO), disjoint(RA, RO), disjoint(RT, RO)
+{
+  %s1 = par_for<RO>(out = (out, so)) |%e| {
+    %f = u64.div<wrap>(%e, ancho)
+    %f0 = u64.mul<wrap>(%f, ancho)
+    %c = u64.sub<wrap>(%e, %f0)
+    %d = u64.sub<wrap>(%c, off)
+    %dentro = u64.lt(%d, n)
+    %fila = select(%dentro, %d, 0:u64<wrap>)
+    %cuantos = select(%dentro, r, 0:u64<wrap>)
+    %ba = u64.mul<wrap>(%fila, r)
+    %bt = u64.mul<wrap>(%f, r)
+    %acc = fold<+, f32<reassoc(ulp=4)>>(0..%cuantos, init = 0.0:f32<reassoc(ulp=4)>) |%j| {
+      %ai = u64.add<wrap>(%ba, %j)
+      %ti = u64.add<wrap>(%bt, %j)
+      %p = f32.mul<reassoc(ulp=4)>(a[%ai], t[%ti])
+      yield %p
+    }
+    %s = cast<f32<ieee754>>(%acc)
+    %v0 = cast<f32<ieee754>>(y[%e])
+    %v1 = f32.add<ieee754>(%v0, %s)
+    %v = select(%dentro, %v1, %v0)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Filas sueltas: out = y con t (T, r) sumado, la columna j de t en la que dice `pos`: pos[o] = j + 1, o 0 si la fila o de la matriz no cambia.
+fn llm_filas_suma<RY, RP, RT, RO>(y: slice<RY, shr, f32<ieee754>>, pos: slice<RP, shr, f32<ieee754>>, t: slice<RT, shr, f32<ieee754>>, out: slice<RO, mut, f32<ieee754>>, ancho: u64<wrap>, off: u64<wrap>, n: u64<wrap>, r: u64<wrap>, so: st<RO>) -> (so': st<RO>)
+where disjoint(RY, RO), disjoint(RP, RO), disjoint(RT, RO)
+{
+  %s1 = par_for<RO>(out = (out, so)) |%e| {
+    %f = u64.div<wrap>(%e, ancho)
+    %f0 = u64.mul<wrap>(%f, ancho)
+    %c = u64.sub<wrap>(%e, %f0)
+    %d = u64.sub<wrap>(%c, off)
+    %dentro = u64.lt(%d, n)
+    %fila = select(%dentro, %d, 0:u64<wrap>)
+    %p0 = cast<f32<ieee754>>(pos[%fila])
+    %p1 = cast<u64<wrap>>(%p0)
+    %p = select(%dentro, %p1, 0:u64<wrap>)
+    %toca = u64.ne(%p, 0:u64<wrap>)
+    %j0 = u64.sub<wrap>(%p, 1:u64<wrap>)
+    %j = select(%toca, %j0, 0:u64<wrap>)
+    %bt = u64.mul<wrap>(%f, r)
+    %ti = u64.add<wrap>(%bt, %j)
+    %v0 = cast<f32<ieee754>>(y[%e])
+    %v1 = f32.add<ieee754>(%v0, t[%ti])
+    %v = select(%toca, %v1, %v0)
+    yield %v
+  }
+  return (%s1)
+}
+
+; Los embeddings con filas cambiadas: out = h, de (T, d), más la fila de `delta` que `pos` da a cada token de `ent`, si le da alguna.
+fn llm_filas_embebe<RE, RP, RD, RH, RO>(ent: slice<RE, shr, u32<wrap>>, pos: slice<RP, shr, f32<ieee754>>, delta: slice<RD, shr, f32<ieee754>>, h: slice<RH, shr, f32<ieee754>>, out: slice<RO, mut, f32<ieee754>>, d: u64<wrap>, so: st<RO>) -> (so': st<RO>)
+where disjoint(RE, RO), disjoint(RP, RO), disjoint(RD, RO), disjoint(RH, RO)
+{
+  %s1 = par_for<RO>(out = (out, so)) |%e| {
+    %f = u64.div<wrap>(%e, d)
+    %f0 = u64.mul<wrap>(%f, d)
+    %i = u64.sub<wrap>(%e, %f0)
+    %tk = cast<u64<wrap>>(ent[%f])
+    %p0 = cast<f32<ieee754>>(pos[%tk])
+    %p = cast<u64<wrap>>(%p0)
+    %toca = u64.ne(%p, 0:u64<wrap>)
+    %j0 = u64.sub<wrap>(%p, 1:u64<wrap>)
+    %j = select(%toca, %j0, 0:u64<wrap>)
+    %bd = u64.mul<wrap>(%j, d)
+    %di = u64.add<wrap>(%bd, %i)
+    %v0 = cast<f32<ieee754>>(h[%e])
+    %v1 = f32.add<ieee754>(%v0, delta[%di])
+    %v = select(%toca, %v1, %v0)
+    yield %v
+  }
+  return (%s1)
+}

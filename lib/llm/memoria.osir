@@ -1,0 +1,33 @@
+module llm.memoria v1
+
+; Memoria por activaciones (opcional, engine/memoria.py): cada entrada guarda el estado
+; oculto de una capa intermedia, normalizado, de una pregunta ya resuelta. Para una pregunta
+; nueva se calcula su estado del mismo modo y se busca la entrada más parecida:
+;   scores[i] = sum_{d < dim} query[d] * keys[i*dim + d]      para i in 0..len(scores)
+; Con las dos partes normalizadas es la similitud del coseno. Es el mismo cálculo que
+; examples/vector_search.osir; vive aquí para que el paquete del motor lo compile solo
+; cuando se instala.
+
+fn llm_mem_scores<R_q, R_k, R_out>(
+  query:  slice<R_q,   shr, f32<ieee754>>,
+  keys:   slice<R_k,   shr, f32<ieee754>>,
+  scores: slice<R_out, mut, f32<ieee754>>,
+  dim:    u64<wrap>,
+  s_out:  st<R_out>
+) -> (s_out': st<R_out>)
+where
+  disjoint(R_q, R_out),
+  disjoint(R_k, R_out)
+{
+  %s1 = par_for<R_out>(out = (scores, s_out)) |%i| {
+    %base = u64.mul<wrap>(%i, dim)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..dim, init = 0.0:f32<reassoc(ulp=4)>) |%d| {
+      %k = u64.add<wrap>(%base, %d)
+      %p = f32.mul<reassoc(ulp=4)>(query[%d], keys[%k])
+      yield %p
+    }
+    yield %dot
+  }
+
+  return (%s1)
+}

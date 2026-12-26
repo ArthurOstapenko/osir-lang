@@ -1,0 +1,19 @@
+module example.residence v1
+
+; El índice de la suma pertenece a la entrada completa.
+fn shifted<R, S>(
+  x: slice<R, shr, u64<wrap>>,
+  y: slice<S, mut, u64<wrap>>,
+  sy: st<S>
+) -> (sy': st<S>)
+where disjoint(R,S), len(x) == len(y)
+{
+  %s = par_for<S>(out = (y, sy)) |%i| {
+    %v = u64.add<wrap>(x[%i], %i)
+    yield %v
+  }
+  return (%s)
+}
+
+schedule resident { reuse(device,1048576) device_share(50) }
+optimize shifted using resident

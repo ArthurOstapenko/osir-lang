@@ -1,0 +1,32 @@
+module example.shapes v1
+
+; X[M,K] times W[N,K] transposed. Each call supplies K and N.
+fn project<RX,RW,RY>(
+    x: slice<RX,shr,f32<ieee754>>, w: slice<RW,shr,f32<ieee754>>,
+    y: slice<RY,mut,f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, sy: st<RY>
+) -> (sy1: st<RY>) where disjoint(RX,RY), disjoint(RW,RY) {
+    %s = par_for<RY>(out = (y,sy)) |%e| {
+        %i = u64.div<wrap>(%e,n)
+        %row = u64.mul<wrap>(%i,n)
+        %j = u64.sub<wrap>(%e,%row)
+        %a = u64.mul<wrap>(%i,k)
+        %b = u64.mul<wrap>(%j,k)
+        %dot = fold<+, f32<reassoc(ulp=4)>>(0..k, init = 0.0:f32<reassoc(ulp=4)>) |%d| {
+            %ia = u64.add<wrap>(%a,%d)
+            %ib = u64.add<wrap>(%b,%d)
+            %p = f32.mul<reassoc(ulp=4)>(x[%ia],w[%ib])
+            yield %p
+        }
+        %value = cast<f32<ieee754>>(%dot)
+        yield %value
+    }
+    return (%s)
+}
+
+schedule blocks {
+    parallel(4)
+    tile(48,128,256)
+    for_shape(31,17,tile(12,16,8))
+    for_shape(128,64,tile(24,64,64))
+}
+optimize project using blocks

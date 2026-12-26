@@ -1,0 +1,11 @@
+module example.strategies v1
+pipeline run using compact_rows = graph(8) {
+    a = relu(x) b = relu(neg(x))
+    c = relu(minimum(a,b))
+    y = add(c,relu(mul(x,x))) output(y)
+}
+pipeline measured using fast_rows = graph(8) {
+    a = relu(x) b = relu(neg(x))
+    c = relu(minimum(a,b))
+    y = add(c,relu(mul(x,x))) output(y)
+}

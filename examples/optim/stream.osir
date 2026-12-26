@@ -1,0 +1,52 @@
+module example.stream v1
+
+; Invert each byte. Both schedules accept the same producer and ABI.
+fn invert<I,O>(x: slice<I, shr, u8<wrap>>, y: slice<O, mut, u8<wrap>>,
+    sx: st<I>, sy: st<O>, w: st<world>)
+    -> (len: u64<wrap>, sx': st<I>, sy': st<O>, w': st<world>)
+where disjoint(I,O)
+{
+  %n = slice.len(x)
+  %out = par_for<O>(out = (y, sy)) |%i| {
+    %v = u8.xor(x[%i], 255:u8<wrap>)
+    yield %v
+  }
+  return (%n, sx, %out, w)
+}
+
+schedule simple { stream(input, 65536) }
+schedule overlap {
+  stream(input, 65536)
+  double_buffer(output)
+  pipeline(compute, write)
+}
+pipeline serial using simple = write_blocks(invert, 0)
+pipeline concurrent using overlap = write_blocks(invert, 0)
+
+; Positional input is a reusable mutable buffer. Only the valid range is visible.
+fn copy_bytes<I,O>(x: slice<I, mut, u8<wrap>>, y: slice<O, mut, u8<wrap>>,
+    sx: st<I>, sy: st<O>, w: st<world>)
+    -> (len: u64<wrap>, sx': st<I>, sy': st<O>, w': st<world>)
+where disjoint(I,O)
+{
+  %n = slice.len(x)
+  (%si, %so) = theta_while(max = %n, init = (sx, sy)) |%j, (%a, %b)| {
+    (%v, %a1) = load<I>(x, %j, %a)
+    %b1 = store<O>(y, %j, %v, %b)
+    yield (continue = true, next_a = %a1, next_b = %b1)
+  }
+  return (%n, %si, %so, w)
+}
+
+schedule file_stream {
+  stream(input, 65536)
+  double_buffer(input)
+  double_buffer(output)
+  pipeline(read, compute, write)
+}
+pipeline copy_serial using simple = read_blocks(copy_bytes, 0)
+pipeline copy_async using file_stream = read_blocks(copy_bytes, 0)
+
+; Unknown length, including a pipe with a single reader.
+pipeline pipe_serial using simple = read_stream(copy_bytes, 0)
+pipeline pipe_async using file_stream = read_stream(copy_bytes, 0)

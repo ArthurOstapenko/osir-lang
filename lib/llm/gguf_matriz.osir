@@ -1,0 +1,499 @@
+module osir.llm.gguf_matriz v1
+
+; Las matrices de un modelo tal como están en su fichero, un GGUF o un Safetensors: cada una es de uno o varios tensores apilados por filas, cada uno en
+; su formato. Usa gguf.osir y gemv.osir. La tabla la hace `gu_pesos` (pesos_lee.osir).
+;
+; `mt`, de u32, 16 por matriz: 0 cuántos trozos, 1 a 5 en qué fila empieza cada uno y, detrás, cuántas son en total, 6 a 9 su formato (el número de ggml) y
+;   10 a 13 en qué byte del fichero empieza: ahí los 32 bits bajos, y los altos, junto al formato, desde el bit 8
+; `pb`, `pw`, `ph` y `pf` son el fichero entero, mirado en u8, u32, u16 y f16.
+
+; En los núcleos de GPU solo se puede llamar a funciones de escalares. Para los embeddings
+; leemos los bytes en el par_for y pasamos a estas funciones los valores, sin el slice del fichero.
+fn gguf_f16_bytes(lo: u8<wrap>, hi: u8<wrap>) -> (v: f32<ieee754>)
+{
+  %a = cast<u16<wrap>>(lo)
+  %b = cast<u16<wrap>>(hi)
+  %c = u16.shl<wrap>(%b, 8:u16<wrap>)
+  %d = u16.or(%a, %c)
+  %h = f16.from_bits<ieee754>(%d)
+  %v = cast<f32<ieee754>>(%h)
+  return (%v)
+}
+
+fn gguf_i8(byte: u8<wrap>) -> (v: f32<ieee754>)
+{
+  %a = cast<u32<wrap>>(byte)
+  %b = u32.xor(%a, 128:u32<wrap>)
+  %c = cast<i32<wrap>>(%b)
+  %d = i32.sub<wrap>(%c, 128:i32<wrap>)
+  %v = cast<f32<ieee754>>(%d)
+  return (%v)
+}
+
+; Escala o mínimo de 6 bits de Q4_K y Q5_K. Los últimos cuatro grupos comparten
+; sus dos bits altos con los primeros cuatro, y los bajos van en otro byte.
+fn gguf_seis_bits(primero: bool, byte: u8<wrap>, bajos: u32<wrap>) -> (v: f32<ieee754>)
+{
+  %a = cast<u32<wrap>>(byte)
+  %b = u32.and(%a, 63:u32<wrap>)
+  %c = u32.shr<wrap>(%a, 6:u32<wrap>)
+  %d = u32.shl<wrap>(%c, 4:u32<wrap>)
+  %e = u32.or(%d, bajos)
+  %f = select(primero, %b, %e)
+  %v = cast<f32<ieee754>>(%f)
+  return (%v)
+}
+
+; Q4_K y Q5_K tienen la misma cabecera. En Q5_K hay 32 bytes más con el quinto bit
+; de cada código. En Q4_K se ignora el quinto bit con una máscara de cero.
+fn gguf_filas_q45_k<I, B, Y>(ids: slice<I, shr, u32<wrap>>, pb: slice<B, shr, u8<wrap>>, cinco: bool, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(I, Y), disjoint(B, Y)
+{
+  %bytes = select(cinco, 176:u64<wrap>, 144:u64<wrap>)
+  %salto = select(cinco, 32:u64<wrap>, 0:u64<wrap>)
+  %mascara = select(cinco, 1:u32<wrap>, 0:u32<wrap>)
+  %y0 = par_for<Y>(out = (y, sy)) |%e| {
+    %fila = u64.div<wrap>(%e, k)
+    %fb = u64.mul<wrap>(%fila, k)
+    %c = u64.sub<wrap>(%e, %fb)
+    %o = cast<u64<wrap>>(ids[%fila])
+    %ok = u64.mul<wrap>(%o, k)
+    %pos = u64.add<wrap>(%ok, %c)
+    %bloque = u64.shr<wrap>(%pos, 8:u64<wrap>)
+    %j = u64.and(%pos, 255:u64<wrap>)
+    %bb = u64.mul<wrap>(%bloque, %bytes)
+    %p = u64.add<wrap>(de, %bb)
+    %g = u64.shr<wrap>(%j, 5:u64<wrap>)
+    %l = u64.and(%j, 31:u64<wrap>)
+    %par = u64.shr<wrap>(%g, 1:u64<wrap>)
+    %par32 = u64.shl<wrap>(%par, 5:u64<wrap>)
+    %h0 = u64.add<wrap>(%p, 16:u64<wrap>)
+    %h1 = u64.add<wrap>(%h0, %l)
+    %i0 = u64.add<wrap>(%h1, %salto)
+    %i = u64.add<wrap>(%i0, %par32)
+    %a = cast<u32<wrap>>(pb[%i])
+    %g32 = cast<u32<wrap>>(%g)
+    %g1 = u32.and(%g32, 1:u32<wrap>)
+    %s = u32.shl<wrap>(%g1, 2:u32<wrap>)
+    %b = u32.shr<wrap>(%a, %s)
+    %n0 = u32.and(%b, 15:u32<wrap>)
+    %h = cast<u32<wrap>>(pb[%h1])
+    %h2 = u32.shr<wrap>(%h, %g32)
+    %h3 = u32.and(%h2, %mascara)
+    %h4 = u32.shl<wrap>(%h3, 4:u32<wrap>)
+    %n = u32.or(%n0, %h4)
+    %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+    %p2 = u64.add<wrap>(%p, 2:u64<wrap>)
+    %p3 = u64.add<wrap>(%p, 3:u64<wrap>)
+    %d = call gguf_f16_bytes(pb[%p], pb[%p1])
+    %m = call gguf_f16_bytes(pb[%p2], pb[%p3])
+    %g3 = u64.and(%g, 3:u64<wrap>)
+    %p4 = u64.add<wrap>(%p, 4:u64<wrap>)
+    %pe = u64.add<wrap>(%p4, %g3)
+    %pz = u64.add<wrap>(%pe, 4:u64<wrap>)
+    %pa = u64.add<wrap>(%pe, 8:u64<wrap>)
+    %extra = cast<u32<wrap>>(pb[%pa])
+    %lo = u32.and(%extra, 15:u32<wrap>)
+    %hi = u32.shr<wrap>(%extra, 4:u32<wrap>)
+    %primero = u64.lt(%g, 4:u64<wrap>)
+    %escala = call gguf_seis_bits(%primero, pb[%pe], %lo)
+    %minimo = call gguf_seis_bits(%primero, pb[%pz], %hi)
+    %f = cast<f32<ieee754>>(%n)
+    %de = f32.mul<ieee754>(%d, %escala)
+    %mz = f32.mul<ieee754>(%m, %minimo)
+    %valor = f32.mul<ieee754>(%de, %f)
+    %v = f32.sub<ieee754>(%valor, %mz)
+    yield %v
+  }
+  return (%y0)
+}
+
+; Filas Q6_K: escala i8 por grupo de 16 y f16 por bloque de 256.
+fn gguf_filas_q6_k<I, B, Y>(ids: slice<I, shr, u32<wrap>>, pb: slice<B, shr, u8<wrap>>, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(I, Y), disjoint(B, Y)
+{
+  %y0 = par_for<Y>(out = (y, sy)) |%e| {
+    %fila = u64.div<wrap>(%e, k)
+    %fb = u64.mul<wrap>(%fila, k)
+    %c = u64.sub<wrap>(%e, %fb)
+    %o = cast<u64<wrap>>(ids[%fila])
+    %ok = u64.mul<wrap>(%o, k)
+    %pos = u64.add<wrap>(%ok, %c)
+    %bloque = u64.shr<wrap>(%pos, 8:u64<wrap>)
+    %j = u64.and(%pos, 255:u64<wrap>)
+    %bb = u64.mul<wrap>(%bloque, 210:u64<wrap>)
+    %p = u64.add<wrap>(de, %bb)
+    %mitad = u64.shr<wrap>(%j, 7:u64<wrap>)
+    %t0 = u64.shr<wrap>(%j, 5:u64<wrap>)
+    %t = u64.and(%t0, 3:u64<wrap>)
+    %l = u64.and(%j, 31:u64<wrap>)
+    %t1 = u64.and(%t, 1:u64<wrap>)
+    %t2 = u64.shr<wrap>(%t, 1:u64<wrap>)
+    %m64 = u64.shl<wrap>(%mitad, 6:u64<wrap>)
+    %m32 = u64.shl<wrap>(%mitad, 5:u64<wrap>)
+    %t32 = u64.shl<wrap>(%t1, 5:u64<wrap>)
+    %i0 = u64.add<wrap>(%p, %l)
+    %i1 = u64.add<wrap>(%i0, %m64)
+    %i = u64.add<wrap>(%i1, %t32)
+    %a = cast<u32<wrap>>(pb[%i])
+    %s0 = u64.shl<wrap>(%t2, 2:u64<wrap>)
+    %s = cast<u32<wrap>>(%s0)
+    %b = u32.shr<wrap>(%a, %s)
+    %n0 = u32.and(%b, 15:u32<wrap>)
+    %h0 = u64.add<wrap>(%i0, 128:u64<wrap>)
+    %h1 = u64.add<wrap>(%h0, %m32)
+    %h = cast<u32<wrap>>(pb[%h1])
+    %r0 = u64.shl<wrap>(%t, 1:u64<wrap>)
+    %r = cast<u32<wrap>>(%r0)
+    %h2 = u32.shr<wrap>(%h, %r)
+    %h3 = u32.and(%h2, 3:u32<wrap>)
+    %h4 = u32.shl<wrap>(%h3, 4:u32<wrap>)
+    %n1 = u32.or(%n0, %h4)
+    %n2 = cast<i32<wrap>>(%n1)
+    %n = i32.sub<wrap>(%n2, 32:i32<wrap>)
+    %pe = u64.add<wrap>(%p, 192:u64<wrap>)
+    %pd = u64.add<wrap>(%p, 208:u64<wrap>)
+    %g = u64.shr<wrap>(%j, 4:u64<wrap>)
+    %pd1 = u64.add<wrap>(%pd, 1:u64<wrap>)
+    %d = call gguf_f16_bytes(pb[%pd], pb[%pd1])
+    %pg = u64.add<wrap>(%pe, %g)
+    %escala = call gguf_i8(pb[%pg])
+    %f = cast<f32<ieee754>>(%n)
+    %de = f32.mul<ieee754>(%d, %escala)
+    %v = f32.mul<ieee754>(%de, %f)
+    yield %v
+  }
+  return (%y0)
+}
+
+; Las filas `ids` de una matriz de `k` columnas de ese formato, que empieza en el byte `de`: y es (len(ids), k). Es el embedding.
+fn gguf_filas<I, B, Y>(ids: slice<I, shr, u32<wrap>>, pb: slice<B, shr, u8<wrap>>, tipo: u64<wrap>, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(I, Y), disjoint(B, Y)
+{
+  %t0 = u64.eq(tipo, 14:u64<wrap>)
+  %s1 = gamma(%t0, then = {
+    %y0 = call gguf_filas_q6_k<I, B, Y>(ids, pb, de, y, k, sy)
+    yield %y0
+  }, else = {
+    %cuatro = u64.eq(tipo, 12:u64<wrap>)
+    %cinco = u64.eq(tipo, 13:u64<wrap>)
+    %k45 = bool.or(%cuatro, %cinco)
+    %s2 = gamma(%k45, then = {
+      %y1 = call gguf_filas_q45_k<I, B, Y>(ids, pb, %cinco, de, y, k, sy)
+      yield %y1
+    }, else = {
+      %t3 = u64.eq(tipo, 8:u64<wrap>)
+      %s4 = gamma(%t3, then = {
+        %y3 = par_for<Y>(out = (y, sy)) |%e| {
+          %f = u64.div<wrap>(%e, k)
+          %fb = u64.mul<wrap>(%f, k)
+          %c = u64.sub<wrap>(%e, %fb)
+          %o = cast<u64<wrap>>(ids[%f])
+          %ok = u64.mul<wrap>(%o, k)
+          %i = u64.add<wrap>(%ok, %c)
+          %b = u64.shr<wrap>(%i, 5:u64<wrap>)
+          %j = u64.and(%i, 31:u64<wrap>)
+          %bb = u64.mul<wrap>(%b, 34:u64<wrap>)
+          %p = u64.add<wrap>(de, %bb)
+          %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+          %p2 = u64.add<wrap>(%p, 2:u64<wrap>)
+          %pj = u64.add<wrap>(%p2, %j)
+          %d = call gguf_f16_bytes(pb[%p], pb[%p1])
+          %escala = call gguf_i8(pb[%pj])
+          %v = f32.mul<ieee754>(%d, %escala)
+          yield %v
+        }
+        yield %y3
+      }, else = {
+        %t4 = u64.eq(tipo, 30:u64<wrap>)
+        %s5 = gamma(%t4, then = {
+          %y4 = par_for<Y>(out = (y, sy)) |%e| {
+            %f = u64.div<wrap>(%e, k)
+            %fb = u64.mul<wrap>(%f, k)
+            %c = u64.sub<wrap>(%e, %fb)
+            %o = cast<u64<wrap>>(ids[%f])
+            %ok = u64.mul<wrap>(%o, k)
+            %i = u64.add<wrap>(%ok, %c)
+            %i2 = u64.shl<wrap>(%i, 1:u64<wrap>)
+            %p = u64.add<wrap>(de, %i2)
+            %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+            %a = cast<u32<wrap>>(pb[%p])
+            %byte1 = cast<u32<wrap>>(pb[%p1])
+            %a1 = u32.shl<wrap>(%a, 16:u32<wrap>)
+            %b1 = u32.shl<wrap>(%byte1, 24:u32<wrap>)
+            %bits = u32.or(%a1, %b1)
+            %v = f32.from_bits<ieee754>(%bits)
+            yield %v
+          }
+          yield %y4
+        }, else = {
+          %t5 = u64.eq(tipo, 0:u64<wrap>)
+          %s6 = gamma(%t5, then = {
+            %y6 = par_for<Y>(out = (y, sy)) |%e| {
+              %f = u64.div<wrap>(%e, k)
+              %fb = u64.mul<wrap>(%f, k)
+              %c = u64.sub<wrap>(%e, %fb)
+              %o = cast<u64<wrap>>(ids[%f])
+              %ok = u64.mul<wrap>(%o, k)
+              %i = u64.add<wrap>(%ok, %c)
+              %i2 = u64.shl<wrap>(%i, 2:u64<wrap>)
+              %p = u64.add<wrap>(de, %i2)
+              %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+              %p2 = u64.add<wrap>(%p, 2:u64<wrap>)
+              %p3 = u64.add<wrap>(%p, 3:u64<wrap>)
+              %a = cast<u32<wrap>>(pb[%p])
+              %byte1 = cast<u32<wrap>>(pb[%p1])
+              %byte2 = cast<u32<wrap>>(pb[%p2])
+              %d = cast<u32<wrap>>(pb[%p3])
+              %b1 = u32.shl<wrap>(%byte1, 8:u32<wrap>)
+              %c1 = u32.shl<wrap>(%byte2, 16:u32<wrap>)
+              %d1 = u32.shl<wrap>(%d, 24:u32<wrap>)
+              %ab = u32.or(%a, %b1)
+              %cd = u32.or(%c1, %d1)
+              %z = u32.or(%ab, %cd)
+              %v = f32.from_bits<ieee754>(%z)
+              yield %v
+            }
+            yield %y6
+          }, else = {
+            %y5 = par_for<Y>(out = (y, sy)) |%e| {
+              %f = u64.div<wrap>(%e, k)
+              %fb = u64.mul<wrap>(%f, k)
+              %c = u64.sub<wrap>(%e, %fb)
+              %o = cast<u64<wrap>>(ids[%f])
+              %ok = u64.mul<wrap>(%o, k)
+              %i = u64.add<wrap>(%ok, %c)
+              %i2 = u64.shl<wrap>(%i, 1:u64<wrap>)
+              %p = u64.add<wrap>(de, %i2)
+              %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+              %v = call gguf_f16_bytes(pb[%p], pb[%p1])
+              yield %v
+            }
+            yield %y5
+          })
+          yield %s6
+        })
+        yield %s5
+      })
+      yield %s4
+    })
+    yield %s2
+  })
+  return (%s1)
+}
+
+; ¿Es la GPU de un Mac? Allí van los productos `_m`, con sus matrices de 8 × 8 y sin sumas; en las demás, los `_w`.
+fn gguf_en_apple<>() -> (si: bool)
+{
+  %si = variant(when env.gpu_unified == 1:u64<wrap> => {
+    yield true
+  }, else => {
+    yield false
+  } | select = once)
+  return (%si)
+}
+
+; Un trozo: y = x·Wᵀ, con x de (filas, k), y de (filas, n) y W de n × k en el formato `tipo`, desde el byte `de`. En Q4_K y Q5_K hacen falta en `xs` las sumas de x
+; de 32 en 32 (`q35_block_sums`), salvo en la GPU de un Mac.
+fn gguf_trozo<X, XS, PB, PW, PH, PF, Y>(x: slice<X, shr, f32<ieee754>>, xs: slice<XS, shr, f32<ieee754>>, pb: slice<PB, shr, u8<wrap>>, pw: slice<PW, shr, u32<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, tipo: u64<wrap>, de: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, k: u64<wrap>, n: u64<wrap>, cpu: bool, sy: st<Y>) -> (sy': st<Y>)
+where disjoint(X, XS, PB, Y), disjoint(PW, X), disjoint(PW, XS), disjoint(PW, Y), disjoint(PH, X), disjoint(PH, XS), disjoint(PH, Y), disjoint(PF, X), disjoint(PF, XS), disjoint(PF, Y)
+{
+  %e = u64.mul<wrap>(n, k)
+  %si = u64.eq(tipo, 12:u64<wrap>)
+  %sy_22 = gamma(%si, then = {
+    %b = u64.shr<wrap>(%e, 8:u64<wrap>)
+    %b_2 = u64.mul<wrap>(%b, 144:u64<wrap>)
+    %sy_4 = gamma(cpu, then = {
+      %z = slice.sub(pb, de, %b_2)
+      %sy_2 = call gguf_lineal_q4_k<X, XS, PB, Y>(x, xs, %z, y, k, n, sy)
+      yield %sy_2
+    }, else = {
+      %v = u64.shr<wrap>(de, 2:u64<wrap>)
+      %v_2 = u64.shr<wrap>(%b_2, 2:u64<wrap>)
+      %z_2 = slice.sub(pw, %v, %v_2)
+      %apple = call gguf_en_apple<>()
+      %sy_3 = gamma(%apple, then = {
+        %sm = call gguf_lineal_q4_k_m<X, PW, Y>(x, %z_2, y, k, n, sy)
+        yield %sm
+      }, else = {
+        %sw = call gguf_lineal_q4_k_w<X, XS, PW, Y>(x, xs, %z_2, y, k, n, sy)
+        yield %sw
+      })
+      yield %sy_3
+    })
+    yield %sy_4
+  }, else = {
+    %si_2 = u64.eq(tipo, 14:u64<wrap>)
+    %sy_21 = gamma(%si_2, then = {
+      %b_3 = u64.shr<wrap>(%e, 8:u64<wrap>)
+      %b_4 = u64.mul<wrap>(%b_3, 210:u64<wrap>)
+      %sy_7 = gamma(cpu, then = {
+        %z_3 = slice.sub(pb, de, %b_4)
+        %sy_5 = call gguf_lineal_q6_k<X, PB, Y>(x, %z_3, y, k, n, sy)
+        yield %sy_5
+      }, else = {
+        %v_3 = u64.shr<wrap>(de, 1:u64<wrap>)
+        %v_4 = u64.shr<wrap>(%b_4, 1:u64<wrap>)
+        %z_4 = slice.sub(ph, %v_3, %v_4)
+        %apple = call gguf_en_apple<>()
+        %sy_6 = gamma(%apple, then = {
+          %sm = call gguf_lineal_q6_k_m<X, PH, Y>(x, %z_4, y, k, n, sy)
+          yield %sm
+        }, else = {
+          %sw = call gguf_lineal_q6_k_w<X, PH, Y>(x, %z_4, y, k, n, sy)
+          yield %sw
+        })
+        yield %sy_6
+      })
+      yield %sy_7
+    }, else = {
+      %si_3 = u64.eq(tipo, 13:u64<wrap>)
+      %sy_20 = gamma(%si_3, then = {
+        %b_5 = u64.shr<wrap>(%e, 8:u64<wrap>)
+        %b_6 = u64.mul<wrap>(%b_5, 176:u64<wrap>)
+        %sy_10 = gamma(cpu, then = {
+          %z_5 = slice.sub(pb, de, %b_6)
+          %sy_8 = call gguf_lineal_q5_k<X, XS, PB, Y>(x, xs, %z_5, y, k, n, sy)
+          yield %sy_8
+        }, else = {
+          %v_5 = u64.shr<wrap>(de, 2:u64<wrap>)
+          %v_6 = u64.shr<wrap>(%b_6, 2:u64<wrap>)
+          %z_6 = slice.sub(pw, %v_5, %v_6)
+          %apple = call gguf_en_apple<>()
+          %sy_9 = gamma(%apple, then = {
+            %sm = call gguf_lineal_q5_k_m<X, PW, Y>(x, %z_6, y, k, n, sy)
+            yield %sm
+          }, else = {
+            %sw = call gguf_lineal_q5_k_w<X, XS, PW, Y>(x, xs, %z_6, y, k, n, sy)
+            yield %sw
+          })
+          yield %sy_9
+        })
+        yield %sy_10
+      }, else = {
+        %si_4 = u64.eq(tipo, 8:u64<wrap>)
+        %sy_19 = gamma(%si_4, then = {
+          %b_7 = u64.shr<wrap>(%e, 5:u64<wrap>)
+          %b_8 = u64.mul<wrap>(%b_7, 34:u64<wrap>)
+          %sy_13 = gamma(cpu, then = {
+            %z_7 = slice.sub(pb, de, %b_8)
+            %sy_11 = call gguf_lineal_q8_0<X, PB, Y>(x, %z_7, y, k, n, sy)
+            yield %sy_11
+          }, else = {
+            %v_7 = u64.shr<wrap>(de, 1:u64<wrap>)
+            %v_8 = u64.shr<wrap>(%b_8, 1:u64<wrap>)
+            %z_8 = slice.sub(ph, %v_7, %v_8)
+            ; Las dos matrices de 16 filas de cada DeltaNet van más rápido con el otro, y un token las usa 36 veces. Lo decide la matriz y no las filas
+            ; de `x`, para que los bits no dependan de quién más vaya en la pasada.
+            %apple = call gguf_en_apple<>()
+            %muchas = u64.ge(n, 64:u64<wrap>)
+            %con_m = bool.and(%apple, %muchas)
+            %sy_12 = gamma(%con_m, then = {
+              %sm = call gguf_lineal_q8_0_m<X, PH, Y>(x, %z_8, y, k, n, sy)
+              yield %sm
+            }, else = {
+              %sw = call gguf_lineal_q8_0_w<X, PH, Y>(x, %z_8, y, k, n, sy)
+              yield %sw
+            })
+            yield %sy_12
+          })
+          yield %sy_13
+        }, else = {
+          %si_5 = u64.eq(tipo, 30:u64<wrap>)
+          %sy_18 = gamma(%si_5, then = {
+            %v_9 = u64.shr<wrap>(de, 1:u64<wrap>)
+            %z_9 = slice.sub(ph, %v_9, %e)
+            %sy_14 = gamma(cpu, then = {
+              %sy_31 = call llm_linear_bf16<X, PH, Y>(x, %z_9, y, k, n, sy)
+              yield %sy_31
+            }, else = {
+              %sy_32 = call llm_linear_bf16_nulos<X, PH, Y>(x, %z_9, y, k, n, sy)
+              yield %sy_32
+            })
+            yield %sy_14
+          }, else = {
+            %si_6 = u64.eq(tipo, 0:u64<wrap>)
+            %sy_17 = gamma(%si_6, then = {
+              %v_10 = u64.shr<wrap>(de, 2:u64<wrap>)
+              %z_10 = slice.sub(pw, %v_10, %e)
+              %sy_15 = call gguf_lineal_f32<X, PW, Y>(x, %z_10, y, k, n, sy)
+              yield %sy_15
+            }, else = {
+              %v_11 = u64.shr<wrap>(de, 1:u64<wrap>)
+              %z_11 = slice.sub(pf, %v_11, %e)
+              %sy_16 = call gguf_lineal_f16<X, PF, Y>(x, %z_11, y, k, n, sy)
+              yield %sy_16
+            })
+            yield %sy_17
+          })
+          yield %sy_18
+        })
+        yield %sy_19
+      })
+      yield %sy_20
+    })
+    yield %sy_21
+  })
+  return (%sy_22)
+}
+
+; La matriz `m` de `mt` entera: y = x·Wᵀ, con y de (filas, n). Con varias filas y varios trozos, sus salidas pasan por `jn`, que mide como y.
+fn gguf_matriz<X, XS, PB, PW, PH, PF, MT, Y, JN>(x: slice<X, shr, f32<ieee754>>, xs: slice<XS, shr, f32<ieee754>>, pb: slice<PB, shr, u8<wrap>>, pw: slice<PW, shr, u32<wrap>>, ph: slice<PH, shr, u16<wrap>>, pf: slice<PF, shr, f16<ieee754>>, mt: slice<MT, shr, u32<wrap>>, m: u64<wrap>, y: slice<Y, mut, f32<ieee754>>, jn: slice<JN, mut, f32<ieee754>>, k: u64<wrap>, cpu: bool, sy: st<Y>, sjn: st<JN>) -> (sy': st<Y>, sjn': st<JN>)
+where disjoint(X, XS, PB, MT, Y, JN), disjoint(PW, X), disjoint(PW, XS), disjoint(PW, MT), disjoint(PW, Y), disjoint(PW, JN), disjoint(PH, X), disjoint(PH, XS), disjoint(PH, MT), disjoint(PH, Y), disjoint(PH, JN), disjoint(PF, X), disjoint(PF, XS), disjoint(PF, MT), disjoint(PF, Y), disjoint(PF, JN)
+{
+  %a = u64.mul<wrap>(16:u64<wrap>, m)
+  %trozos = cast<u64<wrap>>(mt[%a])
+  %n = u64.add<wrap>(%a, 1:u64<wrap>)
+  %n_2 = u64.add<wrap>(%n, %trozos)
+  %n_3 = cast<u64<wrap>>(mt[%n_2])
+  %filas = slice.len(y)
+  %filas_2 = u64.div<wrap>(%filas, %n_3)
+  %junta = u64.gt(%trozos, 1:u64<wrap>)
+  %junta_2 = u64.gt(%filas_2, 1:u64<wrap>)
+  %junta_3 = bool.and(%junta, %junta_2)
+  (%sy_5, %sjn_5) = theta_while(max = %trozos, init = (sy, sjn)) |%p, (%sy_2, %sjn_2)| {
+    %c = u64.add<wrap>(%a, 1:u64<wrap>)
+    %c_2 = u64.add<wrap>(%c, %p)
+    %c_3 = cast<u64<wrap>>(mt[%c_2])
+    %d = u64.add<wrap>(%a, 2:u64<wrap>)
+    %d_2 = u64.add<wrap>(%d, %p)
+    %d_3 = cast<u64<wrap>>(mt[%d_2])
+    %d_4 = u64.sub<wrap>(%d_3, %c_3)
+    %tipo = u64.add<wrap>(%a, 6:u64<wrap>)
+    %tipo_2 = u64.add<wrap>(%tipo, %p)
+    %tipo_3 = cast<u64<wrap>>(mt[%tipo_2])
+    %tipo_4 = u64.and(%tipo_3, 255:u64<wrap>)
+    %de = u64.add<wrap>(%a, 6:u64<wrap>)
+    %de_2 = u64.add<wrap>(%de, %p)
+    %de_3 = cast<u64<wrap>>(mt[%de_2])
+    %de_4 = u64.shr<wrap>(%de_3, 8:u64<wrap>)
+    %de_5 = u64.shl<wrap>(%de_4, 32:u64<wrap>)
+    %de_6 = u64.add<wrap>(%a, 10:u64<wrap>)
+    %de_7 = u64.add<wrap>(%de_6, %p)
+    %de_8 = cast<u64<wrap>>(mt[%de_7])
+    %de_9 = u64.or(%de_5, %de_8)
+    (%sy_4, %sjn_4) = gamma(%junta_3, then = {
+      %v = u64.mul<wrap>(%filas_2, %c_3)
+      %v_2 = u64.mul<wrap>(%filas_2, %d_4)
+      %z = slice.sub(jn, %v, %v_2)
+      %sjn_3 = call gguf_trozo<X, XS, PB, PW, PH, PF, JN>(x, xs, pb, pw, ph, pf, %tipo_4, %de_9, %z, k, %d_4, cpu, %sjn_2)
+      yield (%sy_2, %sjn_3)
+    }, else = {
+      %v_3 = u64.mul<wrap>(%filas_2, %d_4)
+      %z_2 = slice.sub(y, %c_3, %v_3)
+      %sy_3 = call gguf_trozo<X, XS, PB, PW, PH, PF, Y>(x, xs, pb, pw, ph, pf, %tipo_4, %de_9, %z_2, k, %d_4, cpu, %sy_2)
+      yield (%sy_3, %sjn_2)
+    })
+    yield (continue = true, next_sy_2 = %sy_4, next_sjn_2 = %sjn_4)
+  }
+  (%sy_7, %sjn_7) = gamma(%junta_3, then = {
+    %v_4 = u64.add<wrap>(%a, 1:u64<wrap>)
+    %v_5 = u64.add<wrap>(%trozos, 1:u64<wrap>)
+    %z_3 = slice.sub(mt, %v_4, %v_5)
+    (%sy_6, %sjn_6) = call gguf_junta<MT, JN, Y>(%z_3, jn, y, %n_3, %sy_5) lend(%sjn_5)
+    yield (%sy_6, %sjn_6)
+  }, else = {
+    yield (%sy_5, %sjn_5)
+  })
+  return (%sy_7, %sjn_7)
+}

@@ -1,0 +1,245 @@
+module osir.red.nodos v1
+
+; Conecta todos con todos a los equipos que van a repartirse un cálculo con `io.allgather`
+; (spec/io.md §3.5). Cada uno recibe la misma lista de direcciones y su puesto en ella. Un ejemplo
+; completo está en examples/red/reparte.osir.
+;
+; No hay contraseña ni cifrado: quien llegue al puerto y sepa el saludo entra. Es para una red
+; propia, como un cable entre dos equipos, escuchando solo en la dirección de ese cable.
+
+; Lee «a.b.c.d:puerto» en x[de..a). `bien` es falso si no es eso.
+fn nodos_lee<X>(x: slice<X, shr, u8<wrap>>, de: u64<wrap>, a: u64<wrap>) -> (dir: u32<wrap>, puerto: u32<wrap>, bien: bool)
+{
+  %max = u64.sub<wrap>(a, de)
+  ; Cuántos números van acabados, el que se lee, sus cifras y la dirección.
+  (%k9, %v9, %c9, %d9, %b9) = theta_while(max = %max, init = (0:u32<wrap>, 0:u32<wrap>, 0:u32<wrap>, 0:u32<wrap>, true)) |%i, (%k, %v, %c, %d, %b)| {
+    %p = u64.add<wrap>(de, %i)
+    %x = cast<u32<wrap>>(x[%p])
+    %y = u32.sub<wrap>(%x, 48:u32<wrap>)
+    %cifra = u32.lt(%y, 10:u32<wrap>)
+    (%k1, %v1, %c1, %d1, %b1) = gamma(%cifra, then = {
+      %v2 = u32.mul<wrap>(%v, 10:u32<wrap>)
+      %v3 = u32.add<wrap>(%v2, %y)
+      %c2 = u32.add<wrap>(%c, 1:u32<wrap>)
+      %b2 = u32.le(%c2, 5:u32<wrap>)
+      yield (%k, %v3, %c2, %d, %b2)
+    }, else = {
+      ; Los tres primeros acaban en punto y el cuarto, en dos puntos.
+      %ultimo = u32.eq(%k, 3:u32<wrap>)
+      %toca = select(%ultimo, 58:u32<wrap>, 46:u32<wrap>)
+      %q1 = u32.eq(%x, %toca)
+      %q2 = u32.lt(%k, 4:u32<wrap>)
+      %q3 = u32.gt(%c, 0:u32<wrap>)
+      %q4 = u32.lt(%v, 256:u32<wrap>)
+      %q5 = bool.and(%q1, %q2)
+      %q6 = bool.and(%q3, %q4)
+      %q7 = bool.and(%q5, %q6)
+      %d2 = u32.shl<wrap>(%d, 8:u32<wrap>)
+      %d3 = u32.or(%d2, %v)
+      %k2 = u32.add<wrap>(%k, 1:u32<wrap>)
+      yield (%k2, 0:u32<wrap>, 0:u32<wrap>, %d3, %q7)
+    })
+    yield (continue = %b1, next_k = %k1, next_v = %v1, next_c = %c1, next_d = %d1, next_b = %b1)
+  }
+  %r1 = u32.eq(%k9, 4:u32<wrap>)
+  %r2 = u32.gt(%c9, 0:u32<wrap>)
+  %r3 = u32.lt(%v9, 65536:u32<wrap>)
+  %r4 = u32.gt(%v9, 0:u32<wrap>)
+  %r5 = bool.and(%r1, %r2)
+  %r6 = bool.and(%r3, %r4)
+  %r7 = bool.and(%r5, %r6)
+  %bien = bool.and(%r7, %b9)
+  return (%d9, %v9, %bien)
+}
+
+; Lo que falta hasta `fin`, o 0.
+fn nodos_falta<>(fin: u64<wrap>, w: st<world>) -> (ns: u64<wrap>, w': st<world>)
+{
+  (%t, %w1) = io.clock(w)
+  %queda = u64.lt(%t, fin)
+  %d = u64.sub<wrap>(fin, %t)
+  %ns = select(%queda, %d, 0:u64<wrap>)
+  return (%ns, %w1)
+}
+
+; Espera a que `fd` tenga algo, como mucho `ns`. Con -1 solo deja pasar el tiempo.
+fn nodos_espera<T>(fd: i32<wrap>, tabla: slice<T, mut, u64<wrap>>, ns: u64<wrap>, st: st<T>, w: st<world>) -> (hay: bool, st': st<T>, w': st<world>)
+{
+  %u = cast<u32<wrap>>(fd)
+  %b = cast<u64<wrap>>(%u)
+  %e = u64.or(%b, 4294967296:u64<wrap>)
+  %t1 = store<T>(tabla, 0:u64<wrap>, %e, st)
+  (%n, %err, %t2, %w1) = io.poll(tabla, 1:u64<wrap>, ns, %t1, w)
+  %x = u64.ne(%n, 0:u64<wrap>)
+  %y = u32.eq(%err, 0:u32<wrap>)
+  %hay = bool.and(%x, %y)
+  return (%hay, %t2, %w1)
+}
+
+; El saludo de quien se conecta: «OSIR», su puesto, cuántos son y dos ceros.
+fn nodos_saludo<>(yo: u64<wrap>, n: u64<wrap>, k: u64<wrap>) -> (b: u8<wrap>)
+{
+  %q = u64.shl<wrap>(n, 40:u64<wrap>)
+  %y = u64.shl<wrap>(yo, 32:u64<wrap>)
+  %m = u64.or(1380537167:u64<wrap>, %y)
+  %v = u64.or(%m, %q)
+  %s = u64.shl<wrap>(k, 3:u64<wrap>)
+  %r = u64.shr<wrap>(%v, %s)
+  %b = cast<u8<wrap>>(%r)
+  return (%b)
+}
+
+; Se conecta con el nodo `j`, que quizá aún no ha arrancado: insiste hasta `fin`.
+fn nodos_llama<M, T>(yo: u64<wrap>, n: u64<wrap>, dir: u32<wrap>, puerto: u32<wrap>, msj: slice<M, mut, u8<wrap>>, tabla: slice<T, mut, u64<wrap>>, fin: u64<wrap>, sm: st<M>, st: st<T>, w: st<world>) -> (fd: i32<wrap>, sm': st<M>, st': st<T>, w': st<world>)
+where disjoint(M, T)
+{
+  %nadie = i32.sub<wrap>(0:i32<wrap>, 1:i32<wrap>)
+  (%c9, %t9, %w9) = theta_while(max = 18446744073709551615:u64<wrap>, init = (%nadie, st, w)) |%i, (%c, %t, %ww)| {
+    (%ns, %w1) = call nodos_falta<>(fin, %ww)
+    %queda = u64.gt(%ns, 0:u64<wrap>)
+    (%c1, %t1, %w2) = gamma(%queda, then = {
+      (%x, %e, %w3) = io.connect(dir, puerto, %ns, %w1)
+      %mal = u32.ne(%e, 0:u32<wrap>)
+      %pausa = select(%mal, 20000000:u64<wrap>, 0:u64<wrap>)
+      %nadie1 = i32.sub<wrap>(0:i32<wrap>, 1:i32<wrap>)
+      (%nada, %t2, %w4) = call nodos_espera<T>(%nadie1, tabla, %pausa, %t, %w3)
+      yield (%x, %t2, %w4)
+    }, else = {
+      yield (%c, %t, %w1)
+    })
+    %aun = i32.lt(%c1, 0:i32<wrap>)
+    %sigue = bool.and(%aun, %queda)
+    yield (continue = %sigue, next_c = %c1, next_t = %t1, next_ww = %w2)
+  }
+  %m9 = theta_while(max = 8:u64<wrap>, init = sm) |%k, %m| {
+    %b = call nodos_saludo<>(yo, n, %k)
+    %m1 = store<M>(msj, %k, %b, %m)
+    yield (continue = true, next_acc = %m1)
+  }
+  %hay = i32.ge(%c9, 0:i32<wrap>)
+  (%fd, %m10, %w10) = gamma(%hay, then = {
+    (%k, %e, %m1, %w1) = io.write_some(%c9, msj, 0:u64<wrap>, 8:u64<wrap>, %m9, %w9)
+    %x = u64.eq(%k, 8:u64<wrap>)
+    %y = u32.eq(%e, 0:u32<wrap>)
+    %z = bool.and(%x, %y)
+    %nadie1 = i32.sub<wrap>(0:i32<wrap>, 1:i32<wrap>)
+    %f = select(%z, %c9, %nadie1)
+    yield (%f, %m1, %w1)
+  }, else = {
+    yield (%c9, %m9, %w9)
+  })
+  return (%fd, %m10, %t9, %w10)
+}
+
+; Atiende a uno que se conecta. Si su saludo es de un nodo que falta, apunta su conexión y `mas` es 1.
+; Si es un desconocido o uno repetido lo cierra, y `cierre` es el error de cerrarlo, que no importa.
+fn nodos_atiende<F, M, T>(yo: u64<wrap>, n: u64<wrap>, c: i32<wrap>, fds: slice<F, mut, i32<wrap>>, msj: slice<M, mut, u8<wrap>>, tabla: slice<T, mut, u64<wrap>>, sf: st<F>, sm: st<M>, st: st<T>, w: st<world>) -> (mas: u64<wrap>, cierre: u32<wrap>, sf': st<F>, sm': st<M>, st': st<T>, w': st<world>)
+where disjoint(F, M, T)
+{
+  (%hay, %t1, %w1) = call nodos_espera<T>(c, tabla, 1000000000:u64<wrap>, st, w)
+  %pide = select(%hay, 8:u64<wrap>, 0:u64<wrap>)
+  (%k, %e, %m1, %w2) = io.read_some(c, msj, 0:u64<wrap>, %pide, sm, %w1)
+  (%j8, %m2) = load<M>(msj, 4:u64<wrap>, %m1)
+  %j = cast<u64<wrap>>(%j8)
+  (%igual, %m3) = theta_while(max = 8:u64<wrap>, init = (true, %m2)) |%i, (%b, %m)| {
+    (%x, %m4) = load<M>(msj, %i, %m)
+    %q = call nodos_saludo<>(%j, n, %i)
+    %y = u8.eq(%x, %q)
+    yield (continue = %y, next_b = %y, next_m = %m4)
+  }
+  %a1 = u64.eq(%k, 8:u64<wrap>)
+  %a2 = u32.eq(%e, 0:u32<wrap>)
+  %a3 = u64.gt(%j, yo)
+  %a4 = u64.lt(%j, n)
+  %a5 = bool.and(%a1, %a2)
+  %a6 = bool.and(%a3, %a4)
+  %a7 = bool.and(%a5, %a6)
+  %vale = bool.and(%a7, %igual)
+  (%entra, %f1) = gamma(%vale, then = {
+    (%viejo, %f2) = load<F>(fds, %j, sf)
+    %libre = i32.lt(%viejo, 0:i32<wrap>)
+    %nuevo = select(%libre, c, %viejo)
+    %f3 = store<F>(fds, %j, %nuevo, %f2)
+    yield (%libre, %f3)
+  }, else = {
+    yield (false, sf)
+  })
+  (%mas, %cierre, %w3) = gamma(%entra, then = {
+    yield (1:u64<wrap>, 0:u32<wrap>, %w2)
+  }, else = {
+    (%ec, %w4) = io.close(c, %w2)
+    yield (0:u64<wrap>, %ec, %w4)
+  })
+  return (%mas, %cierre, %f1, %m3, %t1, %w3)
+}
+
+; Deja en `fds` una conexión con cada uno de los `n` nodos y -1 en el puesto `yo`. Llama a los que
+; van antes en la lista y espera a los que van después. `faltan` es 0 si están todos antes de
+; `plazo_ns`; si no, las conexiones hechas se quedan en `fds` y las cierra quien llama.
+fn nodos_une<D, P, F>(yo: u64<wrap>, dirs: slice<D, shr, u32<wrap>>, puertos: slice<P, shr, u32<wrap>>, fds: slice<F, mut, i32<wrap>>, plazo_ns: u64<wrap>, sf: st<F>, w: st<world>) -> (faltan: u64<wrap>, sf': st<F>, w': st<world>)
+where disjoint(D, F), disjoint(P, F)
+{
+  %n = slice.len(fds)
+  (%msj, %m0) = region.alloc<M>(8:u64<wrap>, u8<wrap>)
+  (%tabla, %t0) = region.alloc<T>(1:u64<wrap>, u64<wrap>)
+  (%ahora, %w0) = io.clock(w)
+  %fin = u64.add<wrap>(%ahora, plazo_ns)
+  %nadie = i32.sub<wrap>(0:i32<wrap>, 1:i32<wrap>)
+  %f0 = theta_while(max = %n, init = sf) |%k, %f| {
+    %f1 = store<F>(fds, %k, %nadie, %f)
+    yield (continue = true, next_acc = %f1)
+  }
+  (%oye, %quepuerto, %el, %w1) = io.listen(dirs[yo], puertos[yo], %w0)
+  %oigo = u32.eq(%el, 0:u32<wrap>)
+  %antes = select(%oigo, yo, 0:u64<wrap>)
+  (%h1, %f2, %m1, %t1, %w2) = theta_while(max = %antes, init = (0:u64<wrap>, %f0, %m0, %t0, %w1)) |%j, (%h, %f, %m, %t, %ww)| {
+    (%c, %m2, %t2, %w3) = call nodos_llama<M, T>(yo, %n, dirs[%j], puertos[%j], %msj, %tabla, %fin, %m, %t, %ww)
+    %f3 = store<F>(fds, %j, %c, %f)
+    %si = i32.ge(%c, 0:i32<wrap>)
+    %h2 = u64.add<wrap>(%h, 1:u64<wrap>)
+    %h3 = select(%si, %h2, %h)
+    yield (continue = %si, next_h = %h3, next_f = %f3, next_m = %m2, next_t = %t2, next_ww = %w3)
+  }
+  %otros = u64.sub<wrap>(%n, 1:u64<wrap>)
+  %todos = u64.eq(%h1, %antes)
+  %atiendo = bool.and(%oigo, %todos)
+  %vueltas = select(%atiendo, 18446744073709551615:u64<wrap>, 0:u64<wrap>)
+  (%h9, %f9, %m9, %t9, %w9) = theta_while(max = %vueltas, init = (%h1, %f2, %m1, %t1, %w2)) |%i, (%h, %f, %m, %t, %ww)| {
+    (%ns, %w3) = call nodos_falta<>(%fin, %ww)
+    %queda = u64.gt(%ns, 0:u64<wrap>)
+    %faltan = u64.lt(%h, %otros)
+    %toca = bool.and(%queda, %faltan)
+    (%h4, %f4, %m4, %t4, %w4) = gamma(%toca, then = {
+      (%hay, %t5, %w5) = call nodos_espera<T>(%oye, %tabla, %ns, %t, %w3)
+      (%c, %ea, %w6) = io.accept(%oye, %w5)
+      %x = u32.eq(%ea, 0:u32<wrap>)
+      %y = i32.ge(%c, 0:i32<wrap>)
+      %z = bool.and(%x, %y)
+      (%h6, %f6, %m6, %t6, %w7) = gamma(%z, then = {
+        (%mas, %ec, %f7, %m7, %t7, %w8) = call nodos_atiende<F, M, T>(yo, %n, %c, fds, %msj, %tabla, %f, %m, %t5, %w6)
+        %h7 = u64.add<wrap>(%h, %mas)
+        yield (%h7, %f7, %m7, %t7, %w8)
+      }, else = {
+        yield (%h, %f, %m, %t5, %w6)
+      })
+      yield (%h6, %f6, %m6, %t6, %w7)
+    }, else = {
+      yield (%h, %f, %m, %t, %w3)
+    })
+    yield (continue = %toca, next_h = %h4, next_f = %f4, next_m = %m4, next_t = %t4, next_ww = %w4)
+  }
+  %quedan = u64.sub<wrap>(%otros, %h9)
+  (%faltan, %w10) = gamma(%oigo, then = {
+    (%ec, %w11) = io.close(%oye, %w9)
+    %bien = u32.eq(%ec, 0:u32<wrap>)
+    %uno = u64.add<wrap>(%quedan, 1:u64<wrap>)
+    %q = select(%bien, %quedan, %uno)
+    yield (%q, %w11)
+  }, else = {
+    ; Sin poder escuchar no se ha unido a nadie, tampoco si iba solo.
+    yield (%n, %w9)
+  })
+  %w13 = region.escape(M -> world, %m9, %w10)
+  %w14 = region.escape(T -> world, %t9, %w13)
+  return (%faltan, %f9, %w14)
+}

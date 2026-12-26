@@ -1,0 +1,15 @@
+module calibration.dense v1
+fn layer<X, W, Y>(
+  x: slice<X, shr, f32<ieee754>>,
+  weights: slice<W, shr, f32<ieee754>>,
+  out: slice<Y, mut, f32<ieee754>>,
+  sx: st<X>, sw: st<W>, sy: st<Y>
+) -> (sx': st<X>, sw': st<W>, sy': st<Y>)
+where disjoint(X, Y), disjoint(W, Y)
+{
+  %d = slice.len(x)
+  %n = slice.len(out)
+  (%sx1, %sw1, %sy1) = call osir.batch_dot_f32<X, W, Y>(x, weights, out, %d, %n, sx, sw, sy)
+  %sy2 = call osir.relu_f32<Y>(out, %sy1)
+  return (%sx1, %sw1, %sy2)
+}

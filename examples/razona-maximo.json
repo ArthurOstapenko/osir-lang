@@ -1,0 +1,106 @@
+{
+  "calibracion": {
+    "alias": [
+      {
+        "texto": "big(1,2)=",
+        "objetivo": "2"
+      },
+      {
+        "texto": "big(4,1)=",
+        "objetivo": "4"
+      },
+      {
+        "texto": "big(3,7)=",
+        "objetivo": "7"
+      },
+      {
+        "texto": "big(8,3)=",
+        "objetivo": "8"
+      }
+    ],
+    "maximo": [
+      "max(1,2)=",
+      "max(4,1)=",
+      "max(3,7)=",
+      "max(8,3)="
+    ],
+    "_control": [
+      "min(2,1)=",
+      "sum(3,4)=",
+      "The biggest"
+    ]
+  },
+  "seleccion": {
+    "alias": [
+      {
+        "texto": "big(2,5)=",
+        "objetivo": "5"
+      },
+      {
+        "texto": "big(7,3)=",
+        "objetivo": "7"
+      },
+      {
+        "texto": "big(3,1)=",
+        "objetivo": "3"
+      },
+      {
+        "texto": "big(4,8)=",
+        "objetivo": "8"
+      }
+    ],
+    "maximo": [
+      "max(2,5)=",
+      "max(7,3)=",
+      "max(3,1)=",
+      "max(4,8)="
+    ],
+    "_control": [
+      "min(5,2)=",
+      "sum(1,2)=",
+      "El mayor"
+    ]
+  },
+  "reserva": {
+    "alias": [
+      {
+        "texto": "big(6,2)=",
+        "objetivo": "6"
+      },
+      {
+        "texto": "big(1,9)=",
+        "objetivo": "9"
+      },
+      {
+        "texto": "big(3,8)=",
+        "objetivo": "8"
+      },
+      {
+        "texto": "big(9,4)=",
+        "objetivo": "9"
+      },
+      {
+        "texto": "big(2,7)=",
+        "objetivo": "7"
+      },
+      {
+        "texto": "big(5,1)=",
+        "objetivo": "5"
+      }
+    ],
+    "maximo": [
+      "max(6,2)=",
+      "max(1,9)=",
+      "max(3,8)=",
+      "max(9,4)=",
+      "max(2,7)=",
+      "max(5,1)="
+    ],
+    "_control": [
+      "min(2,6)=",
+      "sum(3,7)=",
+      "The capital of Spain is",
+      "If A>B and B>C, then A"
+    ]
+  }
+}

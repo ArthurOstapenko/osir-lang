@@ -1,0 +1,25 @@
+module example.shared_rows v1
+
+; Con build-lib --target=auto la CPU y la GPU pueden escribir filas disjuntas.
+; La última fila puede ser corta. El valor inicial se incorpora una sola vez.
+fn row_totals<R,S>(x: slice<R, shr, u64<wrap>>, out: slice<S, mut, u64<wrap>>, so: st<S>) -> (so': st<S>)
+where disjoint(R,S)
+{
+  %n = slice.len(x)
+  %s = par_for<S>(out = (out, so)) |%i| {
+    %base = u64.mul<wrap>(%i, 4099:u64<wrap>)
+    %total = fold<+, u64<wrap>>(0:u64<wrap>..4099:u64<wrap>, init = 17:u64<wrap>) |%j| {
+      %at = u64.add<wrap>(%base, %j)
+      %valid = u64.lt(%at, %n)
+      %value = gamma(%valid, then = {
+        %v = u64.xor<wrap>(x[%at], %i)
+        yield %v
+      }, else = {
+        yield 0:u64<wrap>
+      })
+      yield %value
+    }
+    yield %total
+  }
+  return (%s)
+}

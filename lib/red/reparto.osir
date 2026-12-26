@@ -1,0 +1,493 @@
+module osir.red.reparto v1
+
+; Cuánto le toca a cada equipo de un cálculo que se repite, según lo rápido que va cada uno, la memoria que
+; tiene y lo que cuesta reunirse. No mide ni habla con nadie: con las mismas medidas decide lo mismo en
+; todos. Un ejemplo completo está en examples/red/modelo_filas.osir.
+;
+; El cálculo es una lista de tramos. Cada tramo se puede hacer entero en todos los equipos o repartido, y
+; entonces hay que reunirse al acabarlo. Repartir ahorra cálculo y cuesta una reunión: se decide tramo a
+; tramo, y también cuántos equipos ayudan. Con una red lenta puede salir que ninguno.
+;
+; `eq`, dos por equipo: ns por byte leído y bytes de memoria. `red`: lo que cuesta una reunión, ns fijos y
+; ns por byte, y qué parte del tiempo hay que ahorrar para que el más rápido no se quede solo, si le cabe: 0,05 es un
+; 5 %. Sin ese margen, lo que se equivoque la medida puede repartir para nada. `tr`, seis por tramo: bytes que lee, bytes que ocupa, bytes que se reúnen, cuántas veces se
+; hace, en cuántas partes se puede cortar y de cuántas es cada grupo. Un equipo se lleva grupos enteros o
+; un trozo de uno solo. Solo el tramo 0 mira los grupos, y no puede tener más de 64 partes.
+;
+; `rep`, lo que decide: 0 cuántos equipos ayudan (0: no cabe), 1 los tramos repartidos, un bit cada uno,
+; 2 los ns que espera, 3 los que tardaría el mejor solo (0: no le cabe), 4 `n`, 5 `nt`; desde el 8, qué
+; equipos son, del más rápido al más lento, y desde el 8 + n, por tramo, n + 1 cortes en partes.
+
+fn rp_mide(n: u64<wrap>, nt: u64<wrap>) -> (largo: u64<wrap>)
+{
+  %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+  %c = u64.mul<wrap>(nt, %n1)
+  %a = u64.add<wrap>(n, 8:u64<wrap>)
+  %largo = u64.add<wrap>(%a, %c)
+  return (%largo)
+}
+
+fn rp_lee<X>(x: slice<X, shr, f64<ieee754>>, i: u64<wrap>, por: u64<wrap>, j: u64<wrap>) -> (v: f64<ieee754>)
+{
+  %a = u64.mul<wrap>(i, por)
+  %k = u64.add<wrap>(%a, j)
+  %v = f64.add<ieee754>(x[%k], 0.0:f64<ieee754>)
+  return (%v)
+}
+
+fn rp_ve<U>(u: slice<U, mut, f64<ieee754>>, de: u64<wrap>, j: u64<wrap>, su: st<U>) -> (v: f64<ieee754>, su': st<U>)
+{
+  %k = u64.add<wrap>(de, j)
+  (%v, %s) = load<U>(u, %k, su)
+  return (%v, %s)
+}
+
+fn rp_pon<U>(u: slice<U, mut, f64<ieee754>>, de: u64<wrap>, j: u64<wrap>, v: f64<ieee754>, su: st<U>) -> (su': st<U>)
+{
+  %k = u64.add<wrap>(de, j)
+  %s = store<U>(u, %k, v, su)
+  return (%s)
+}
+
+; La mesa `u`: 0 el orden de los equipos; 64 la parte de cada uno; 128 la que le cabe; 192 los cortes del
+; tramo 0; 320 lo mejor hasta cada corte con los primeros k equipos, y 4545 desde dónde.
+
+; La velocidad que cuenta para el orden: con `fija`, el equipo 0 va por delante de todos.
+fn rp_turno<E>(i: u64<wrap>, fija: u64<wrap>, eq: slice<E, shr, f64<ieee754>>) -> (v: f64<ieee754>)
+{
+  %a = call rp_lee<E>(eq, i, 2:u64<wrap>, 0:u64<wrap>)
+  %b = u64.lt(i, fija)
+  %v = select(%b, -1.0:f64<ieee754>, %a)
+  return (%v)
+}
+
+; Los equipos, del más rápido al más lento. A igual velocidad, en el orden en que vienen.
+fn rp_orden<E, U>(n: u64<wrap>, fija: u64<wrap>, eq: slice<E, shr, f64<ieee754>>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (su': st<U>)
+where disjoint(E, U)
+{
+  %s9 = theta_while(max = n, init = su) |%i, %s| {
+    %v = call rp_turno<E>(%i, fija, eq)
+    ; Los que van detrás de él se corren un sitio.
+    (%h9, %s2) = theta_while(max = %i, init = (%i, %s)) |%j, (%h, %z)| {
+      %h1 = u64.sub<wrap>(%h, 1:u64<wrap>)
+      (%o, %z1) = load<U>(u, %h1, %z)
+      %oi = cast<u64<wrap>>(%o)
+      %vo = call rp_turno<E>(%oi, fija, eq)
+      %corre = f64.lt<ieee754>(%v, %vo)
+      %z2 = gamma(%corre, then = {
+        %z3 = store<U>(u, %h, %o, %z1)
+        yield %z3
+      }, else = {
+        yield %z1
+      })
+      %h2 = select(%corre, %h1, %h)
+      yield (continue = %corre, next_h = %h2, next_z = %z2)
+    }
+    %fi = cast<f64<ieee754>>(%i)
+    %s3 = store<U>(u, %h9, %fi, %s2)
+    yield (continue = true, next_acc = %s3)
+  }
+  return (%s9)
+}
+
+; Los ns por byte y la memoria del que va en el puesto `k`.
+fn rp_equipo<E, U>(k: u64<wrap>, eq: slice<E, shr, f64<ieee754>>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (ns: f64<ieee754>, mem: f64<ieee754>, su': st<U>)
+where disjoint(E, U)
+{
+  (%o, %s) = load<U>(u, k, su)
+  %i = cast<u64<wrap>>(%o)
+  %ns = call rp_lee<E>(eq, %i, 2:u64<wrap>, 0:u64<wrap>)
+  %mem = call rp_lee<E>(eq, %i, 2:u64<wrap>, 1:u64<wrap>)
+  return (%ns, %mem, %s)
+}
+
+; Si un equipo puede llevarse las partes [a, b): ninguna, grupos enteros o un trozo de un solo grupo.
+fn rp_puede(a: u64<wrap>, b: u64<wrap>, g: u64<wrap>) -> (si: bool)
+{
+  %nada = u64.eq(a, b)
+  %ra = u64.rem<wrap>(a, g)
+  %rb = u64.rem<wrap>(b, g)
+  %r = u64.or(%ra, %rb)
+  %justos = u64.eq(%r, 0:u64<wrap>)
+  %qa = u64.div<wrap>(a, g)
+  %b1 = u64.sub<wrap>(b, 1:u64<wrap>)
+  %qb = u64.div<wrap>(%b1, g)
+  %uno = u64.eq(%qa, %qb)
+  %x = bool.or(%nada, %justos)
+  %si = bool.or(%x, %uno)
+  return (%si)
+}
+
+; Los cortes del tramo 0 entre los `m` más rápidos con los que el último acaba antes: con pocas partes no
+; vale repartir en proporción y redondear. `pesa`: lo que ocupa cada parte; `fijo`, lo que ya ocupa en todos
+; lo que no se reparte.
+fn rp_pocas<E, U>(m: u64<wrap>, p: u64<wrap>, g: u64<wrap>, pesa: f64<ieee754>, fijo: f64<ieee754>, eq: slice<E, shr, f64<ieee754>>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (hay: bool, su': st<U>)
+where disjoint(E, U)
+{
+  %p1 = u64.add<wrap>(p, 1:u64<wrap>)
+  %m1 = u64.add<wrap>(m, 1:u64<wrap>)
+  %inf = f64.mul<ieee754>(1000000000000000.0:f64<ieee754>, 1000000000000000.0:f64<ieee754>)
+  %s0 = theta_while(max = %p1, init = su) |%b, %s| {
+    %z = u64.eq(%b, 0:u64<wrap>)
+    %v = select(%z, 0.0:f64<ieee754>, %inf)
+    %s1 = call rp_pon<U>(u, 320:u64<wrap>, %b, %v, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  %s9 = theta_while(max = m, init = %s0) |%k, %s| {
+    (%ns, %mem, %sa) = call rp_equipo<E, U>(%k, eq, u, %s)
+    %q0 = u64.mul<wrap>(%k, 65:u64<wrap>)
+    %q1 = u64.add<wrap>(%q0, 65:u64<wrap>)
+    %antes = u64.add<wrap>(%q0, 320:u64<wrap>)
+    %aqui = u64.add<wrap>(%q1, 320:u64<wrap>)
+    %donde = u64.add<wrap>(%q1, 4545:u64<wrap>)
+    %sb = theta_while(max = %p1, init = %sa) |%b, %y| {
+      %b1 = u64.add<wrap>(%b, 1:u64<wrap>)
+      (%me9, %de9, %y9) = theta_while(max = %b1, init = (%inf, 0:u64<wrap>, %y)) |%a, (%me, %de, %z)| {
+        (%v, %z1) = call rp_ve<U>(u, %antes, %a, %z)
+        %c = u64.sub<wrap>(%b, %a)
+        %cf = cast<f64<ieee754>>(%c)
+        %t = f64.mul<ieee754>(%cf, %ns)
+        %ocupa0 = f64.mul<ieee754>(%cf, pesa)
+        %ocupa = f64.add<ieee754>(%ocupa0, fijo)
+        %cabe = f64.le<ieee754>(%ocupa, %mem)
+        %x = f64.max<ieee754>(%v, %t)
+        %si0 = call rp_puede(%a, %b, g)
+        %si1 = f64.lt<ieee754>(%x, %me)
+        %si2 = bool.and(%si0, %si1)
+        %si = bool.and(%si2, %cabe)
+        %me1 = select(%si, %x, %me)
+        %de1 = select(%si, %a, %de)
+        yield (continue = true, next_me = %me1, next_de = %de1, next_z = %z1)
+      }
+      %f = cast<f64<ieee754>>(%de9)
+      %y1 = call rp_pon<U>(u, %aqui, %b, %me9, %y9)
+      %y2 = call rp_pon<U>(u, %donde, %b, %f, %y1)
+      yield (continue = true, next_acc = %y2)
+    }
+    yield (continue = true, next_acc = %sb)
+  }
+  %um = u64.mul<wrap>(m, 65:u64<wrap>)
+  %ult = u64.add<wrap>(%um, 320:u64<wrap>)
+  (%fin, %s10) = call rp_ve<U>(u, %ult, p, %s9)
+  %hay = f64.lt<ieee754>(%fin, %inf)
+  (%c9, %s11) = theta_while(max = %m1, init = (p, %s10)) |%i, (%c, %s)| {
+    %k = u64.sub<wrap>(m, %i)
+    %f = cast<f64<ieee754>>(%c)
+    %s1 = call rp_pon<U>(u, 192:u64<wrap>, %k, %f, %s)
+    %t0 = u64.mul<wrap>(%k, 65:u64<wrap>)
+    %t1 = u64.add<wrap>(%t0, 4545:u64<wrap>)
+    %prim = u64.eq(%k, 0:u64<wrap>)
+    (%c1, %s2) = gamma(%prim, then = {
+      yield (0:u64<wrap>, %s1)
+    }, else = {
+      (%v, %s3) = call rp_ve<U>(u, %t1, %c, %s1)
+      %vi = cast<u64<wrap>>(%v)
+      yield (%vi, %s3)
+    })
+    yield (continue = true, next_c = %c1, next_s = %s2)
+  }
+  return (%hay, %s11)
+}
+
+; Cuántas partes del tramo 0 lleva el puesto `k`.
+fn rp_suyas<U>(k: u64<wrap>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (c: f64<ieee754>, su': st<U>)
+{
+  %k1 = u64.add<wrap>(k, 1:u64<wrap>)
+  (%a, %s1) = call rp_ve<U>(u, 192:u64<wrap>, k, su)
+  (%b, %s2) = call rp_ve<U>(u, 192:u64<wrap>, %k1, %s1)
+  %c = f64.sub<ieee754>(%b, %a)
+  return (%c, %s2)
+}
+
+; La parte de cada uno en los demás tramos: en proporción a su velocidad, sin pasar de lo que le cabe. Lo
+; que no le cabe a uno se lo reparten los otros.
+fn rp_partes<E, U>(m: u64<wrap>, eq: slice<E, shr, f64<ieee754>>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (hay: bool, su': st<U>)
+where disjoint(E, U)
+{
+  %s0 = theta_while(max = m, init = su) |%k, %s| {
+    %s1 = call rp_pon<U>(u, 64:u64<wrap>, %k, -1.0:f64<ieee754>, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  %m1 = u64.add<wrap>(m, 1:u64<wrap>)
+  (%hay9, %s9) = theta_while(max = %m1, init = (false, %s0)) |%i, (%h, %s)| {
+    ; Lo que queda por repartir y entre quiénes.
+    (%r9, %v9, %sa) = theta_while(max = m, init = (1.0:f64<ieee754>, 0.0:f64<ieee754>, %s)) |%k, (%r, %v, %z)| {
+      (%p, %z1) = call rp_ve<U>(u, 64:u64<wrap>, %k, %z)
+      (%ns, %mem, %z2) = call rp_equipo<E, U>(%k, eq, u, %z1)
+      %libre = f64.lt<ieee754>(%p, 0.0:f64<ieee754>)
+      %inv = f64.div<ieee754>(1.0:f64<ieee754>, %ns)
+      %r1 = f64.sub<ieee754>(%r, %p)
+      %v1 = f64.add<ieee754>(%v, %inv)
+      %r2 = select(%libre, %r, %r1)
+      %v2 = select(%libre, %v1, %v)
+      yield (continue = true, next_r = %r2, next_v = %v2, next_z = %z2)
+    }
+    (%topa9, %sb) = theta_while(max = m, init = (false, %sa)) |%k, (%t, %z)| {
+      (%p, %z1) = call rp_ve<U>(u, 64:u64<wrap>, %k, %z)
+      (%c, %z2) = call rp_ve<U>(u, 128:u64<wrap>, %k, %z1)
+      (%ns, %mem, %z3) = call rp_equipo<E, U>(%k, eq, u, %z2)
+      %libre = f64.lt<ieee754>(%p, 0.0:f64<ieee754>)
+      %d = f64.mul<ieee754>(%ns, %v9)
+      %q = f64.div<ieee754>(%r9, %d)
+      %pasa = f64.gt<ieee754>(%q, %c)
+      %topa = bool.and(%libre, %pasa)
+      %p1 = select(%topa, %c, %p)
+      %z4 = call rp_pon<U>(u, 64:u64<wrap>, %k, %p1, %z3)
+      %t1 = bool.or(%t, %topa)
+      yield (continue = true, next_t = %t1, next_z = %z4)
+    }
+    %hay_libres = f64.gt<ieee754>(%v9, 0.0:f64<ieee754>)
+    %para = bool.not(%topa9)
+    ; Nadie topa: cada uno de los que quedan, lo suyo.
+    %sc = theta_while(max = m, init = %sb) |%k, %z| {
+      (%p, %z1) = call rp_ve<U>(u, 64:u64<wrap>, %k, %z)
+      (%ns, %mem, %z2) = call rp_equipo<E, U>(%k, eq, u, %z1)
+      %libre = f64.lt<ieee754>(%p, 0.0:f64<ieee754>)
+      %d = f64.mul<ieee754>(%ns, %v9)
+      %q = f64.div<ieee754>(%r9, %d)
+      %ya = bool.and(%libre, %para)
+      %p1 = select(%ya, %q, %p)
+      %z3 = call rp_pon<U>(u, 64:u64<wrap>, %k, %p1, %z2)
+      yield (continue = true, next_acc = %z3)
+    }
+    %justo = f64.lt<ieee754>(%r9, 0.000000001:f64<ieee754>)
+    %b1 = bool.or(%hay_libres, %justo)
+    %h1 = bool.and(%b1, %para)
+    yield (continue = %topa9, next_h = %h1, next_s = %sc)
+  }
+  return (%hay9, %s9)
+}
+
+; Lo que ocupan los tramos enteros, que van en todos, y los repartidos sin contar el 0.
+fn rp_ocupan<T>(cuales: u64<wrap>, nt: u64<wrap>, tr: slice<T, shr, f64<ieee754>>) -> (fijo: f64<ieee754>, suelto: f64<ieee754>)
+{
+  (%fijo, %suelto) = theta_while(max = nt, init = (0.0:f64<ieee754>, 0.0:f64<ieee754>)) |%i, (%a, %b)| {
+    %o = call rp_lee<T>(tr, %i, 6:u64<wrap>, 1:u64<wrap>)
+    %v = call rp_lee<T>(tr, %i, 6:u64<wrap>, 3:u64<wrap>)
+    %x = f64.mul<ieee754>(%o, %v)
+    %q0 = u64.shr<wrap>(cuales, %i)
+    %q1 = u64.and(%q0, 1:u64<wrap>)
+    %si = u64.ne(%q1, 0:u64<wrap>)
+    %no0 = u64.ne(%i, 0:u64<wrap>)
+    %a1 = f64.add<ieee754>(%a, %x)
+    %b1 = f64.add<ieee754>(%b, %x)
+    %a2 = select(%si, %a, %a1)
+    %s1 = bool.and(%si, %no0)
+    %b2 = select(%s1, %b1, %b)
+    yield (continue = true, next_a = %a2, next_b = %b2)
+  }
+  return (%fijo, %suelto)
+}
+
+; Lo que tardarían los `m` más rápidos con los tramos de `cuales` repartidos. Los cortes del tramo 0 ya
+; están en la mesa; deja en ella la parte de cada uno en los demás.
+fn rp_prueba<E, R, T, U>(m: u64<wrap>, cuales: u64<wrap>, nt: u64<wrap>, fijo: f64<ieee754>, suelto: f64<ieee754>, eq: slice<E, shr, f64<ieee754>>, red: slice<R, shr, f64<ieee754>>, tr: slice<T, shr, f64<ieee754>>, u: slice<U, mut, f64<ieee754>>, su: st<U>) -> (vale: bool, ns: f64<ieee754>, su': st<U>)
+where disjoint(E, U), disjoint(R, U), disjoint(T, U)
+{
+  %b0 = u64.and(cuales, 1:u64<wrap>)
+  %corta0 = u64.ne(%b0, 0:u64<wrap>)
+  %partes0 = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 4:u64<wrap>)
+  %o0 = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 1:u64<wrap>)
+  %v0 = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 3:u64<wrap>)
+  %w0 = f64.mul<ieee754>(%o0, %v0)
+  %w1 = f64.div<ieee754>(%w0, %partes0)
+  %cada = select(%corta0, %w1, 0.0:f64<ieee754>)
+  %haysuelto = f64.gt<ieee754>(suelto, 0.0:f64<ieee754>)
+  %entre = select(%haysuelto, suelto, 1.0:f64<ieee754>)
+  (%cabe, %s1) = theta_while(max = m, init = (true, su)) |%k, (%b, %s)| {
+    (%ns, %mem, %z1) = call rp_equipo<E, U>(%k, eq, u, %s)
+    (%c, %z2) = call rp_suyas<U>(%k, u, %z1)
+    %x = f64.mul<ieee754>(%c, %cada)
+    %l0 = f64.sub<ieee754>(%mem, fijo)
+    %l = f64.sub<ieee754>(%l0, %x)
+    %f = f64.div<ieee754>(%l, %entre)
+    %z3 = call rp_pon<U>(u, 128:u64<wrap>, %k, %f, %z2)
+    %bien = f64.ge<ieee754>(%l, 0.0:f64<ieee754>)
+    %b1 = bool.and(%b, %bien)
+    yield (continue = true, next_b = %b1, next_s = %z3)
+  }
+  (%hay, %s2) = gamma(%haysuelto, then = {
+    (%h, %z) = call rp_partes<E, U>(m, eq, u, %s1)
+    yield (%h, %z)
+  }, else = {
+    yield (true, %s1)
+  })
+  %vale = bool.and(%cabe, %hay)
+  %alfa = call rp_lee<R>(red, 0:u64<wrap>, 2:u64<wrap>, 0:u64<wrap>)
+  %beta = call rp_lee<R>(red, 0:u64<wrap>, 2:u64<wrap>, 1:u64<wrap>)
+  %mf = cast<f64<ieee754>>(m)
+  %otros = f64.sub<ieee754>(%mf, 1.0:f64<ieee754>)
+  (%total, %s9) = theta_while(max = nt, init = (0.0:f64<ieee754>, %s2)) |%i, (%t, %s)| {
+    %bytes = call rp_lee<T>(tr, %i, 6:u64<wrap>, 0:u64<wrap>)
+    %msj = call rp_lee<T>(tr, %i, 6:u64<wrap>, 2:u64<wrap>)
+    %veces = call rp_lee<T>(tr, %i, 6:u64<wrap>, 3:u64<wrap>)
+    %q0 = u64.shr<wrap>(cuales, %i)
+    %q1 = u64.and(%q0, 1:u64<wrap>)
+    %si = u64.ne(%q1, 0:u64<wrap>)
+    %cero = u64.eq(%i, 0:u64<wrap>)
+    ; El que más tarda en calcular y el que más mueve: manda lo suyo a cada uno y recibe lo de los demás.
+    (%lento, %mueve, %s3) = theta_while(max = m, init = (0.0:f64<ieee754>, 0.0:f64<ieee754>, %s)) |%k, (%a, %b, %z)| {
+      (%ns, %mem, %z1) = call rp_equipo<E, U>(%k, eq, u, %z)
+      (%c, %z2) = call rp_suyas<U>(%k, u, %z1)
+      (%p, %z3) = call rp_ve<U>(u, 64:u64<wrap>, %k, %z2)
+      %c1 = f64.div<ieee754>(%c, %partes0)
+      %f = select(%cero, %c1, %p)
+      %g = select(%si, %f, 1.0:f64<ieee754>)
+      %x = f64.mul<ieee754>(%g, %bytes)
+      %x1 = f64.mul<ieee754>(%x, %ns)
+      %a1 = f64.max<ieee754>(%a, %x1)
+      %recibe = f64.sub<ieee754>(1.0:f64<ieee754>, %f)
+      %manda = f64.mul<ieee754>(%otros, %f)
+      %y = f64.max<ieee754>(%recibe, %manda)
+      %b1 = f64.max<ieee754>(%b, %y)
+      yield (continue = true, next_a = %a1, next_b = %b1, next_z = %z3)
+    }
+    %n1 = f64.mul<ieee754>(%mueve, %msj)
+    %n2 = f64.mul<ieee754>(%n1, %beta)
+    %n3 = f64.add<ieee754>(%n2, %alfa)
+    %n4 = select(%si, %n3, 0.0:f64<ieee754>)
+    %t1 = f64.add<ieee754>(%lento, %n4)
+    %t2 = f64.mul<ieee754>(%t1, %veces)
+    %t3 = f64.add<ieee754>(%t, %t2)
+    yield (continue = true, next_t = %t3, next_s = %s3)
+  }
+  return (%vale, %total, %s9)
+}
+
+; Prueba con uno, con los dos más rápidos, con los tres..., y con cada elección de tramos repartidos, y
+; escribe en `rep` lo que acaba antes. `obliga`: si no es 0, solo esos tramos (menos 1) y con todos los
+; equipos, para medir o comparar. `fija`: 1 si el equipo 0 tiene que estar siempre, por lento que sea: va el primero y «solo»
+; quiere decir solo él; 0 si no. Hasta 64 equipos y 16 tramos.
+fn rp_decide<E, R, T, S>(n: u64<wrap>, nt: u64<wrap>, obliga: u64<wrap>, fija: u64<wrap>, eq: slice<E, shr, f64<ieee754>>, red: slice<R, shr, f64<ieee754>>, tr: slice<T, shr, f64<ieee754>>, rep: slice<S, mut, u64<wrap>>, ss: st<S>, w: st<world>) -> (ss': st<S>, w': st<world>)
+where disjoint(E, S), disjoint(R, S), disjoint(T, S)
+{
+  (%u, %su0) = region.alloc<U>(8770:u64<wrap>, f64<ieee754>)
+  %su1 = theta_while(max = 8770:u64<wrap>, init = %su0) |%i, %s| {
+    %s1 = store<U>(%u, %i, 0.0:f64<ieee754>, %s)
+    yield (continue = true, next_acc = %s1)
+  }
+  %su2 = call rp_orden<E, U>(n, fija, eq, %u, %su1)
+  %pf = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 4:u64<wrap>)
+  %gf = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 5:u64<wrap>)
+  %o0 = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 1:u64<wrap>)
+  %v0 = call rp_lee<T>(tr, 0:u64<wrap>, 6:u64<wrap>, 3:u64<wrap>)
+  %p = cast<u64<wrap>>(%pf)
+  %g = cast<u64<wrap>>(%gf)
+  %w0 = f64.mul<ieee754>(%o0, %v0)
+  %pesa = f64.div<ieee754>(%w0, %pf)
+  %todos = u64.shl<wrap>(1:u64<wrap>, nt)
+  %manda = u64.ne(obliga, 0:u64<wrap>)
+  %esos = u64.sub<wrap>(obliga, 1:u64<wrap>)
+  (%mm0, %mc0, %mt0, %solo, %su3) = theta_while(max = n, init = (0:u64<wrap>, 0:u64<wrap>, 0.0:f64<ieee754>, 0.0:f64<ieee754>, %su2)) |%i, (%em, %ec, %et, %eu, %s)| {
+    %m = u64.add<wrap>(%i, 1:u64<wrap>)
+    %uno = u64.eq(%m, 1:u64<wrap>)
+    %casos = select(%uno, 1:u64<wrap>, %todos)
+    (%fm, %fc, %ft, %fu, %s9) = theta_while(max = %casos, init = (%em, %ec, %et, %eu, %s)) |%c, (%am, %ac, %at, %au, %z)| {
+      %b0 = u64.and(%c, 1:u64<wrap>)
+      %sin0 = u64.eq(%b0, 0:u64<wrap>)
+      (%fijo, %suelto) = call rp_ocupan<T>(%c, nt, tr)
+      (%hay, %z0) = call rp_pocas<E, U>(%m, %p, %g, %pesa, %fijo, eq, %u, %z)
+      %puede = bool.or(%hay, %sin0)
+      (%vale, %t, %z1) = call rp_prueba<E, R, T, U>(%m, %c, nt, %fijo, %suelto, eq, red, tr, %u, %z0)
+      %bien = bool.and(%vale, %puede)
+      %primero = u64.eq(%am, 0:u64<wrap>)
+      %menos = f64.lt<ieee754>(%t, %at)
+      %mejor0 = bool.or(%primero, %menos)
+      ; Obligado, solo vale ese caso, con todos.
+      %e1 = u64.eq(%m, n)
+      %e2 = u64.eq(%c, %esos)
+      %e3 = bool.and(%e1, %e2)
+      %toca = select(%manda, %e3, %mejor0)
+      %mejor = bool.and(%bien, %toca)
+      %am1 = select(%mejor, %m, %am)
+      %ac1 = select(%mejor, %c, %ac)
+      %at1 = select(%mejor, %t, %at)
+      %u1 = bool.and(%uno, %bien)
+      %au1 = select(%u1, %t, %au)
+      yield (continue = true, next_am = %am1, next_ac = %ac1, next_at = %at1, next_au = %au1, next_z = %z1)
+    }
+    yield (continue = true, next_em = %fm, next_ec = %fc, next_et = %ft, next_eu = %fu, next_s = %s9)
+  }
+  %margen = f64.add<ieee754>(red[2:u64<wrap>], 0.0:f64<ieee754>)
+  %queda = f64.sub<ieee754>(1.0:f64<ieee754>, %margen)
+  %basta = f64.mul<ieee754>(%solo, %queda)
+  %poco = f64.gt<ieee754>(%mt0, %basta)
+  %sepuede = f64.gt<ieee754>(%solo, 0.0:f64<ieee754>)
+  %libre = bool.not(%manda)
+  %a1 = bool.and(%poco, %sepuede)
+  %asolas = bool.and(%a1, %libre)
+  %mm = select(%asolas, 1:u64<wrap>, %mm0)
+  %mc = select(%asolas, 0:u64<wrap>, %mc0)
+  %mt = select(%asolas, %solo, %mt0)
+  ; Otra vez la elegida, para tener sus cortes en la mesa.
+  %cabe = u64.ne(%mm, 0:u64<wrap>)
+  %su4 = gamma(%cabe, then = {
+    (%fijo, %suelto) = call rp_ocupan<T>(%mc, nt, tr)
+    (%h, %s1) = call rp_pocas<E, U>(%mm, %p, %g, %pesa, %fijo, eq, %u, %su3)
+    (%v, %t, %s2) = call rp_prueba<E, R, T, U>(%mm, %mc, nt, %fijo, %suelto, eq, red, tr, %u, %s1)
+    yield %s2
+  }, else = {
+    yield %su3
+  })
+  %tu = cast<u64<wrap>>(%mt)
+  %uu = cast<u64<wrap>>(%solo)
+  %r0 = store<S>(rep, 0:u64<wrap>, %mm, ss)
+  %r1 = store<S>(rep, 1:u64<wrap>, %mc, %r0)
+  %r2 = store<S>(rep, 2:u64<wrap>, %tu, %r1)
+  %r3 = store<S>(rep, 3:u64<wrap>, %uu, %r2)
+  %r4 = store<S>(rep, 4:u64<wrap>, n, %r3)
+  %r5 = store<S>(rep, 5:u64<wrap>, nt, %r4)
+  %r6 = store<S>(rep, 6:u64<wrap>, 0:u64<wrap>, %r5)
+  %r7 = store<S>(rep, 7:u64<wrap>, 0:u64<wrap>, %r6)
+  (%r8, %su5) = theta_while(max = n, init = (%r7, %su4)) |%k, (%r, %s)| {
+    (%o, %s1) = load<U>(%u, %k, %s)
+    %oi = cast<u64<wrap>>(%o)
+    %j = u64.add<wrap>(%k, 8:u64<wrap>)
+    %r9 = store<S>(rep, %j, %oi, %r)
+    yield (continue = true, next_r = %r9, next_s = %s1)
+  }
+  %n1 = u64.add<wrap>(n, 1:u64<wrap>)
+  %base = u64.add<wrap>(n, 8:u64<wrap>)
+  (%r10, %su6) = theta_while(max = nt, init = (%r8, %su5)) |%i, (%r, %s)| {
+    %d0 = u64.mul<wrap>(%i, %n1)
+    %de = u64.add<wrap>(%base, %d0)
+    %q0 = u64.shr<wrap>(%mc, %i)
+    %q1 = u64.and(%q0, 1:u64<wrap>)
+    %corta = u64.ne(%q1, 0:u64<wrap>)
+    %cero = u64.eq(%i, 0:u64<wrap>)
+    %tf = call rp_lee<T>(tr, %i, 6:u64<wrap>, 4:u64<wrap>)
+    %ti = cast<u64<wrap>>(%tf)
+    %x0 = store<S>(rep, %de, 0:u64<wrap>, %r)
+    (%ac9, %x9, %y9) = theta_while(max = n, init = (0.0:f64<ieee754>, %x0, %s)) |%k, (%ac, %x, %y)| {
+      %k1 = u64.add<wrap>(%k, 1:u64<wrap>)
+      ; Si no cabe, o si no hay más tramos repartidos que el 0, en la mesa puede quedar un -1.
+      (%f0, %y1) = call rp_ve<U>(%u, 64:u64<wrap>, %k, %y)
+      %f = f64.max<ieee754>(%f0, 0.0:f64<ieee754>)
+      %ac1 = f64.add<ieee754>(%ac, %f)
+      %c0 = f64.mul<ieee754>(%ac1, %tf)
+      %c1 = f64.add<ieee754>(%c0, 0.5:f64<ieee754>)
+      %c2 = cast<u64<wrap>>(%c1)
+      %c3 = u64.min(%c2, %ti)
+      ; El último llega hasta el final, y los que no ayudan se quedan sin nada.
+      %fin = u64.ge(%k1, %mm)
+      %nada = bool.not(%corta)
+      %q = bool.or(%fin, %nada)
+      %c4 = select(%q, %ti, %c3)
+      (%c5, %y2) = gamma(%cero, then = {
+        %k2 = u64.min(%k1, %mm)
+        (%v, %y3) = call rp_ve<U>(%u, 192:u64<wrap>, %k2, %y1)
+        %vi = cast<u64<wrap>>(%v)
+        %vj = select(%q, %ti, %vi)
+        yield (%vj, %y3)
+      }, else = {
+        yield (%c4, %y1)
+      })
+      %d1 = u64.add<wrap>(%de, %k1)
+      %x1 = store<S>(rep, %d1, %c5, %x)
+      yield (continue = true, next_ac = %ac1, next_x = %x1, next_y = %y2)
+    }
+    yield (continue = true, next_r = %x9, next_s = %y9)
+  }
+  %w9 = region.escape(U -> world, %su6, w)
+  return (%r10, %w9)
+}

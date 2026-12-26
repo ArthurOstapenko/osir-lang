@@ -1,0 +1,74 @@
+module consola.suma v1
+
+; Suma los enteros sin signo de la entrada estándar y escribe el total. Vale para tuberías,
+; ficheros y teclado. Lee por bloques de 1 MiB en dos búferes que se turnan: mientras el sistema
+; llena uno, se convierte el otro. Se une con lib/texto/texto.osir (examples/consola/compila.sh).
+;
+;   seq 1000000 | suma
+
+fn suma_u64<V>(xs: slice<V, shr, u64<wrap>>, n: u64<wrap>, sv: st<V>) -> (s: u64<wrap>, sv': st<V>)
+{
+  %s = fold<+, u64<wrap>>(0:u64<wrap>..n, init = 0:u64<wrap>) |%i| {
+    yield xs[%i]
+  }
+  return (%s, sv)
+}
+
+; Convierte un bloque y devuelve la suma de los números que acaban en él.
+fn suma_bloque<T, V, E>(x: slice<T, shr, u8<wrap>>, largo: u64<wrap>, xs: slice<V, mut, u64<wrap>>, est: slice<E, mut, u64<wrap>>, sx: st<T>, sv: st<V>, se: st<E>, w: st<world>) -> (s: u64<wrap>, sx': st<T>, sv': st<V>, se': st<E>, w': st<world>)
+where disjoint(T, V), disjoint(T, E), disjoint(V, E), len(est) >= 3
+{
+  (%n, %sx1, %sv1, %se1, %w1) = call texto_lee_u64s<T, V, E>(x, largo, xs, est, sx, sv, se, w)
+  (%s, %sv2) = call suma_u64<V>(xs, %n, %sv1)
+  %se2 = store<E>(est, 0:u64<wrap>, 0:u64<wrap>, %se1)
+  return (%s, %sx1, %sv2, %se2, %w1)
+}
+
+fn main<A>(argv: slice<A, shr, u8<wrap>>, argi: slice<A, shr, u64<wrap>>, sargv: st<A>, w: st<world>) -> (code: u32<wrap>, sargv': st<A>, w': st<world>)
+{
+  (%a, %sa0) = region.alloc<BA>(1048584:u64<wrap>, u8<wrap>)
+  (%b, %sb0) = region.alloc<BB>(1048584:u64<wrap>, u8<wrap>)
+  (%xs, %sv0) = region.alloc<V>(524292:u64<wrap>, u64<wrap>)
+  (%est, %e0) = region.alloc<E>(3:u64<wrap>, u64<wrap>)
+  %e1 = store<E>(%est, 0:u64<wrap>, 0:u64<wrap>, %e0)
+  %e2 = store<E>(%est, 1:u64<wrap>, 0:u64<wrap>, %e1)
+  %e3 = store<E>(%est, 2:u64<wrap>, 0:u64<wrap>, %e2)
+  (%h0, %pa0, %w1) = io.read_start<PA>(0:i32<wrap>, %a, 0:u64<wrap>, 1048576:u64<wrap>, %sa0, w)
+  (%h9, %pa9, %sb9, %sv9, %e9, %t9, %err9, %w9) = theta_while(max = 4398046511104:u64<wrap>, init = (%h0, %pa0, %sb0, %sv0, %e3, 0:u64<wrap>, 0:u32<wrap>, %w1)) |%j, (%h, %pa, %sb, %sv, %e, %t, %err, %ww)| {
+    %par = u64.shl<wrap>(%j, 21:u64<wrap>)
+    %ob = u64.add<wrap>(%par, 1048576:u64<wrap>)
+    %oa = u64.add<wrap>(%par, 2097152:u64<wrap>)
+    (%na, %ea, %sa1, %ww1) = io.read_wait<PA -> BA>(%h, %a, %pa, %ww)
+    (%hb, %pb, %ww2) = io.read_start<PB>(0:i32<wrap>, %b, %ob, 1048576:u64<wrap>, %sb, %ww1)
+    (%ta, %sa2, %sv1, %q1, %wa) = call suma_bloque<BA, V, E>(%a, %na, %xs, %est, %sa1, %sv, %e, %ww2)
+    (%nb, %eb, %sb1, %ww3) = io.read_wait<PB -> BB>(%hb, %b, %pb, %wa)
+    (%h1, %pa1, %ww4) = io.read_start<PA>(0:i32<wrap>, %a, %oa, 1048576:u64<wrap>, %sa2, %ww3)
+    (%tb, %sb2, %sv2, %q2, %wb) = call suma_bloque<BB, V, E>(%b, %nb, %xs, %est, %sb1, %sv1, %q1, %ww4)
+    %tab = u64.add<wrap>(%ta, %tb)
+    %t1 = u64.add<wrap>(%t, %tab)
+    %eab = u32.or(%ea, %eb)
+    %err1 = u32.or(%err, %eab)
+    %bien = u32.eq(%err1, 0:u32<wrap>)
+    %lleno = u64.eq(%nb, 1048576:u64<wrap>)
+    %mas = bool.and(%bien, %lleno)
+    yield (continue = %mas, next_h = %h1, next_pa = %pa1, next_sb = %sb2, next_sv = %sv2, next_e = %q2, next_t = %t1, next_err = %err1, next_ww = %wb)
+  }
+  (%nz, %ez, %saz, %w10) = io.read_wait<PA -> BA>(%h9, %a, %pa9, %w9)
+  (%nf, %sv10, %e10) = call texto_cierra_u64<V, E>(%xs, %est, %sv9, %e9)
+  (%tf, %sv11) = call suma_u64<V>(%xs, %nf, %sv10)
+  %total = u64.add<wrap>(%t9, %tf)
+  (%p, %sb10) = call texto_pon_u64<BB>(%b, 0:u64<wrap>, %total, %sb9)
+  %sb11 = store<BB>(%b, %p, 10:u8<wrap>, %sb10)
+  %p1 = u64.add<wrap>(%p, 1:u64<wrap>)
+  (%hw, %pw, %w11) = io.write_start<PW>(1:i32<wrap>, %b, %p1, %sb11, %w10)
+  (%nw, %ew, %sb12, %w12) = io.write_wait<PW -> BB>(%hw, %b, %pw, %w11)
+  %o1 = u32.or(%err9, %ez)
+  %o2 = u32.or(%o1, %ew)
+  %bien = u32.eq(%o2, 0:u32<wrap>)
+  %code = select(%bien, 0:u32<wrap>, 1:u32<wrap>)
+  %w13 = region.escape(BA -> world, %saz, %w12)
+  %w14 = region.escape(BB -> world, %sb12, %w13)
+  %w15 = region.escape(V -> world, %sv11, %w14)
+  %w16 = region.escape(E -> world, %e10, %w15)
+  return (%code, sargv, %w16)
+}

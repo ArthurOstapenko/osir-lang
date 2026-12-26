@@ -1,0 +1,73 @@
+module finance.scoring v1
+
+type Order = record<layout_free> {
+  id:     u64<wrap>,
+  amount: f64<ieee754>,
+  weight: f64<ieee754>,
+  active: bool,
+}
+
+foreign "C" fn c_audit_batch(
+  count: u64<wrap>,
+  s_w:   st<world>,
+  e_io:  eff<io>
+) -> (st<world>, eff<io>)
+
+fn evaluate_orders<R_in, R_out>(
+  orders: slice<R_in,  shr, Order>,
+  out:    slice<R_out, mut, f64<ieee754>>,
+  s_in:   st<R_in>,
+  s_out:  st<R_out>,
+  s_w:    st<world>,
+  e_io:   eff<io>
+) -> (total: f64<reassoc(ulp=4)>, s_in': st<R_in>, s_out': st<R_out>, s_w': st<world>, e_io': eff<io>)
+where
+  disjoint(R_in, R_out),
+  disjoint(R_out, world),
+  disjoint(R_in, world),
+  len(orders) == len(out)
+{
+  %n = slice.len(orders)
+  hint.typical_range(%n, 1024..65536)
+  hint.selectivity(active, 0.85)
+
+  (%s_w1, %e_io1) = foreign.call "C" c_audit_batch(%n, s_w, e_io)
+
+  (%total, %s_in1, %s_out1) = contract<claim>(
+    pred = forall i in 0..%n:
+      f64.is_finite(orders[i].amount) & f64.is_finite(orders[i].weight) & (orders[i].weight > 0.0),
+
+    fast = {
+      (%t_fast, %si_f, %so_f) = par_map_reduce<R_in, R_out, +, f64<reassoc(ulp=4)>>(
+        in  = (orders, s_in),
+        out = (out, s_out),
+        init = 0.0:f64<reassoc(ulp=4)>
+      ) |%i, %ord| {
+        %prod  = f64.mul<reassoc(ulp=4)>(%ord.amount, %ord.weight)
+        %score = select(%ord.active, %prod, 0.0)
+        yield (write_out = %score, accum = %score)
+      }
+      yield (%t_fast, %si_f, %so_f)
+    },
+
+    fallback = {
+      (%t_safe, %si_s, %so_s) = theta_seq<R_in, R_out>(
+        in = (orders, s_in), out = (out, s_out), init = 0.0:f64<ieee754>
+      ) |%i, %acc, %ord| {
+        %score = gamma(%ord.active,
+          then = {
+            %p = f64.mul<ieee754>(%ord.amount, %ord.weight)
+            yield %p
+          },
+          else = { yield 0.0:f64<ieee754> }
+        )
+        %acc' = f64.add<ieee754>(%acc, %score)
+        yield (write_out = %score, next_acc = %acc')
+      }
+      %t_cast = cast<f64<reassoc(ulp=4)>>(%t_safe)
+      yield (%t_cast, %si_s, %so_s)
+    }
+  )
+
+  return (%total, %s_in1, %s_out1, %s_w1, %e_io1)
+}

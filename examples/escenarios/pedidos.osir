@@ -1,0 +1,58 @@
+module billing.orders v1
+
+; Escenarios de despliegue (PLAN.md, «Escenarios de despliegue parametrizables»): las
+; magnitudes llevan nombre (`name = "pedidos"`) y `pedidos.json` les da valores en
+; cada escenario. Sin `--config` el módulo se compila como cualquier otro.
+;   osirc plan examples/escenarios/pedidos.osir --config=examples/escenarios/pedidos.json
+
+; Importe ponderado de cada pedido: out[i] = amount[i] * weight[i].
+fn score_orders<R_in, R_out>(
+  amount: slice<R_in,  shr, f32<ieee754>>,
+  weight: slice<R_in,  shr, f32<ieee754>>,
+  out:    slice<R_out, mut, f32<ieee754>>,
+  s_out:  st<R_out>
+) -> (s_out': st<R_out>)
+where
+  disjoint(R_in, R_out),
+  len(amount) == len(out),
+  len(weight) == len(out)
+{
+  %n = slice.len(out)
+  hint.volume(%n, 1..10000000, name = "pedidos")
+  %s1 = par_for<R_out>(out = (out, s_out)) |%i| {
+    %p = f32.mul<ieee754>(amount[%i], weight[%i])
+    yield %p
+  }
+  return (%s1)
+}
+
+; Puntuación de cada pedido con un modelo lineal de `caracteristicas` entradas, una
+; fila de `w` por pedido: y[i] = relu(sum_k x[k] * w[i*len(x) + k]).
+fn score_features<R_x, R_w, R_y>(
+  x:     slice<R_x, shr, f32<ieee754>>,
+  w:     slice<R_w, shr, f32<ieee754>>,
+  y:     slice<R_y, mut, f32<ieee754>>,
+  s_y:   st<R_y>
+) -> (s_y': st<R_y>)
+where
+  disjoint(R_x, R_y),
+  disjoint(R_w, R_y)
+{
+  %d = slice.len(x)
+  hint.volume(%d, 1..64, name = "caracteristicas")
+  %n = slice.len(y)
+  hint.volume(%n, 1..10000000, name = "pedidos")
+  %s1 = par_for<R_y>(out = (y, s_y)) |%i| {
+    %base = u64.mul<wrap>(%i, %d)
+    %dot = fold<+, f32<reassoc(ulp=4)>>(0..%d, init = 0.0:f32<reassoc(ulp=4)>) |%k| {
+      %idx = u64.add<wrap>(%base, %k)
+      %p = f32.mul<reassoc(ulp=4)>(x[%k], w[%idx])
+      yield %p
+    }
+    %v = cast<f32<ieee754>>(%dot)
+    %pos = f32.gt<ieee754>(%v, 0.0)
+    %r = select(%pos, %v, 0.0)
+    yield %r
+  }
+  return (%s1)
+}
