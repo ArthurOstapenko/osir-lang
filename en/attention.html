@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Which rows can an attention compiler skip? · OSIR</title>
+<meta name="description" content="Select output rows and see how an OSIR compiler pass propagates demand through dense self-attention. Includes the source, compiler plan and native correctness test.">
+<link rel="canonical" href="https://osir-lang.org/en/attention.html">
+<link rel="icon" href="../icono.svg">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="OSIR">
+<meta property="og:url" content="https://osir-lang.org/en/attention.html">
+<meta property="og:title" content="Which rows can an attention compiler skip?">
+<meta property="og:description" content="An interactive look at a compiler optimization in OSIR, with a reproducible native test.">
+<meta property="og:image" content="https://osir-lang.org/en/attention.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Two selected query rows still use all eight keys and values.">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f8f3;color:#20211c;font:18px/1.53 "Helvetica Neue",Arial,sans-serif}
+header,footer,.story,.intro{width:min(1100px,90%);margin:auto}header,footer,.brand,nav,.stats,.top{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{height:83px;border-bottom:1px solid #d5d6cd}a{color:#ae3807;text-underline-offset:4px}header a,footer a{text-decoration:none;color:inherit;font-weight:600}a:hover{text-decoration:underline}
+.brand{font-size:27px;font-weight:800;letter-spacing:-1.3px;gap:7px}.brand img{width:31px}nav,footer{font-size:15px}nav{gap:26px}
+.intro{display:grid;grid-template-columns:0.94fr 1.06fr;gap:5%;align-items:center;padding:66px 0}
+.tag,.stats,button,code,.num{font-family:ui-monospace,Menlo,Consolas,monospace}.tag{font-size:13px;letter-spacing:1px;text-transform:uppercase;font-weight:bold}
+.tag:before{content:"";display:inline-block;background:#fc500f;width:10px;height:10px;margin-right:10px}
+h1,h2{letter-spacing:-.052em;line-height:1.04;margin:20px 0}h1{font-size:clamp(44px,5.25vw,72px)}h1 span{color:#fc500f}h2{font-size:clamp(28px,3vw,40px)}
+.intro p{color:#54564e;max-width:45ch}.intro a{font-weight:bold;font-size:16px}
+figure{background:#20211c;border-radius:16px;padding:26px;color:white;margin:0;min-width:0}
+.top{font-size:16px;font-weight:bold;flex-wrap:wrap}.top button{font-size:13px;padding:9px 13px;border:1px solid #65665c;border-radius:6px;color:#fafaf5;background:transparent}
+button{cursor:pointer}button:focus-visible{outline:3px solid #ffbc82;outline-offset:3px}.grid{display:grid;grid-template-columns:1.13fr repeat(8,1fr);gap:4px;margin:12px auto 22px}
+.grid>*{display:grid;place-items:center;min-height:31px;border:0;border-radius:4px;font:14px ui-monospace,Menlo,monospace}
+.grid i{background:#383a32}.grid i.on{background:#ff6327}.grid button{background:#34362e;color:white;border:1px solid #74766a;font-weight:bold}
+.grid button[aria-pressed=true]{color:#ffad83;border-color:#ff874d;background:#472c1f}.grid button:hover,.top button:hover{border-color:white}
+.grid span{color:#cacbc1;font-size:12px}.stats{padding-top:18px;border-top:1px solid #505149;font-size:13px;color:#c8c9bf;gap:6px}
+.stats strong{color:white;display:block;font-size:20px}figcaption{font-size:14px;color:#c9cabe;margin-top:18px}
+.story{border-top:1px solid #d5d6cd;padding:44px 0 64px}.body{max-width:760px;margin:auto}.body h2:not(:first-child){margin-top:42px}
+pre{overflow:auto;background:#20211c;color:#fff4ea;border-radius:10px;padding:21px;font-size:14px;line-height:1.8}
+p code{font-size:.87em}footer{border-top:1px solid #d5d6cd;padding:24px 0 42px;flex-wrap:wrap}.fine{color:#595b51;font-size:15px}
+@media(max-width:850px){.intro{grid-template-columns:1fr;gap:28px;padding:36px 0}figure{padding:18px}.grid>*{min-height:33px}body{font-size:17px}nav{gap:14px}.stats{font-size:12px}.stats strong{font-size:17px}.grid{gap:3px}.top{font-size:14px}header{height:68px}.brand{font-size:23px}}
+</style>
+</head>
+<body>
+<header><a class="brand" href="index.html"><img src="../icono.svg" alt="">OSIR</a><nav><a href="docs/index.html">Docs</a><a href="https://github.com/ploybot-ai/osir-lang">GitHub ↗</a></nav></header>
+<main>
+<section class="intro">
+<div><div class="tag">OSIR 1.0.0 &nbsp; / &nbsp; Compiler notes</div>
+<h1>Which rows can attention skip<span>?</span></h1>
+<p>Suppose a model needs only two output rows. Can the compiler skip the other six queries? Yes. Can it skip the other six keys? Try changing the selection.</p>
+<a href="#reproduce">Run the compiler pass ↓</a></div>
+<figure>
+<div class="top">Select query rows <button id="reset">Reset</button></div>
+<div class="grid" id="grid" role="group" aria-label="Toggle requested output rows using the numbered buttons on the left"></div>
+<div aria-live="polite">
+<div class="stats"><div>Queries<strong id="q"></strong></div><div>Keys<strong id="k"></strong></div><div>Values<strong id="v"></strong></div><div>Scores<strong id="pairs"></strong></div></div>
+<figcaption id="caption"></figcaption>
+</div>
+<noscript>Two requested rows need two queries, all eight keys and all eight values. Enable JavaScript to change the selection.</noscript>
+</figure>
+</section>
+<section class="story"><div class="body">
+<h2>Follow the data backwards</h2>
+<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/demand.osir">this graph</a>, a final <code>gather</code> picks the output rows. The compiler traces those rows back through softmax, GELU, layer normalization and a residual addition. These operations work independently on each row here.</p>
+<p>At dense, unmasked self-attention, the paths split. Each requested query needs a score against every key. The probabilities for that query weight all the values. Dropping a key would change the softmax denominator. Dropping a value would change the weighted sum.</p>
+<p>For two rows out of eight, that leaves 16 of 64 query–key scores. The shared input still needs every row because it feeds the key and value projections. The diagram counts mathematical dependencies. It does not measure runtime.</p>
+<h2 id="reproduce">Ask OSIR to show its work</h2>
+<p>Unpack an <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">OSIR 1.0.0 release</a> for macOS or Linux. From its root, run this command.</p>
+<pre><code>./bin/osirc plan examples/demand.osir</code></pre>
+<p>Look for this line in the plan.</p>
+<pre><code>Q=selected, K=full, V=full (softmax over all keys)</code></pre>
+<p>Try changing <code>require_selected(query)</code> to <code>require_selected(key)</code> in a copy of the example. The compiler rejects the requirement and explains which consumer needs all the rows.</p>
+<h2>Check the numbers</h2>
+<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/crates/osirc/tests/demand.rs#L79">native test</a> runs both the complete graph and the selected-row graph. It compares each requested row byte for byte, including duplicate indices and out-of-order requests. It also checks an empty selection. To reproduce it with Rust, Cargo and Clang installed, run</p>
+<pre><code>cargo test --locked -p osirc --test demand native_exact_rows</code></pre>
+<p class="fine">The interactive diagram illustrates the <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/crates/osir-core/src/parser/graph.rs#L596">compiler's propagation rule</a> with eight distinct rows. It runs locally in your browser. The commands above exercise the actual compiler.</p>
+</div></section>
+</main>
+<footer><a href="https://github.com/javyxx">Javier · @javyxx ↗</a><a href="https://github.com/ploybot-ai/osir-lang">Explore OSIR on GitHub ↗</a></footer>
+<script>
+const grid=document.querySelector('#grid');
+const nodes=[], buttons=[];
+function cell(tag,text=''){const e=document.createElement(tag);e.textContent=text;grid.append(e);return e}
+cell('span','Q/K');
+for(let j=0;j<8;j++)cell('span',j);
+for(let i=0;i<8;i++){
+ const b=cell('button',i);b.setAttribute('aria-label','Output row '+i);buttons.push(b);
+ b.onclick=()=>{b.setAttribute('aria-pressed',String(b.getAttribute('aria-pressed')!=='true'));paint()};
+ nodes.push(Array.from({length:8},()=>{const x=cell('i');x.setAttribute('aria-hidden','true');return x}));
+}
+function paint(){
+ let n=0;
+ buttons.forEach((b,i)=>{const on=b.getAttribute('aria-pressed')==='true';if(on)n++;nodes[i].forEach(x=>x.classList.toggle('on',on))});
+ for(const [id,value] of Object.entries({q:n,k:n?8:0,v:n?8:0,pairs:n*8}))document.getElementById(id).textContent=value+' / '+(id==='pairs'?64:8);
+ document.querySelector('#caption').textContent=n?'Each orange cell is one required query–key score. Every selected row spans all eight keys.':'No outputs requested. Select a row to see which scores it needs.';
+}
+function reset(){buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===1||i===6)));paint()}
+document.querySelector('#reset').onclick=reset;reset();
+</script>
+</body></html>
