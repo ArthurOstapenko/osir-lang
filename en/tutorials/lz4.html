@@ -121,14 +121,14 @@ zstd-osir <span class="t">-dc</span> data.txt.zst | cmp - data.txt &amp;&amp; <s
 <h2 id="qué-esperar">What to expect<a aria-label="Link to this section" class="ancla" href="#qué-esperar">#</a></h2>
 <p><strong>The programs,</strong> against the usual ones on an M4, with large files. Above 1, OSIR wins:</p>
 <div class="tabla"><table><thead><tr><th>Program</th><th style="text-align:right">Compressing</th><th style="text-align:right">Decompressing</th></tr></thead><tbody>
-<tr><td><code>lz4-osir</code> against <code>lz4</code> 1.11.1</td><td style="text-align:right">1.5–2.0×</td><td style="text-align:right">2.3–3.5×</td></tr>
-<tr><td><code>lz4-osir -T1</code> against <code>lz4 -T1</code></td><td style="text-align:right">1.3–1.8×</td><td style="text-align:right">—</td></tr>
-<tr><td><code>zstd-osir</code> against <code>zstd -3</code> 1.6.0</td><td style="text-align:right">2.0×</td><td style="text-align:right">3.2×</td></tr>
-<tr><td><code>zstd-osir</code> against <code>zstd -3 -T0</code></td><td style="text-align:right">1.0×</td><td style="text-align:right">—</td></tr>
-<tr><td><code>zstd-osir -T1</code> against <code>zstd -3 -T1</code></td><td style="text-align:right"><strong>0.85×</strong></td><td style="text-align:right">—</td></tr></tbody></table></div>
-<p><code>zstd-osir</code> decompresses its own files that fast. It opens the ones made with <code>zstd -3</code> at 2.0×.</p>
-<p>On a Ryzen 5 3600 with 4 threads, <code>lz4-osir</code> runs at 3.8× when compressing and 2.1× when decompressing, but against <code>lz4</code> 1.9.4, which only uses one thread. There <code>zstd-osir</code> runs at 2.8× and 2.2× against <code>zstd -3</code>, and at 0.94× when compressing if <code>zstd</code> also uses the 4 threads. It opens the files made with <code>zstd</code> at 1.75×.</p>
-<p><strong>The C library,</strong> compared with <code>liblz4</code> on the same threads, decompresses slightly faster on an M4 (1.08–1.15×) and slower on an i5-9500T (0.82×). When compressing it is behind on the M4 (0.80–0.85×).</p>
+<tr><td><code>lz4-osir</code> against <code>lz4</code> 1.11.1</td><td style="text-align:right">1.4–2.0×</td><td style="text-align:right">2.0–3.5×</td></tr>
+<tr><td><code>lz4-osir -T1</code> against <code>lz4 -T1</code></td><td style="text-align:right">1.05–1.8×</td><td style="text-align:right">1.05–1.25×</td></tr>
+<tr><td><code>zstd-osir</code> against <code>zstd -3</code> 1.6.0</td><td style="text-align:right">1.2–2.0×</td><td style="text-align:right">2.3–3.2×</td></tr>
+<tr><td><code>zstd-osir</code> against <code>zstd -3 -T0</code></td><td style="text-align:right">0.89–1.18×</td><td style="text-align:right">—</td></tr>
+<tr><td><code>zstd-osir -T1</code> against <code>zstd -3 -T1</code></td><td style="text-align:right"><strong>0.66–0.94×</strong></td><td style="text-align:right"><strong>0.88–0.92×</strong></td></tr></tbody></table></div>
+<p><code>zstd-osir</code> decompresses its own files that fast. It opens the ones made with <code>zstd -3</code> at 2.0–2.7×, and with a single thread, at 0.88–0.92×.</p>
+<p>On a Ryzen 5 3600 with 4 threads, <code>lz4-osir</code> runs at 3.8× when compressing and 2.1× when decompressing, but against <code>lz4</code> 1.9.4, which only uses one thread. There <code>zstd-osir</code> runs at 2.8× and 2.2× against <code>zstd -3</code>, and at 0.94× when compressing if <code>zstd</code> also uses the 4 threads. It opens the files made with <code>zstd</code> at 1.9×.</p>
+<p><strong>The C library,</strong> compared with <code>liblz4</code> with one thread, decompresses faster on an M4 (1.08–1.29×) and slower on an i5-9500T (0.82×). When compressing it is behind on the M4 (0.84–0.88×).</p>
 <p>Measure it with your own data before switching.</p>
 <p>For model weights in <code>bf16</code>, <code>float_exp3</code> and <code>float_ans</code> compress without loss and decompress in parallel. All the codecs are in the <a href="../docs/guide.html#4-la-biblioteca-de-compresión">user guide</a>.</p>
 <p>This is the last tutorial. To look something up, go to <a href="../docs/index.html">the documentation</a>.</p>

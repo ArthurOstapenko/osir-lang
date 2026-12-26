@@ -471,7 +471,7 @@ li > p:last-child { margin-bottom: 0; } .ventajas p, .usos li p, .madurez li p, 
 
 /* Medidas */
 .medidas { margin: 20px 0 28px; }
-.medida, .eje { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr) 122px; gap: 0 22px; align-items: center; }
+.medida, .eje { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr) 162px; gap: 0 22px; align-items: center; }
 .eje div { position: relative; height: 24px; font-size: 14px; color: var(--suave); }
 .eje i { position: absolute; transform: translateX(-50%); font-style: normal; }
 .medida { border-top: 1px solid var(--linea); }
