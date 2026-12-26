@@ -41,7 +41,7 @@
 <a href="../index.html#p2p">Training</a>
 <a aria-current="true" href="index.html">Tutorials</a>
 <a href="../docs/index.html">Documentation</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a href="../performance.html">Performance</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Search" class="abre-buscador" type="button">
@@ -129,7 +129,7 @@ s = 50005000</code></pre></figure>
     reduction: SequentialStrict
   - name: reorderable
     reduction: TreeSimdReassoc { ways: 4 }</code></pre></figure>
-<p>The strict one adds the numbers one at a time, because each addition waits for the previous one. The reorderable one uses vectors and, with <code>--threads</code>, several threads. In the results report, the row-wise dot product on an M4 was about 8 times faster than C++ in strict IEEE, and almost all of that margin came from this permission (performance).</p>
+<p>The strict one adds the numbers one at a time, because each addition waits for the previous one. The reorderable one uses vectors and, with <code>--threads</code>, several threads. In the results report, the row-wise dot product on an M4 was about 8 times faster than C++ in strict IEEE, and almost all of that margin came from this permission (<a href="../performance.html">performance</a>).</p>
 <h2 id="cuál-elegir">Which one to choose<a aria-label="Link to this section" class="ancla" href="#cuál-elegir">#</a></h2>
 <div class="tabla"><table><thead><tr><th>You need</th><th>Type</th></tr></thead><tbody>
 <tr><td>The same bits every time: money, tests, comparing results</td><td><code>ieee754</code></td></tr>

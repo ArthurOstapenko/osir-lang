@@ -27,7 +27,7 @@
 <a href="../index.html#p2p">Entrenar</a>
 <a href="../tutoriales/index.html">Tutoriales</a>
 <a aria-current="true" href="index.html">Documentación</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a href="../rendimiento.html">Rendimiento</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Buscar" class="abre-buscador" type="button">
@@ -42,8 +42,8 @@
 </header>
 <main id="contenido">
 <div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Empezar</p><h1>osirc run</h1><p class="entrada">Ejecutar una función o un programa sin esperar a compilarlo.</p></div></div>
-<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a aria-current="page" href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original"><code>osirc run</code>: ejecutar sin esperar a compilar</p><p><code>osirc run</code> interpreta una función de un módulo y, si el trabajo dura, pasa solo a código
-nativo. Un programa con <code>main</code> empieza interpretado y se compila mientras tanto (§5). Lo que el
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a aria-current="page" href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original"><code>osirc run</code>: ejecutar sin esperar a compilar</p><p><code>osirc run</code> ejecuta una función de un módulo sin llamar a ningún compilador y, si el trabajo dura,
+pasa solo a código nativo. Un programa con <code>main</code> empieza interpretado y se compila mientras tanto (§5). Lo que el
 intérprete no admite se compila la primera vez y se guarda (§6). Sirve para probar un programa al momento o para ejecutarlo donde no hay compilador.
 Es una opción aparte: la forma normal de usar OSIR sigue siendo <code>build-lib</code> y <code>build-exe</code>.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[7,8]'</span> examples/rolling_hash.osir
@@ -88,29 +88,51 @@ de los slices que escribía no significa nada.</li>
 <li>Usa un solo hilo. Las pistas y <code>schedule</code> no cambian nada.</li></ul>
 <h2 id="3-cómo-ejecuta-cada-bucle">3. Cómo ejecuta cada bucle<a aria-label="Enlace a esta sección" class="ancla" href="#3-cómo-ejecuta-cada-bucle">#</a></h2>
 <p>El módulo verificado se traduce a un bytecode de registros. Las funciones llamadas se expanden
-en el sitio. Después, cada bucle va de una de estas dos formas:</p>
+en el sitio. Se empieza interpretando el bytecode, y un programa corto acaba así. Cuando sus bucles
+han hecho 30.000 instrucciones, más 300 por cada una del programa, <code>run</code> pasa el bytecode a
+instrucciones de la CPU, en el mismo proceso, y sigue por la vuelta en la que iba. En el M4 eso
+tarda unos 50 µs, más 0,3 por instrucción: lo mismo que lo ya interpretado, más o menos. Cada
+bucle va de una de estas dos formas:</p>
 <ul>
 <li><strong>Por bloques.</strong> Cada operación del cuerpo se hace sobre 256 vueltas seguidas con una función
-ya compilada y vectorizada. Así van <code>par_for</code>, <code>par_map</code>, <code>par_map_reduce</code> y <code>fold</code>, si su
+ya compilada y vectorizada, en x86-64 con AVX2 y FMA si la CPU los tiene. Así van <code>par_for</code>, <code>par_map</code>, <code>par_map_reduce</code> y <code>fold</code>, si su
 cuerpo es una lista de operaciones y <code>gamma</code>, sin otros bucles ni escrituras. Lo que no cambia
 entre vueltas y no puede atrapar se calcula antes. Un índice <code>base + %i</code> se lee sin copiar.
 De un <code>gamma</code> se hacen las dos ramas y después se elige el valor de cada vuelta. Una rama en la
 que no entra ninguna vuelta del bloque se salta. Una lectura fuera del slice o una división entre
-cero solo paran el programa si la vuelta entra en esa rama. Con menos de 10 vueltas, un cuerpo
-con <code>gamma</code> va vuelta a vuelta, porque entrar en un bloque cuesta más que hacerlas.</li>
-<li><strong>Vuelta a vuelta.</strong> El bytecode recorre el cuerpo instrucción a instrucción. Así van
+cero solo paran el programa si la vuelta entra en esa rama.</li>
+<li><strong>Vuelta a vuelta.</strong> Recorre el cuerpo instrucción a instrucción. Así van
 <code>theta_seq</code>, <code>theta_while</code>, <code>par_compact</code> y los bloques de un <code>par_blocks</code>, y los bucles anteriores cuando su cuerpo no
-permite los bloques. Los bucles interiores sí pueden ir por bloques. Leer o escribir un <code>u64</code>
+permite los bloques o cuando dan pocas vueltas, porque entrar en un bloque cuesta más que
+hacerlas. Cuántas son pocas sale de lo que cuesta cada operación del cuerpo de las dos formas; si
+las vueltas no se saben hasta ejecutar, se decide entonces. Los bucles interiores sí pueden ir por bloques. Leer o escribir un <code>u64</code>
 byte a byte, como hace <code>lib/texto</code>, va en una sola instrucción.</li></ul>
-<p>La elección es automática y no cambia el resultado. <code>--explain</code> la enseña. Las medidas de los <code>gamma</code>
+<p>La elección es automática y no cambia el resultado: una suma o un producto <code>reassoc</code> van siempre en
+el mismo orden. <code>--explain</code> la enseña. Las medidas de los <code>gamma</code>
 por bloques están en
 <code>benchmarks/results/2026-12-24-run-gamma.md</code>.</p>
+<p><strong>El paso a instrucciones de la CPU</strong> no usa <code>clang</code> ni guarda nada:</p>
+<ul>
+<li>Cada instrucción del bytecode pasa a unas pocas de la CPU con el mismo resultado, bit a bit, y las
+mismas comprobaciones. Los valores más usados van en registros. No se comprueba otra vez el índice
+de un bucle que va hasta <code>len(x)</code> al leer <code>x</code>, y una rama de una o dos operaciones que no pueden
+atrapar se calcula sin saltar.</li>
+<li>Está hecho para ARM64 y para x86-64 con AVX2, FMA y BMI2, en macOS, Linux y Android. En lo demás, o
+si el sistema no da memoria ejecutable, se interpreta. La memoria se escribe primero y se ejecuta
+después: nunca las dos cosas a la vez.</li>
+<li><code>OSIRC_RUN_JIT=0</code> interpreta siempre. <code>OSIRC_RUN_JIT=1</code> lo pasa antes de empezar y otro número,
+después de esas instrucciones: solo sirven para probar.</li>
+<li>Las medidas están en
+<code>benchmarks/results/2026-12-26-run-codigo-de-la-cpu.md</code>.</li></ul>
 <h2 id="4-paso-a-código-nativo">4. Paso a código nativo<a aria-label="Enlace a esta sección" class="ancla" href="#4-paso-a-código-nativo">#</a></h2>
 <p>A los 10 ms de trabajo, contando todas las repeticiones, un hilo aparte lanza este mismo <code>osirc</code>
 en otro proceso, que compila el programa para un hilo de CPU. El intérprete sigue mientras
 tanto. Cuando lo compilado está cargado, el nativo empieza la llamada de nuevo desde los
 argumentos originales y vale el que acabe antes. Las repeticiones siguientes van ya en nativo,
-y <code>--repeat</code> dice cuántas han sido.</p>
+y <code>--repeat</code> dice cuántas han sido. Si entre los dos usan más de 16 MiB, a la vez se
+quitarían la caché y tardarían el doble. Lo que solo se lee cuenta una vez, y lo que se escribe o se pide con
+<code>region.alloc</code>, dos. Entonces, si el intérprete no acaba en otro tanto de lo que llevaba
+cuando empezó el nativo, se para y sigue solo el nativo.</p>
 <p>Se compila como en <code>build-lib</code>, con las mismas órdenes por separado:</p>
 <ul>
 <li><code>emit-llvm</code> y <code>emit-bindings</code> a la vez, y después <code>clang -c</code>, con las opciones de <code>build-lib</code>. El
@@ -217,15 +239,16 @@ intérprete. Tampoco puede devolver un slice. Lo que no se interpreta, además, 
 devolver un valor.</li>
 <li>El <code>osirc</code> compilado donde no hay un compilador de C, o para otra máquina, no interpreta
 <code>io.*</code>: compila antes los programas.</li></ul>
-<p>Pendiente: usar varios hilos y una pista con la que el autor fije el modo de un bucle. Las medidas están en
+<p>Pendiente: usar varios hilos, instrucciones vectoriales en los bucles que van vuelta a vuelta y una pista con la que el autor fije el modo de un bucle. Las medidas están en
 <code>benchmarks/results/2026-12-23-osirc-run.md</code> y, las
 de los programas, en
 <code>benchmarks/results/2026-12-23-run-biblioteca.md</code>;
 la comparación con otros lenguajes en diez programas, en
-<code>benchmarks/results/2026-12-24-run-variados.md</code>.</p>
+<code>benchmarks/results/2026-12-26-run-codigo-de-la-cpu.md</code>.</p>
 <h2 id="7-separación-de-la-compilación">7. Separación de la compilación<a aria-label="Enlace a esta sección" class="ancla" href="#7-separación-de-la-compilación">#</a></h2>
 <p>El intérprete está en <code>crates/osir-run</code>, que solo depende de <code>osir-core</code> y lleva dentro
-<code>runtime/osir_io.c</code>, sin cambios. Lo usa únicamente
+<code>runtime/osir_io.c</code>, sin cambios. Lo que pasa el bytecode a instrucciones de la CPU (<code>src/jit.rs</code>) es
+parte de esa caja y tampoco lo usa nadie más. Lo usa únicamente
 <code>crates/osirc/src/correr.rs</code>, y solo con la orden <code>run</code>. El paso a nativo lanza las órdenes
 normales de <code>osirc</code> en otros procesos y no usa por dentro nada que genere código. Ninguna caja que analiza,
 optimiza o genera código depende de <code>osir-run</code>. Lo comprueba <code>crates/osirc/tests/run.rs</code>.

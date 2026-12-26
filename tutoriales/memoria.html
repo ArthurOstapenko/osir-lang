@@ -41,7 +41,7 @@
 <a href="../index.html#p2p">Entrenar</a>
 <a aria-current="true" href="index.html">Tutoriales</a>
 <a href="../docs/index.html">Documentación</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a href="../rendimiento.html">Rendimiento</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Buscar" class="abre-buscador" type="button">
@@ -111,7 +111,7 @@ ERROR [E204] 11:3 (centra): Length relation `len(x) == len(y)` is unproven. — 
 <p><code>zeros:4</code> reserva cuatro ceros para la salida. Los tokens no se pasan en la orden ni aparecen en la cabecera C: solo existen al compilar.</p>
 <p>Las longitudes se comprueban una vez, al entrar. Si no coinciden, la función se para antes de escribir nada:</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[20.5,21,22.5,24],y=zeros:3,media=22'</span> centra.osir</code></pre></figure>
-<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>`centra` se ha parado: no se cumple un `where len(..)` de la función</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>`centra` se ha parado: no se cumple un `where` de la función</code></pre></figure>
 <blockquote><p><strong>La disjunción la garantiza quien llama.</strong> Dentro de OSIR, el verificador la exige en cada llamada. Desde C no puede: si pasas dos punteros que se solapan a una función con <code>disjoint</code>, incumples su contrato.</p>
 </blockquote>
 <h2 id="leer-a-los-vecinos">Leer a los vecinos<a aria-label="Enlace a esta sección" class="ancla" href="#leer-a-los-vecinos">#</a></h2>

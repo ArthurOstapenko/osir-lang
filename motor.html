@@ -41,7 +41,7 @@
 <a href="index.html#p2p">Entrenar</a>
 <a href="tutoriales/index.html">Tutoriales</a>
 <a href="docs/index.html">Documentación</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a href="rendimiento.html">Rendimiento</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Buscar" class="abre-buscador" type="button">
@@ -71,7 +71,23 @@
 
 </ul>
 </div>
+<section class="faja producto" id="sglang">
+<div>
+<h2>Frente a otros motores</h2>
+<p class="entrada">llama.cpp, SGLang y vLLM son de los más usados. En un chat con 8 personas a la vez, OSIR escribe entre 1,6 y 1,8 veces más texto que ellos y empieza a contestar en la mitad de tiempo o menos.</p>
+<details>
+<summary>Cómo se hizo la prueba</summary>
+<p>Una NVIDIA L4 para cada uno, con Muse Glimmer 1.5 en 4 bits y el mismo chat: unos 12.500 tokens de conversación y mensajes de unos 200. Los demás usan el modelo tal como lo publica Meta. OSIR parte del mismo modelo y lo recoloca en la memoria de la tarjeta.</p>
+<p>OSIR y llama.cpp van con un borrador, DFlash. SGLang y vLLM van sin él, porque con 8 personas no les cabe en la tarjeta. OSIR usa además los núcleos tensor, que se piden con <code>--tensor</code>.</p>
+<p>Se midió un minuto, tres veces con OSIR y una con cada uno de los demás. OSIR tuvo 8 procesadores y ellos, 4.</p>
+<p><b>Donde aún pierde:</b> si cada mensaje trae mucho texto nuevo, como en los agentes de programación, OSIR escribe más que SGLang (88 tokens por segundo frente a 62,5), pero tarda más en empezar: 4,6 segundos frente a 3,6. SGLang se midió otro día.</p>
+<p><b>Una opción más rápida para agentes:</b> <code>--tensor productos,atencion,doce</code> calcula con 12 bits en vez de 16 y sube a 96 tokens por segundo. Va apagada porque cambia alguna palabra: 20 de cada 6.498 en la prueba. En el chat no se nota.</p>
 
+</details>
+</div>
+<div class="panel comparacion"><div class="archivo"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg> osir-llm <span>NVIDIA L4</span></div><div class="cuerpo"><p class="frase">Un chat con 8 personas a la vez</p>
+<figure><figcaption>Texto que escribe entre todos <em>más es mejor</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:100.0%"></i><b>154,1 tokens/s</b><span>llama.cpp</span><i class="" style="width:62.6%"></i><b>96,5 tokens/s</b><span>SGLang</span><i class="" style="width:62.0%"></i><b>95,5 tokens/s</b><span>vLLM</span><i class="" style="width:55.5%"></i><b>85,5 tokens/s</b></div></figure><figure><figcaption>Espera hasta la primera palabra <em>menos es mejor</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:19.4%"></i><b>0,6 s</b><span>llama.cpp</span><i class="" style="width:100.0%"></i><b>3,1 s</b><span>SGLang</span><i class="" style="width:38.9%"></i><b>1,2 s</b><span>vLLM</span><i class="" style="width:44.6%"></i><b>1,4 s</b></div></figure><p class="pie-panel">Muse Glimmer 1.5, de 30B, en 4 bits. Espera mediana. El mismo chat para todos, el mismo día.</p></div></div>
+</section>
 <div class="faja" id="modelos">
 <h2>Modelos</h2>
 <div class="tabla"><table>

@@ -41,7 +41,7 @@
 <a href="../index.html#p2p">Entrenar</a>
 <a aria-current="true" href="index.html">Tutoriales</a>
 <a href="../docs/index.html">Documentación</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a href="../rendimiento.html">Rendimiento</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Buscar" class="abre-buscador" type="button">
@@ -129,7 +129,7 @@ s = 50005000</code></pre></figure>
     reduction: SequentialStrict
   - name: reordenable
     reduction: TreeSimdReassoc { ways: 4 }</code></pre></figure>
-<p>La estricta suma los números de uno en uno, porque cada suma espera a la anterior. La reordenable usa vectores y, con <code>--threads</code>, varios hilos. En el informe de resultados, el producto escalar por filas en un M4 fue unas 8 veces más rápido que el C++ en IEEE estricto, y casi todo ese margen venía de este permiso (rendimiento).</p>
+<p>La estricta suma los números de uno en uno, porque cada suma espera a la anterior. La reordenable usa vectores y, con <code>--threads</code>, varios hilos. En el informe de resultados, el producto escalar por filas en un M4 fue unas 8 veces más rápido que el C++ en IEEE estricto, y casi todo ese margen venía de este permiso (<a href="../rendimiento.html">rendimiento</a>).</p>
 <h2 id="cuál-elegir">Cuál elegir<a aria-label="Enlace a esta sección" class="ancla" href="#cuál-elegir">#</a></h2>
 <div class="tabla"><table><thead><tr><th>Necesitas</th><th>Tipo</th></tr></thead><tbody>
 <tr><td>Los mismos bits siempre: dinero, pruebas, comparar resultados</td><td><code>ieee754</code></td></tr>

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Rendimiento de OSIR</title>
+<meta content="Lo que tarda OSIR frente a otros programas, con los casos en los que pierde." name="description"/>
+<link href="rendimiento.html" hreflang="es" rel="alternate"/>
+<link href="en/performance.html" hreflang="en" rel="alternate"/>
+<link href="icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="estilo.css" rel="stylesheet"/>
+<script data-indice="indice.js" data-raiz="" defer="" src="sitio.js"></script>
+</head>
+<body class="listado">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="motor.html">Motor LLM</a>
+<a href="index.html#p2p">Entrenar</a>
+<a href="tutoriales/index.html">Tutoriales</a>
+<a href="docs/index.html">Documentación</a>
+<a aria-current="true" href="rendimiento.html">Rendimiento</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="rendimiento.html" hreflang="es" lang="es" title="Español">ES</a><a href="en/performance.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><h1>Rendimiento medido</h1><p class="entrada">Cuánto tarda OSIR frente a otros programas que hacen lo mismo, incluidos los casos en los que pierde. Cada cifra vale para su máquina y su carga.</p></div></div>
+<div class="faja"><div class="velocidad"><div><h3>Pasar datos por una red neuronal pequeña</h3><p class="veces"><b>de 6 a 9</b> veces más rápido</p><div aria-hidden="true" class="tiempos"><span>C++ habitual</span><i></i><span>OSIR</span><i style="width:16.4%"></i></div></div><div><h3>Buscar el más parecido entre 100.000 vectores</h3><p class="veces"><b>8</b> veces más rápido</p><div aria-hidden="true" class="tiempos"><span>C++ habitual</span><i></i><span>OSIR</span><i style="width:12.5%"></i></div></div><div><h3>Filtrar y puntuar una lista de pedidos</h3><p class="veces"><b>1,6</b> veces más rápido</p><div aria-hidden="true" class="tiempos"><span>C++ habitual</span><i></i><span>OSIR</span><i style="width:63.3%"></i></div></div></div><h2 id="todas">Todas las comparaciones</h2><p>Las barras dicen cuántas veces tarda el rival lo que tarda OSIR. A la derecha del 1 gana OSIR; a la izquierda, el rival.</p><figure aria-label="Cociente entre el tiempo del rival y el de OSIR en 33 comparaciones" class="medidas">
+<div aria-hidden="true" class="eje"><span></span><div><i style="left:3.40%">0,5×</i><i style="left:25.75%">1×</i><i style="left:48.10%">2×</i><i style="left:70.45%">4×</i><i style="left:92.80%">8×</i></div><span></span></div>
+<div class="medida"><p><b><code>evaluate_orders</code>, 1 hilo</b><span>C++ idiomático, IEEE estricto · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,14.75%);top:calc(50% + -6px)"></s></div><strong>1,58×</strong></div>
+<div class="medida"><p><b><code>batch_dot</code> 100.000 × 768, 1 hilo</b><span>C++ idiomático, IEEE estricto · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,67.05%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:92.80%;width:max(3px,1.19%);top:calc(50% + -6px)"></s></div><strong>8,0–8,3×</strong></div>
+<div class="medida"><p><b>MLP de dos capas, 1 hilo</b><span>C++ idiomático, IEEE estricto · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,58.31%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:84.06%;width:max(3px,12.54%);top:calc(50% + -6px)"></s></div><strong>6,1–9,0×</strong></div>
+<div class="medida"><p><b><code>evaluate_orders</code>, 1 y 8 hilos</b><span>NEON a mano con la misma guarda · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,3.36%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,2.78%);top:calc(50% + 2px)"></s></div><strong>1,11× y 1,09×</strong></div>
+<div class="medida"><p><b><code>batch_dot</code> 100.000 × 768, 1 y 8 hilos</b><span>C++ con <code>reassoc</code> · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,0.00%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,0.64%);top:calc(50% + 2px)"></s></div><strong>1,00× y 1,02×</strong></div>
+<div class="medida"><p><b><code>batch_dot</code> 100.000 × 768, 1 y 8 hilos</b><span>Accelerate <code>cblas_sgemv</code>, con sus hilos · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:10.33%;width:max(3px,15.42%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,8.95%);top:calc(50% + 2px)"></s></div><strong>0,62× y 1,32×</strong></div>
+<div class="medida"><p><b>MLP de dos capas, 8 hilos</b><span>C++ con las mismas libertades · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,0.00%);top:calc(50% + -6px)"></s><s class="gana tramo" style="left:25.75%;width:max(3px,19.84%);top:calc(50% + -6px)"></s></div><strong>1,00–1,85×</strong></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="medida"><p><b>Servidor osir-llm, chat de 8 clientes con Glimmer 1.5, tokens/s de salida</b><span>llama.cpp con borrador, SGLang y vLLM · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,15.16%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,18.95%);top:calc(50% + 2px)"></s></div><strong>1,60×, 1,61× y 1,80×</strong></div>
+<div class="medida"><p><b>Servidor osir-llm, chat de 8 clientes con Glimmer 1.5, primer token, mediana</b><span>llama.cpp con borrador, SGLang y vLLM · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,52.54%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,26.86%);top:calc(50% + 2px)"></s></div><strong>5,1×, 2,0× y 2,3×</strong></div>
+<div class="medida"><p><b>Servidor osir-llm, chat de 8 clientes con Glimmer 1.5, 8 agentes con 20.000 tokens de entrada, tokens/s de salida</b><span>SGLang, medido otro día · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,11.08%);top:calc(50% + -6px)"></s></div><strong>1,41×</strong></div>
+<div class="medida"><p><b>Servidor osir-llm, chat de 8 clientes con Glimmer 1.5, primer token, mediana</b><span>SGLang, medido otro día · L4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:18.15%;width:max(3px,7.60%);top:calc(50% + -6px)"></s></div><strong>0,79×</strong></div>
+<div class="medida"><p><b>Servidor osir-llm con Qwen3.5-0.8B en GGUF Q4_K_M: leer 1.055 tokens, y escribir con 1 y con 8 clientes</b><span>llama.cpp · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:7.05%;width:max(3px,18.70%);top:calc(50% + -14px)"></s><s class="pierde" style="left:8.18%;width:max(3px,17.57%);top:calc(50% + 2px)"></s></div><strong>0,56×, 0,90× y 0,58×</strong></div>
+<div class="medida"><p><b>Diez programas con osirc run, cálculo largo y sin nada compilado</b><span>Bun y Node · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,13.07%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,23.92%);top:calc(50% + 2px)"></s></div><strong>1,5× y 2,1×</strong></div>
+<div class="medida"><p><b>Diez programas con osirc run, cálculo largo y sin nada compilado</b><span>Java y LuaJIT · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,20.70%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,25.42%);top:calc(50% + 2px)"></s></div><strong>1,9× y 2,2×</strong></div>
+<div class="medida"><p><b>Diez programas con osirc run, programa corto</b><span>LuaJIT y Bun · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="pierde" style="left:20.51%;width:max(3px,5.24%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,25.42%);top:calc(50% + 2px)"></s></div><strong>0,85× y 2,2×</strong></div>
+<div class="medida"><p><b>Diez programas con osirc run, solo el cálculo, ya calentado</b><span>Java y Bun · M4</span></p><div aria-hidden="true" class="pista"><i class="" style="left:3.40%"></i><i class="uno" style="left:25.75%"></i><i class="" style="left:48.10%"></i><i class="" style="left:70.45%"></i><i class="" style="left:92.80%"></i><s class="gana" style="left:25.75%;width:max(3px,3.07%);top:calc(50% + -14px)"></s><s class="gana" style="left:25.75%;width:max(3px,13.07%);top:calc(50% + 2px)"></s></div><strong>1,1× y 1,5×</strong></div>
+<figcaption><span class="clave gana">Gana OSIR</span> <span class="clave pierde">Gana el rival</span> <span>El tramo claro es el intervalo medido. Dos barras son dos condiciones, en el orden del texto. Escala logarítmica.</span></figcaption></figure><h2 id="como-leerlo">Por qué salen así</h2>
+<ul>
+<li><strong>Frente a C++ tal como se suele escribir,</strong> OSIR gana porque el programa dice lo que C++ no puede deducir con seguridad: qué memoria no se solapa, qué bucles son paralelos y qué sumas se pueden reordenar. En <code>batch_dot</code> y en la MLP, casi toda la ventaja con un hilo viene de ese último permiso, que cambia el redondeo dentro del margen declarado.</li>
+<li><strong>Si alguien da a C++ esas mismas libertades a mano,</strong> muchas veces empatan, porque los dos pasan por LLVM. En OSIR forman parte del programa y el verificador comprueba las que se pueden comprobar.</li>
+<li><strong>Más allá de eso,</strong> la ventaja sale de evitar trabajo: fundir pasos, calcular solo las filas que hacen falta o no volver a preparar los pesos.</li>
+
+
+<li><strong><code>osirc run</code></strong> ejecuta un programa sin compilarlo antes. En cálculos largos acaba antes que Bun, Java, Node y LuaJIT. En programas de pocos milisegundos LuaJIT arranca antes y, contando solo el cálculo, Java gana en 7 de los 10.</li>
+<li><strong>Por instrucción,</strong> 769 de 781 variantes igualan a la forma más rápida conocida en un Zen 2, comparadas con C de Clang o AVX2 a mano. No se han comparado con MKL ni oneDNN.</li>
+</ul>
+<h2 id="tabla">Las mismas cifras, en tabla</h2><div class="tabla"><table><thead><tr><th>Programa</th><th>Máquina</th><th>Rival</th><th style="text-align:center">Rival / OSIR</th></tr></thead><tbody>
+<tr><td><code>evaluate_orders</code>, 1 hilo</td><td>M4</td><td>C++ idiomático, IEEE estricto</td><td style="text-align:center">1,58×</td></tr>
+<tr><td><code>batch_dot</code> 100.000 × 768, 1 hilo</td><td>M4</td><td>C++ idiomático, IEEE estricto</td><td style="text-align:center">8,0–8,3×</td></tr>
+<tr><td>MLP de dos capas, 1 hilo</td><td>M4</td><td>C++ idiomático, IEEE estricto</td><td style="text-align:center">6,1–9,0×</td></tr>
+<tr><td><code>evaluate_orders</code>, 1 y 8 hilos</td><td>M4</td><td>NEON a mano con la misma guarda</td><td style="text-align:center">1,11× y 1,09×</td></tr>
+<tr><td><code>batch_dot</code> 100.000 × 768, 1 y 8 hilos</td><td>M4</td><td>C++ con <code>reassoc</code></td><td style="text-align:center">1,00× y 1,02×</td></tr>
+<tr><td>Lo mismo</td><td>M4</td><td>Accelerate <code>cblas_sgemv</code>, con sus hilos</td><td style="text-align:center"><strong>0,62×</strong> y 1,32×</td></tr>
+<tr><td>MLP de dos capas, 8 hilos</td><td>M4</td><td>C++ con las mismas libertades</td><td style="text-align:center">1,00–1,85×</td></tr>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<tr><td>Servidor <code>osir-llm</code>, chat de 8 clientes con Glimmer 1.5, tokens/s de salida</td><td>L4</td><td>llama.cpp con borrador, SGLang y vLLM</td><td style="text-align:center">1,60×, 1,61× y 1,80×</td></tr>
+<tr><td>Lo mismo, primer token, mediana</td><td>L4</td><td>llama.cpp con borrador, SGLang y vLLM</td><td style="text-align:center">5,1×, 2,0× y 2,3×</td></tr>
+<tr><td>Lo mismo, 8 agentes con 20.000 tokens de entrada, tokens/s de salida</td><td>L4</td><td>SGLang, medido otro día</td><td style="text-align:center">1,41×</td></tr>
+<tr><td>Lo mismo, primer token, mediana</td><td>L4</td><td>SGLang, medido otro día</td><td style="text-align:center"><strong>0,79×</strong></td></tr>
+<tr><td>Servidor <code>osir-llm</code> con Qwen3.5-0.8B en GGUF Q4_K_M: leer 1.055 tokens, y escribir con 1 y con 8 clientes</td><td>M4</td><td>llama.cpp</td><td style="text-align:center"><strong>0,56×</strong>, <strong>0,90×</strong> y <strong>0,58×</strong></td></tr>
+<tr><td>Diez programas con <code>osirc run</code>, cálculo largo y sin nada compilado</td><td>M4</td><td>Bun y Node</td><td style="text-align:center">1,5× y 2,1×</td></tr>
+<tr><td>Lo mismo</td><td>M4</td><td>Java y LuaJIT</td><td style="text-align:center">1,9× y 2,2×</td></tr>
+<tr><td>Lo mismo, programa corto</td><td>M4</td><td>LuaJIT y Bun</td><td style="text-align:center"><strong>0,85×</strong> y 2,2×</td></tr>
+<tr><td>Lo mismo, solo el cálculo, ya calentado</td><td>M4</td><td>Java y Bun</td><td style="text-align:center">1,1× y 1,5×</td></tr></tbody></table></div></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="index.html#p2p">Entrenar</a> <a href="por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

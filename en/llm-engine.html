@@ -41,7 +41,7 @@
 <a href="index.html#p2p">Training</a>
 <a href="tutorials/index.html">Tutorials</a>
 <a href="docs/index.html">Documentation</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a href="performance.html">Performance</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Search" class="abre-buscador" type="button">
@@ -71,7 +71,23 @@
 
 </ul>
 </div>
+<section class="faja producto" id="sglang">
+<div>
+<h2>Compared with other engines</h2>
+<p class="entrada">llama.cpp, SGLang and vLLM are among the most widely used. In a chat with 8 people at once, OSIR writes 1.6 to 1.8 times as much text as they do and starts answering in half the time or less.</p>
+<details>
+<summary>How we measured it</summary>
+<p>One NVIDIA L4 for each, with Muse Glimmer 1.5 in 4 bits and the same chat: about 12,500 tokens of conversation and messages of about 200. The others use the model exactly as Meta publishes it. OSIR starts from the same model and rearranges it in the card’s memory.</p>
+<p>OSIR and llama.cpp use a draft model, DFlash. SGLang and vLLM go without one, because with 8 people it does not fit on the card. OSIR also uses the tensor cores, which you ask for with <code>--tensor</code>.</p>
+<p>We measured for one minute, three times with OSIR and once with each of the others. OSIR had 8 processors and they had 4.</p>
+<p><b>Where it still loses:</b> if every message brings a lot of new text, as coding agents do, OSIR writes more than SGLang (88 tokens per second against 62.5) but takes longer to start: 4.6 seconds against 3.6. SGLang was measured on another day.</p>
+<p><b>A faster option for agents:</b> <code>--tensor productos,atencion,doce</code> computes with 12 bits instead of 16 and reaches 96 tokens per second. It is off because it changes a word now and then: 20 out of every 6,498 in the test. In the chat it makes no difference.</p>
 
+</details>
+</div>
+<div class="panel comparacion"><div class="archivo"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg> osir-llm <span>NVIDIA L4</span></div><div class="cuerpo"><p class="frase">A chat with 8 people at once</p>
+<figure><figcaption>Text written for all of them <em>more is better</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:100.0%"></i><b>154.1 tokens/s</b><span>llama.cpp</span><i class="" style="width:62.6%"></i><b>96.5 tokens/s</b><span>SGLang</span><i class="" style="width:62.0%"></i><b>95.5 tokens/s</b><span>vLLM</span><i class="" style="width:55.5%"></i><b>85.5 tokens/s</b></div></figure><figure><figcaption>Wait for the first word <em>less is better</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:19.4%"></i><b>0.6 s</b><span>llama.cpp</span><i class="" style="width:100.0%"></i><b>3.1 s</b><span>SGLang</span><i class="" style="width:38.9%"></i><b>1.2 s</b><span>vLLM</span><i class="" style="width:44.6%"></i><b>1.4 s</b></div></figure><p class="pie-panel">Muse Glimmer 1.5, 30B, in 4 bits. Median wait. The same chat for all of them, on the same day.</p></div></div>
+</section>
 <div class="faja" id="modelos">
 <h2>Models</h2>
 <div class="tabla"><table>

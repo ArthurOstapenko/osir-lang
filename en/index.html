@@ -41,7 +41,7 @@
 <a href="index.html#p2p">Training</a>
 <a href="tutorials/index.html">Tutorials</a>
 <a href="docs/index.html">Documentation</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a href="performance.html">Performance</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Search" class="abre-buscador" type="button">
@@ -133,9 +133,31 @@ osir-llm --lista</code></pre></figure><p class="pie-panel">List available models
 <div class="steps"><b>01</b> Fine-tuning starts<b>03</b> A peer joins<b>05</b> Interrupted work is recomputed<b>06</b> State recovered</div>
 <p class="pie-panel">The test creates a tiny model and compares the result with a single-process run.</p></div></div></div></section>
 
+<section class="faja productos" id="ejecutar">
+<div class="rotulo">02 <span>/</span> Running</div>
+<h2>Run a program right away. No waiting for it to compile.</h2>
+<div class="producto alreves">
+<div>
+<h3><code>osirc run</code></h3>
+<p class="entrada">You try a function with a single command. If the computation lasts, it switches to native code by itself.</p>
+<ul>
+<li>In long computations it finishes before Bun, Java, Node and LuaJIT: on average they take 1.5 to 2.2 times as long.</li>
+<li>If the program is very short, LuaJIT starts sooner.</li>
+<li>Counting only the computation, without startup, Java wins in 7 of the 10 programs.</li>
+<li>It almost always works where no compiler is installed, too.</li>
+</ul>
+<div class="acciones">
+<a class="boton" href="tutorials/first-program.html">Try it step by step <svg aria-hidden="true" viewbox="0 0 20 20"><path d="M2 10H17M10 3L17 10 10 17"></path></svg></a>
+
+</div>
+</div>
+<div class="panel comparacion"><div class="archivo"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg> osirc run <span>Apple M4</span></div><div class="cuerpo"><p class="frase">From giving the command to having the result</p>
+<figure><figcaption>A long computation <em>less is better</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:45.3%"></i><b>50.7 ms</b><span>Bun</span><i class="" style="width:68.6%"></i><b>76.8 ms</b><span>Java</span><i class="" style="width:86.2%"></i><b>96.5 ms</b><span>Node</span><i class="" style="width:96.5%"></i><b>108.1 ms</b><span>LuaJIT</span><i class="" style="width:100.0%"></i><b>112 ms</b></div></figure><figure><figcaption>A short program <em>less is better</em></figcaption><div class="barras"><span>LuaJIT</span><i class="" style="width:13.0%"></i><b>4.6 ms</b><span>OSIR</span><i class="osir" style="width:15.2%"></i><b>5.4 ms</b><span>Bun</span><i class="" style="width:33.2%"></i><b>11.8 ms</b><span>Node</span><i class="" style="width:89.6%"></i><b>31.8 ms</b><span>Java</span><i class="" style="width:100.0%"></i><b>35.5 ms</b></div></figure><p class="pie-panel">Average of ten programs, with the same algorithm in every language. Startup included.</p></div></div>
+</div>
+</section>
 <section class="faja ejemplo" id="ejemplo">
 <div class="mando">
-<div class="rotulo">02 <span>/</span> Interactive example</div>
+<div class="rotulo">03 <span>/</span> Interactive example</div>
 <h2>One sum, two ways to compute it.</h2>
 <p>Change the order of addition to see what an Apple M4 does. Each column shows one step of the loop and each orange line represents one addition.</p>
 <div aria-label="How to add" class="permisos" role="group">
@@ -181,10 +203,16 @@ osir-llm --lista</code></pre></figure><p class="pie-panel">List available models
 </div>
 </div>
 </section>
-
+<div class="faja rapidez">
+<div class="rotulo">04 <span>/</span> Benchmarks</div>
+<h2>Measured performance</h2>
+<p class="entrada">The same computation, on a single thread of an Apple M4, compared with C++ as it is usually written.</p>
+<div class="velocidad"><div><h3>Run data through a small neural network</h3><p class="veces"><b>6 to 9</b> times faster</p><div aria-hidden="true" class="tiempos"><span>Usual C++</span><i></i><span>OSIR</span><i style="width:16.4%"></i></div></div><div><h3>Find the closest match among 100,000 vectors</h3><p class="veces"><b>8</b> times faster</p><div aria-hidden="true" class="tiempos"><span>Usual C++</span><i></i><span>OSIR</span><i style="width:12.5%"></i></div></div><div><h3>Filter and score a list of orders</h3><p class="veces"><b>1.6</b> times faster</p><div aria-hidden="true" class="tiempos"><span>Usual C++</span><i></i><span>OSIR</span><i style="width:63.3%"></i></div></div></div>
+<p class="letra">If an expert tunes that C++ by hand, they often tie: OSIR saves you that work. There are also cases where it loses. <a href="performance.html">See every measurement</a></p>
+</div>
 
 <div class="faja">
-<div class="rotulo">03 <span>/</span> Language</div>
+<div class="rotulo">05 <span>/</span> Language</div>
 <h2>What you gain</h2>
 <ul class="ventajas">
 <li><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
@@ -221,7 +249,7 @@ osir-llm --lista</code></pre></figure><p class="pie-panel">List available models
 </div>
 
 <div class="faja">
-<div class="rotulo">04 <span>/</span> Tutorials</div>
+<div class="rotulo">06 <span>/</span> Tutorials</div>
 <h2>Learn step by step</h2>
 <p class="entrada">Eight tutorials from your first function to an installable package.</p>
 <ol class="lecciones"><li><a href="tutorials/first-program.html"><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
@@ -260,11 +288,11 @@ osir-llm --lista</code></pre></figure><p class="pie-panel">List available models
 </div>
 
 <div class="faja detalles">
-<div class="rotulo">05 <span>/</span> Resources</div>
+<div class="rotulo">07 <span>/</span> Resources</div>
 <h2>Want the details?</h2>
 <ul><li><a href="attention.html">Which rows can attention skip?</a><p>Explore the compiler plan and reproduce the native test.</p></li>
 <li><a href="under-the-hood.html">Under the hood</a><p>The code it generates and what a program declares.</p></li>
-<li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a><p>Terms for the compiler, runtime and examples.</p></li>
+<li><a href="performance.html">Performance</a><p>Every measurement, with its rival and its machine.</p></li>
 <li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Watch it run</a><p>Which line a program is on and where the time goes.</p></li>
 <li><a href="docs/index.html">Documentation</a><p>The language, the commands and the error codes.</p></li>
 <li><a href="https://github.com/ploybot-ai/osir-lang">Code</a><p>The compiler and its tests, on GitHub.</p></li>

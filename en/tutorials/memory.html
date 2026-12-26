@@ -41,7 +41,7 @@
 <a href="../index.html#p2p">Training</a>
 <a aria-current="true" href="index.html">Tutorials</a>
 <a href="../docs/index.html">Documentation</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a href="../performance.html">Performance</a>
 <a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </nav>
 <button aria-label="Search" class="abre-buscador" type="button">
@@ -109,9 +109,9 @@ ERROR [E204] 11:3 (center): Length relation `len(x) == len(y)` is unproven. — 
 <span class="f">osirc</span> run <span class="s">'--args=x=[20.5,21,22.5,24],y=zeros:4,mean=22'</span> center.osir</code></pre></figure>
 <figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>y[4] = -1.5, -1, 0.5, 2</code></pre></figure>
 <p><code>zeros:4</code> reserves four zeros for the output. Tokens are not passed on the command line and do not appear in the C header: they only exist at compile time.</p>
-<p>Lengths are checked once, on entry. If they do not match, the function stops before writing anything. <code>osirc run</code> prints this message in Spanish: “<code>center</code> has stopped: a <code>where len(..)</code> of the function does not hold”.</p>
+<p>Lengths are checked once, on entry. If they do not match, the function stops before writing anything. <code>osirc run</code> prints this message in Spanish: “<code>center</code> has stopped: a <code>where</code> of the function does not hold”.</p>
 <figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[20.5,21,22.5,24],y=zeros:3,mean=22'</span> center.osir</code></pre></figure>
-<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>`center` se ha parado: no se cumple un `where len(..)` de la función</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>`center` se ha parado: no se cumple un `where` de la función</code></pre></figure>
 <blockquote><p><strong>The caller guarantees disjointness.</strong> Inside OSIR, the verifier requires it at every call. From C it cannot: if you pass two overlapping pointers to a function with <code>disjoint</code>, you are breaking its contract.</p>
 </blockquote>
 <h2 id="leer-a-los-vecinos">Reading the neighbours<a aria-label="Link to this section" class="ancla" href="#leer-a-los-vecinos">#</a></h2>
