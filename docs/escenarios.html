@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Escenarios de despliegue · OSIR</title>
+<meta content="Un programa compilado para varios tamaños y máquinas." name="description"/>
+<link href="escenarios.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/scenarios.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="escenarios.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/scenarios.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Optimizar</p><h1>Escenarios de despliegue</h1><p class="entrada">Un programa compilado para varios tamaños y máquinas.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a aria-current="page" href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original">Escenarios de despliegue en JSON (<code>osir_config</code> 1)</p><p>Un fichero <code>--config</code> describe varios despliegues del mismo programa, por ejemplo uno para 80 clientes y otro para 10 000. El programa y su resultado no cambian (EPI-HINT): un escenario solo cambia las pistas de tamaño y las opciones de la máquina con las que decide el compilador. Lo leen <code>osirc plan</code>, que explica qué decide cada escenario, y <code>emit-llvm</code>, <code>build-lib</code> y <code>emit-bindings</code>, que generan el código de uno (pasos 1 a 4 de PLAN.md, «Escenarios de despliegue parametrizables (JSON)»). El ejemplo completo está en <a href="https://github.com/ploybot-ai/osir-lang/tree/v1.0.0/examples/escenarios"><code>examples/escenarios/</code></a>.</p>
+<figure class="codigo" data-lenguaje="bash"><pre tabindex="0"><code><span class="f">osirc</span> plan examples/escenarios/pedidos.osir <span class="t">--config</span>=examples/escenarios/pedidos.json
+<span class="f">osirc</span> plan examples/escenarios/pedidos.osir <span class="t">--config</span>=examples/escenarios/pedidos.json <span class="t">--scenario</span>=pyme
+<span class="f">osirc</span> build-lib examples/escenarios/pedidos.osir <span class="t">--config</span>=examples/escenarios/pedidos.json <span class="t">--scenario</span>=pyme <span class="t">-o</span> libpedidos_pyme.dylib
+<span class="f">osirc</span> plan examples/escenarios/pedidos.osir <span class="t">--config</span>=examples/escenarios/pedidos.json <span class="t">--binary</span>=libpedidos_pyme.dylib</code></pre></figure>
+<h2 id="magnitudes-con-nombre-en-el-código">Magnitudes con nombre en el código<a aria-label="Enlace a esta sección" class="ancla" href="#magnitudes-con-nombre-en-el-código">#</a></h2>
+<p>El código pone nombre a sus magnitudes en <code>hint.volume</code>:</p>
+<figure class="codigo"><pre tabindex="0"><code>%n = slice.len(out)
+hint.volume(%n, 1..10000000, name = "pedidos")</code></pre></figure>
+<ul>
+<li>El nombre es una letra o <code>_</code> seguida de letras, cifras o <code>_</code>. Va después de <code>typical</code> si lo hay, y cada campo aparece una sola vez.</li>
+<li>El mismo nombre puede aparecer en varias funciones: el escenario les da el mismo valor a todas.</li>
+<li>Sin <code>--config</code> el nombre no cambia nada: el LLVM, el Metal y las decisiones del plan son los de la pista sin nombre. El plan solo cambia en el texto de la pista.</li></ul>
+<h2 id="formato">Formato<a aria-label="Enlace a esta sección" class="ancla" href="#formato">#</a></h2>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{
+  <span class="v">"osir_config"</span>: <span class="n">1</span>,
+  <span class="v">"module"</span>: <span class="s">"billing.orders"</span>,
+  <span class="v">"magnitudes"</span>: { <span class="v">"pedidos"</span>: <span class="s">"clientes * pedidos_por_cliente"</span> },
+  <span class="v">"scenarios"</span>: {
+    <span class="v">"pyme"</span>: {
+      <span class="v">"description"</span>: <span class="s">"80 clientes"</span>,
+      <span class="v">"values"</span>: {
+        <span class="v">"clientes"</span>: { <span class="v">"typical"</span>: <span class="n">80</span>, <span class="v">"range"</span>: [<span class="n">1</span>, <span class="n">500</span>] },
+        <span class="v">"pedidos_por_cliente"</span>: <span class="n">25</span>,
+        <span class="v">"caracteristicas"</span>: <span class="n">4</span>
+      },
+      <span class="v">"machine"</span>: { <span class="v">"threads"</span>: <span class="n">4</span>, <span class="v">"memory_gb"</span>: <span class="n">8</span>, <span class="v">"target"</span>: <span class="s">"cpu"</span> },
+      <span class="v">"goal"</span>: <span class="s">"latency"</span>
+    }
+  }
+}</code></pre></figure>
+<div class="tabla"><table><thead><tr><th>Clave</th><th>Tipo</th><th>Obligatoria</th><th>Qué es</th></tr></thead><tbody>
+<tr><td><code>osir_config</code></td><td>entero</td><td>sí</td><td>Versión del esquema. Este compilador entiende la 1.</td></tr>
+<tr><td><code>module</code></td><td>cadena</td><td>no</td><td>Nombre del módulo OSIR. Si está, tiene que coincidir con el del programa.</td></tr>
+<tr><td><code>magnitudes</code></td><td>objeto</td><td>no</td><td>Magnitudes del código que se derivan de otros valores: nombre → expresión.</td></tr>
+<tr><td><code>scenarios</code></td><td>objeto</td><td>sí</td><td>Al menos un escenario. El nombre lleva letras, cifras, <code>_</code> o <code>-</code>.</td></tr></tbody></table></div>
+<p>Cada escenario:</p>
+<div class="tabla"><table><thead><tr><th>Clave</th><th>Tipo</th><th>Qué es</th></tr></thead><tbody>
+<tr><td><code>description</code></td><td>cadena</td><td>Texto libre para el plan.</td></tr>
+<tr><td><code>values</code></td><td>objeto</td><td>Valor de cada magnitud del código y de cada valor que usan las derivadas.</td></tr>
+<tr><td><code>machine.threads</code></td><td>entero de 1 a 64</td><td>Hilos de CPU. Sin él, 1, como <code>--threads</code>.</td></tr>
+<tr><td><code>machine.target</code></td><td><code>cpu</code>, <code>metal</code>, <code>ptx</code>, <code>spirv</code> o <code>auto</code></td><td>Destino, como <code>--target</code>. Sin él, <code>cpu</code>.</td></tr>
+<tr><td><code>machine.memory_gb</code></td><td>número mayor que 0</td><td>Se acepta, pero ninguna decisión lo lee todavía y el plan lo dice.</td></tr>
+<tr><td><code>goal</code></td><td><code>latency</code> o <code>throughput</code></td><td>Igual: se acepta y el plan dice que no lo usa nada todavía.</td></tr></tbody></table></div>
+<p>Un valor es un entero (rango y típico iguales a él) o un objeto <code>{"range": [mín, máx], "typical": t}</code>. El rango incluye los extremos. <code>typical</code> es opcional y tiene que caer dentro del rango.</p>
+<p>Las expresiones de <code>magnitudes</code> admiten nombres, enteros sin signo, <code>+</code>, <code>*</code> y paréntesis. Como solo hay sumas y productos de enteros sin signo, el rango de la derivada sale de los extremos: <code>clientes * pedidos_por_cliente</code> con <code>clientes</code> en <code>1..500</code> (típico 80) y <code>pedidos_por_cliente = 25</code> da <code>25..12500</code>, típico 2000. El típico de una derivada existe si lo tienen todos los valores que usa. Una derivada puede usar otra, sin ciclos.</p>
+<h2 id="qué-hace-un-escenario">Qué hace un escenario<a aria-label="Enlace a esta sección" class="ancla" href="#qué-hace-un-escenario">#</a></h2>
+<p>Para cada escenario, <code>osirc plan</code>:</p>
+<ol>
+<li>Copia el módulo y pone el rango y el típico del escenario en cada <code>hint.volume</code> con nombre. Las magnitudes a las que el escenario no da valor se quedan como en el código.</li>
+<li>Prepara el plan con los hilos y el destino del escenario. El resto de opciones (<code>--baseline</code>, <code>--no-opt</code>, <code>--ignore-cpu-hints</code>, <code>--fuse-dot-relu</code>) son las de la línea de órdenes.</li>
+<li>Baja cada función CPU con el backend de verdad, como <code>osirc plan</code> sin <code>--config</code>.</li></ol>
+<p>Así el plan de un escenario es, byte a byte, el de <code>osirc plan</code> sobre el fuente con esas pistas escritas a mano y esos <code>--threads</code> y <code>--target</code> (lo comprueba <code>crates/osirc/tests/escenarios.rs</code>). Por cada función enseña:</p>
+<ul>
+<li><strong>Destino:</strong> CPU con sus hilos, o la GPU. Con <code>auto</code>, la regla de siempre: la primera pista de tamaño del cuerpo frente a 500 000 elementos.</li>
+<li><strong>Versiones por tamaño:</strong> las K del <code>fold</code> que emite el backend con el rango del escenario.</li>
+<li><strong>Escritura no temporal:</strong> el umbral que compara el LLVM emitido (se elige en cada llamada) frente al rango de la longitud de la salida. Si el rango del escenario (<code>hint.volume</code>) cae entero a un lado del umbral, el backend emite solo esa versión, normal o no temporal, y el plan lo dice («solo se emite la normal»). Con <code>hint.typical_range</code> no poda: un tamaño fuera de lo típico sigue teniendo su versión. El backend cuenta lo que emitió en la misma bajada (docs/07 §5.38).</li>
+<li><strong>Reparto entre hilos</strong> de las funciones de filas: el runtime reparte si el trabajo da para dos particiones de <code>PAR_MIN_PART_WORK</code> iteraciones ponderadas. Es la misma cuenta que usa <code>tune-cpu</code>.</li>
+<li><strong>Formas que calibra <code>tune-cpu</code>:</strong> las de dentro de la volumetría.</li></ul>
+<p>Sin <code>--scenario</code> enseña todos los escenarios y al final una tabla con las decisiones que cambian entre ellos. Con <code>--scenario=NOMBRE</code> enseña ese escenario y su plan completo (YAML y explicación). La cabecera lleva la huella FNV-1a de 64 bits del fichero.</p>
+<h2 id="código-de-un-escenario">Código de un escenario<a aria-label="Enlace a esta sección" class="ancla" href="#código-de-un-escenario">#</a></h2>
+<p><code>emit-llvm</code>, <code>build-lib</code> y <code>emit-bindings</code> con <code>--config=F.json --scenario=NOMBRE</code> generan el código de ese escenario: el módulo con sus pistas y sus hilos y su destino, como en <code>osirc plan</code>. Es el código de esos comandos sobre el fuente con las pistas del escenario escritas a mano y esos <code>--threads</code> y <code>--target</code>, más la huella (lo comprueba <code>crates/osirc/tests/escenarios.rs</code>). En <code>build-lib</code> se puede escoger también <code>--all-scenarios</code>.</p>
+<p>La huella es una constante exportada, <code>osir_scenario_&lt;módulo&gt;</code> (con <code>_</code> en lugar de los puntos), con el texto <code>osir_scenario:1;module=billing.orders;scenario=pyme;config=&lt;huella del JSON&gt;</code>. La cabecera C la declara como <code>extern const char osir_scenario_billing_orders[];</code>, para que el programa que carga la biblioteca pueda leerla. Con perfiles, la huella incluye también sus longitudes y contenidos, en orden de primera aparición. Cambiar solo el perfil altera la huella.</p>
+<p><code>osirc plan F.osir --config=F.json --binary=LIB</code> busca la huella en el binario, dice de qué escenario es y si el JSON es el mismo con que se compiló, y enseña el plan de ese escenario como <code>--scenario</code>. Es un error que el binario no lleve huella, que sea de otro módulo o que su escenario ya no esté en el fichero.</p>
+<p><strong>Fuera del rango.</strong> Las versiones por tamaño que caen fuera del rango del escenario no se emiten, como con una pista del código (<code>hint.volume</code>, docs/07 §5.14). Las K que quitan van todas a una sola versión compacta: el <code>fold</code> desenrollado hasta la mayor de ellas, con una guarda por paso. Si llegan datos con esa K, el resultado es correcto y va a 0,83–1,07× de la versión fija (docs/07 §5.37). Antes iban a la versión general, a 0,25–0,68× (§5.35). La compacta ocupa algo menos de la mitad que las versiones que sustituye. Una K mayor que 7 fuera del rango va a la general, como sin escenario.</p>
+<h2 id="perfiles-de-cpu-y-estrategias-por-escenario">Perfiles de CPU y estrategias por escenario<a aria-label="Enlace a esta sección" class="ancla" href="#perfiles-de-cpu-y-estrategias-por-escenario">#</a></h2>
+<figure class="codigo" data-lenguaje="json"><pre tabindex="0"><code>{
+  <span class="v">"osir_config"</span>: <span class="n">1</span>,
+  <span class="v">"scenarios"</span>: {
+    <span class="v">"local"</span>: {
+      <span class="v">"machine"</span>: {<span class="v">"threads"</span>: <span class="n">2</span>},
+      <span class="v">"cpu_profile"</span>: <span class="s">"mlp.profile"</span>,
+      <span class="v">"strategies"</span>: [{<span class="v">"function"</span>:<span class="s">"dense_relu"</span>,<span class="v">"cpu"</span>:<span class="s">"serial"</span>,<span class="v">"dim"</span>:<span class="n">9</span>,<span class="v">"rows"</span>:<span class="n">513</span>}]
+    },
+    <span class="v">"general"</span>: {<span class="v">"machine"</span>: {<span class="v">"threads"</span>: <span class="n">4</span>}}
+  }
+}</code></pre></figure>
+<p>Con el JSON guardado en <code>build/mlp.json</code> se puede comprobar la selección y
+generar las dos bibliotecas con sus cabeceras.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>C=target/debug/osirc
+<span class="s">"$C"</span> tune-cpu <span class="t">--threads</span>=2 <span class="t">--function</span>=dense_relu <span class="t">--shapes</span>=8x513 examples/mlp_relu.osir <span class="t">-o</span> build/mlp.profile
+<span class="s">"$C"</span> plan <span class="t">--config</span>=build/mlp.json <span class="t">--scenario</span>=local examples/mlp_relu.osir
+<span class="s">"$C"</span> build-lib <span class="t">--config</span>=build/mlp.json <span class="t">--all-scenarios</span> examples/mlp_relu.osir <span class="t">-o</span> build/libmlp.dylib</code></pre></figure>
+<p><code>cpu_profile</code> designa un fichero de hasta 64 KiB, relativo al directorio
+del JSON y contenido en él. Requiere destino CPU. Se comprueban las mismas
+claves de compatibilidad que en <code>--cpu-profile</code>. Si el perfil solicitado es
+incompatible, la compilación del escenario falla. Las rutas de control
+<code>--baseline</code> y <code>--no-opt</code> omiten la aplicación del perfil.</p>
+<p>Cada entrada de <code>strategies</code> equivale a una pista <code>hint.strategy</code> en la
+función indicada. Admite <code>default</code>, <code>serial</code> o <code>split</code> con <code>dim</code> y <code>rows</code>
+enteros positivos de 32 bits. Se rechazan funciones ausentes y formas
+repetidas, incluidas las ya declaradas por el autor. Las pistas explícitas
+tienen prioridad sobre el perfil.</p>
+<p><code>--all-scenarios</code> requiere <code>-o</code> y genera, en este ejemplo,
+<code>build/local/libmlp.dylib</code> y <code>build/general/libmlp.dylib</code>. Cada compilación
+es independiente. Si una falla, se detiene el lote y se conservan las que
+ya han terminado.</p>
+<h2 id="validación">Validación<a aria-label="Enlace a esta sección" class="ancla" href="#validación">#</a></h2>
+<p>Todo error es un error, no un aviso, y sale como <code>fichero:línea:columna: mensaje</code> con código de salida 1:</p>
+<ul>
+<li>JSON mal formado, también una clave repetida en el mismo objeto.</li>
+<li>Falta <code>osir_config</code> o no es 1.</li>
+<li>Una clave desconocida, en cualquier nivel. Si se parece a una conocida, el mensaje la sugiere.</li>
+<li>Un nombre de <code>magnitudes</code> que no existe en el código, o un valor de <code>values</code> que no es del código ni lo usa ninguna derivada.</li>
+<li>Un valor para una magnitud que se deriva en <code>magnitudes</code>.</li>
+<li>Un rango vacío (<code>mín &gt; máx</code>), un típico fuera del rango o un número que no es un entero sin signo de 64 bits.</li>
+<li>Un escenario que no da valor a algo que usa una derivada, un ciclo entre derivadas o una derivada que se desborda.</li>
+<li>Una magnitud que, en un escenario, se sale del rango que declara el código: hay que ampliar uno de los dos.</li></ul>
+<p><code>--threads</code>, <code>--target</code>, <code>--cpu-profile</code> y <code>--dot-relu-profile</code> no se combinan con <code>--config</code> (código de salida 2): los hilos y el destino los fija cada escenario, y el perfil CPU se declara en ese mismo escenario.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="siguiente" href="tabla.html"><span>Siguiente<b>Tabla de decisiones</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#magnitudes-con-nombre-en-el-código">Magnitudes con nombre en el código</a></li><li class="n2"><a href="#formato">Formato</a></li><li class="n2"><a href="#qué-hace-un-escenario">Qué hace un escenario</a></li><li class="n2"><a href="#código-de-un-escenario">Código de un escenario</a></li><li class="n2"><a href="#perfiles-de-cpu-y-estrategias-por-escenario">Perfiles de CPU y estrategias por escenario</a></li><li class="n2"><a href="#validación">Validación</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

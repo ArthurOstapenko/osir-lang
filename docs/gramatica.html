@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Gramática · OSIR</title>
+<meta content="La sintaxis completa en EBNF." name="description"/>
+<link href="gramatica.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/grammar.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="gramatica.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/grammar.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Lenguaje</p><h1>Gramática</h1><p class="entrada">La sintaxis completa en EBNF.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a aria-current="page" href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p>La sintaxis de OSIR v1 en EBNF (ISO/IEC 14977). Qué programas son válidos lo decide el verificador, con las <a href="tipos.html">reglas de tipos</a>.</p>
+<h2 id="módulo-y-declaraciones">Módulo y declaraciones<a aria-label="Enlace a esta sección" class="ancla" href="#módulo-y-declaraciones">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">module</span>          = <span class="s">"module"</span> , qname , <span class="s">"v"</span> , uint , { top_decl } ;
+
+<span class="f">top_decl</span>        = type_decl
+                | foreign_decl
+                | fn_decl | quantities_decl
+                | tensor_decl | pipeline_decl | recipe_decl ;
+
+<span class="c">(* Cantidades dimensionales. Véase quantities.md para la expansión y los modos. *)</span>
+<span class="f">quantities_decl</span> = <span class="s">"quantities"</span> , ident , <span class="s">":"</span> , ( <span class="s">"f32"</span> | <span class="s">"f64"</span> ) , <span class="s">"{"</span>,
+                  quantity_binding , { quantity_binding } ,
+                  { relation_decl } , [ <span class="s">"confidence"</span> , <span class="s">"("</span> , probability , <span class="s">")"</span> ] ,
+                  [ expert_decl , { expert_decl } , relay_decl ] ,
+                  <span class="s">"output"</span> , <span class="s">"("</span> , ssa_id , <span class="s">","</span> , unit_choices , <span class="s">")"</span> , <span class="s">"}"</span> ;
+<span class="f">quantity_binding</span> = ssa_id , <span class="s">"="</span> , ( <span class="s">"quantity"</span> , <span class="s">"("</span> , ( ident | uint | float_lit ) , <span class="s">","</span> , unit_choices , <span class="s">")"</span>
+                 | <span class="s">"step"</span> , <span class="s">"("</span> , quantity_op , <span class="s">","</span> , ssa_id , <span class="s">","</span> , ssa_id , [ <span class="s">","</span> , dimension ] , <span class="s">")"</span>
+                 | <span class="s">"negative"</span> , <span class="s">"("</span> , ssa_id , <span class="s">","</span> , mutation , [ <span class="s">","</span> , dimension ] , <span class="s">")"</span> ) ;
+<span class="f">quantity_op</span>     = <span class="s">"add"</span> | <span class="s">"sub"</span> | <span class="s">"mul"</span> | <span class="s">"div"</span> ;
+<span class="f">mutation</span>        = <span class="s">"swap_args"</span> | <span class="s">"replace_op"</span> , <span class="s">","</span> , quantity_op
+                | <span class="s">"rebind_input"</span> , <span class="s">","</span> , ( <span class="s">"left"</span> | <span class="s">"right"</span> ) , <span class="s">","</span> , ssa_id ;
+<span class="f">expert_decl</span>     = <span class="s">"expert"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , ident , <span class="s">","</span> , probability , <span class="s">")"</span> ;
+<span class="f">relay_decl</span>      = <span class="s">"relay"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , float_lit , <span class="s">")"</span> ;
+<span class="f">relation_decl</span>   = <span class="s">"relation"</span> , <span class="s">"("</span> , ( relation_kind , <span class="s">","</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">","</span> , probability
+                | relation_choices ) , <span class="s">")"</span> ;
+<span class="f">relation_choices</span> = relation_term | <span class="s">"likely"</span> , <span class="s">"("</span> , relation_term , <span class="s">","</span> , probability ,
+                  <span class="s">","</span> , relation_term , <span class="s">","</span> , probability , { <span class="s">","</span> , relation_term , <span class="s">","</span> , probability } , <span class="s">")"</span> ;
+<span class="f">relation_term</span>   = relation_kind , <span class="s">"("</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">")"</span> | <span class="s">"unknown"</span> ;
+<span class="f">relation_kind</span>   = <span class="s">"total"</span> | <span class="s">"remaining"</span> | <span class="s">"groups"</span> | <span class="s">"rate"</span> ;
+<span class="f">unit_choices</span>    = dimension | <span class="s">"likely"</span> , <span class="s">"("</span> , dimension , <span class="s">","</span> , probability ,
+                  <span class="s">","</span> , dimension , <span class="s">","</span> , probability , { <span class="s">","</span> , dimension , <span class="s">","</span> , probability } , <span class="s">")"</span> ;
+<span class="f">probability</span>     = uint | float_lit ;
+<span class="f">dimension</span>       = ident , { ( <span class="s">"*"</span> | <span class="s">"/"</span> ) , ident } ;
+
+<span class="c">(* Recetas de compilación. Véanse límites y contratos en recipes.md. *)</span>
+<span class="f">workload_decl</span>   = <span class="s">"workload"</span> , ident , <span class="s">"{"</span> , { workload_field } , sample_rows ,
+                  { workload_field } , <span class="s">"}"</span> ;
+<span class="f">sample_rows</span>     = <span class="s">"rows"</span> , <span class="s">"("</span> , uint , { <span class="s">","</span> , uint } , <span class="s">")"</span> ;
+<span class="f">workload_ref</span>    = <span class="s">"workload"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span> ;
+<span class="f">workload_field</span>  = <span class="s">"sparse_rows"</span> , <span class="s">"("</span> , uint , { <span class="s">","</span> , uint } , <span class="s">")"</span>
+                | ( <span class="s">"prefix_rows"</span> | <span class="s">"suffix_rows"</span> | <span class="s">"cycle"</span> | <span class="s">"column_stride"</span> ) , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"input"</span> , <span class="s">"("</span> , <span class="s">"x"</span> , <span class="s">","</span> , <span class="s">"uniform"</span> , <span class="s">"("</span> , ( uint | float_lit ) , <span class="s">","</span> , ( uint | float_lit ) , <span class="s">")"</span> , <span class="s">")"</span>
+                | ( <span class="s">"selection"</span> | <span class="s">"changed_rows"</span> | <span class="s">"repetition"</span> ) , <span class="s">"("</span> , probability , <span class="s">")"</span> ;
+<span class="f">strategy_decl</span>   = <span class="s">"strategy"</span> , ident , <span class="s">"{"</span> , strategy_option , { strategy_option } , <span class="s">"}"</span> ;
+<span class="f">strategy_option</span> = ( <span class="s">"saturate"</span> | <span class="s">"egraph"</span> | <span class="s">"explore"</span> ) , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span>
+                | workload_ref
+                | <span class="s">"budget"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"cost"</span> , <span class="s">"("</span> , ( <span class="s">"operations"</span> | <span class="s">"peak"</span> | <span class="s">"median"</span> | <span class="s">"p95"</span> | <span class="s">"throughput"</span> | resource_cost | cpu_model ) , <span class="s">")"</span>
+                | <span class="s">"verify"</span> , <span class="s">"("</span> , ( <span class="s">"exact"</span> | quality_limit , { <span class="s">","</span> , quality_limit } ) , <span class="s">")"</span> ;
+<span class="f">quality_limit</span>   = ( <span class="s">"max_error"</span> | <span class="s">"relative"</span> | <span class="s">"worst_row"</span> | <span class="s">"argmax"</span> ) , <span class="s">"("</span> , ( uint | float_lit ) , <span class="s">")"</span> ;
+<span class="f">sized_list</span>      = <span class="s">"("</span> , ident , <span class="s">":"</span> , uint , { <span class="s">","</span> , ident , <span class="s">":"</span> , uint } , <span class="s">")"</span> ;
+<span class="f">substitution</span>    = <span class="s">"substitute"</span> , <span class="s">"("</span> , ident , [ <span class="s">","</span> , ( ( <span class="s">"first"</span> | <span class="s">"last"</span> ) , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"at"</span> , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span> ) ] , <span class="s">")"</span> ;
+<span class="f">recipe_decl</span>     = workload_decl | strategy_decl
+                | <span class="s">"operation"</span> , ident , sized_list , [ <span class="s">"weights"</span> , sized_list ] , <span class="s">"-&gt;"</span> , uint , <span class="s">"="</span> , ident
+                | <span class="s">"approximate"</span> , ident , <span class="s">"="</span> , graph_call , <span class="s">"-&gt;"</span> , ( graph_call | ident )
+                | <span class="s">"schedule"</span> , ident , <span class="s">"{"</span> , ( { schedule_option } | stream_options ) , <span class="s">"}"</span>
+                | <span class="s">"layout"</span> , ident , <span class="s">"="</span> , <span class="s">"panels"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"reduce_state"</span> , ident , <span class="s">"="</span> , reduction_recipe
+                | <span class="s">"stage"</span> , ident , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span> , <span class="s">"="</span> , graph_call
+                | <span class="s">"law"</span> , ident , <span class="s">"="</span> , graph_call , <span class="s">"-&gt;"</span> , graph_call , <span class="s">"by"</span> ,
+                  ( <span class="s">"lattice"</span> | <span class="s">"signs"</span> | <span class="s">"bits"</span> | law_steps )
+                | <span class="s">"rewrite"</span> , ident , <span class="s">"="</span> , rewrite_identity
+                | <span class="s">"template"</span> , ident , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span> ,
+                  <span class="s">"{"</span> , ( tensor_decl | pipeline_decl | fn_decl ) , <span class="s">"}"</span>
+                | <span class="s">"specialize"</span> , ident , <span class="s">"="</span> , ident , <span class="s">"("</span> , template_arg , { <span class="s">","</span> , template_arg } , <span class="s">")"</span>
+                | <span class="s">"optimize"</span> , ident , <span class="s">"using"</span> , ident ;
+<span class="f">gemm_tile</span>       = <span class="s">"tile"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">")"</span> ;
+<span class="c">(* Cada pareja se puede invertir. Las tres particiones en dos parejas
+   cubren los 24 órdenes de la tubería completa, sin omisiones ni duplicados. *)</span>
+<span class="f">stream_options</span>  = stream_block
+                | stream_block , out_write | buffer_out , block_write | pipe_write , block_out
+                | block_in , out_read | out_read , block_in
+                | block_out , in_read | in_read , block_out
+                | block_read , in_out | in_out , block_read ;
+<span class="f">stream_block</span>    = <span class="s">"stream"</span> , <span class="s">"("</span> , <span class="s">"input"</span> , <span class="s">","</span> , uint , <span class="s">")"</span> ;
+<span class="f">buffer_in</span>       = <span class="s">"double_buffer"</span> , <span class="s">"("</span> , <span class="s">"input"</span> , <span class="s">")"</span> ;
+<span class="f">buffer_out</span>      = <span class="s">"double_buffer"</span> , <span class="s">"("</span> , <span class="s">"output"</span> , <span class="s">")"</span> ;
+<span class="f">pipe_write</span>      = <span class="s">"pipeline"</span> , <span class="s">"("</span> , <span class="s">"compute"</span> , <span class="s">","</span> , <span class="s">"write"</span> , <span class="s">")"</span> ;
+<span class="f">pipe_read</span>       = <span class="s">"pipeline"</span> , <span class="s">"("</span> , <span class="s">"read"</span> , <span class="s">","</span> , <span class="s">"compute"</span> , <span class="s">","</span> , <span class="s">"write"</span> , <span class="s">")"</span> ;
+<span class="f">block_in</span>        = stream_block , buffer_in | buffer_in , stream_block ;
+<span class="f">block_out</span>       = stream_block , buffer_out | buffer_out , stream_block ;
+<span class="f">block_write</span>     = stream_block , pipe_write | pipe_write , stream_block ;
+<span class="f">block_read</span>      = stream_block , pipe_read | pipe_read , stream_block ;
+<span class="f">in_out</span>          = buffer_in , buffer_out | buffer_out , buffer_in ;
+<span class="f">in_read</span>         = buffer_in , pipe_read | pipe_read , buffer_in ;
+<span class="f">out_write</span>       = buffer_out , pipe_write | pipe_write , buffer_out ;
+<span class="f">out_read</span>        = buffer_out , pipe_read | pipe_read , buffer_out ;
+<span class="f">cpu_model</span>       = <span class="s">"cpu"</span> , <span class="s">"("</span> , ( <span class="s">"scalar"</span> | <span class="s">"apple_m4"</span> | <span class="s">"avx2"</span> ) , <span class="s">")"</span> ;
+<span class="f">schedule_option</span> = gemm_tile
+                | <span class="s">"egraph"</span> , <span class="s">"("</span> , <span class="s">"wrap"</span> , <span class="s">","</span> , cpu_model , <span class="s">")"</span>
+                | ( <span class="s">"layout"</span> | <span class="s">"compress"</span> ) , <span class="s">"("</span> , <span class="s">"auto"</span> , <span class="s">")"</span>
+                | <span class="s">"specialize"</span> , <span class="s">"("</span> , <span class="s">"sparse"</span> , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | ( <span class="s">"partition"</span> | <span class="s">"group"</span> | <span class="s">"batch"</span> ) , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | ( <span class="s">"hoist"</span> | <span class="s">"sink"</span> | <span class="s">"rematerialize"</span> ) , <span class="s">"("</span> , <span class="s">"scalars"</span> , <span class="s">")"</span>
+                | <span class="s">"interleave"</span> , <span class="s">"("</span> , <span class="s">"softmax"</span> , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"materialize"</span> , <span class="s">"("</span> , ( <span class="s">"tile"</span> | <span class="s">"full"</span> ) , <span class="s">")"</span>
+                | <span class="s">"parallel"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"affinity"</span> , <span class="s">"("</span> , placement , <span class="s">")"</span>
+                | <span class="s">"prefetch"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"delta"</span> , <span class="s">"("</span> , ( <span class="s">"rows"</span> | <span class="s">"append"</span> | <span class="s">"edits"</span> ) , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"rewrite"</span> , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span>
+                | substitution
+                | <span class="s">"device_share"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"mma"</span> , <span class="s">"("</span> , ( <span class="s">"auto"</span> | mma_shape ) , <span class="s">")"</span>
+                | <span class="s">"reuse"</span> , <span class="s">"("</span> , <span class="s">"device"</span> , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"reuse"</span> , <span class="s">"("</span> , <span class="s">"dependencies"</span> , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"reuse"</span> , <span class="s">"("</span> , ( <span class="s">"common"</span> | <span class="s">"scalars"</span> | <span class="s">"inplace"</span> | <span class="s">"prepared"</span> | <span class="s">"invariant"</span> | <span class="s">"tiles"</span> | <span class="s">"device"</span> | <span class="s">"compressed"</span> , [ <span class="s">","</span> , uint , [ <span class="s">","</span> , <span class="s">"with_input"</span> ] ] | ( <span class="s">"buffers"</span> | <span class="s">"workspace"</span> | <span class="s">"workspaces"</span> ) , [ <span class="s">","</span> , uint ] | <span class="s">"last"</span> , <span class="s">","</span> , uint | ( <span class="s">"partial"</span> | <span class="s">"prefix"</span> | <span class="s">"memo"</span> | <span class="s">"incremental"</span> ) , <span class="s">","</span> , uint , [ <span class="s">","</span> , uint ] ) , <span class="s">")"</span>
+                | <span class="s">"reuse"</span> , <span class="s">"("</span> , <span class="s">"auto"</span> , <span class="s">","</span> , ( sample_rows | workload_ref ) ,
+                  [ <span class="s">","</span> , <span class="s">"bytes"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span> ] , [ <span class="s">","</span> , graph_objective ] , <span class="s">")"</span>
+                | <span class="s">"for_shape"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , ( gemm_tile | tune_axis , { <span class="s">","</span> , tune_axis } ) , <span class="s">")"</span>
+                | <span class="s">"autotune"</span> , <span class="s">"("</span> , ( <span class="s">"affinity"</span> | <span class="s">"algorithms"</span> , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span> ) ,
+                  <span class="s">","</span> , ( sample_rows | workload_ref ) , [ <span class="s">","</span> , graph_objective ] , <span class="s">")"</span>
+                | <span class="s">"autotune"</span> , <span class="s">"("</span> , ( uint , { <span class="s">","</span> , uint } | tune_axis , { <span class="s">","</span> , tune_axis } ) , <span class="s">")"</span> ;
+<span class="c">(* Desde cuántas filas de entrada; filas de pesos y de entrada de un warp; warps de un bloque en cada una. *)</span>
+<span class="f">mma_shape</span>       = uint , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , uint ,
+                  { <span class="s">","</span> , ( <span class="s">"bits"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span> | <span class="s">"split"</span> | <span class="s">"ahead"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span> | <span class="s">"copy"</span> , <span class="s">"("</span> , ( <span class="s">"l2"</span> | <span class="s">"l1"</span> ) , <span class="s">")"</span> | <span class="s">"once"</span> ) } ;
+<span class="c">(* De la lista vale el primero salvo que --cpu-profile elija otro. Hasta 16 distintos. *)</span>
+<span class="f">template_arg</span>    = uint | <span class="s">"autotune"</span> , <span class="s">"("</span> , uint , { <span class="s">","</span> , uint } , <span class="s">")"</span> ;
+<span class="f">graph_objective</span> = <span class="s">"objective"</span> , <span class="s">"("</span> , ( <span class="s">"p95"</span> | <span class="s">"throughput"</span> | resource_cost ) , <span class="s">")"</span> ;
+<span class="f">resource_cost</span> = <span class="s">"binary_size"</span> | <span class="s">"peak_memory"</span> | <span class="s">"energy"</span> ;
+<span class="f">placement</span>       = <span class="s">"system"</span> | <span class="s">"l3"</span> | <span class="s">"spread"</span> ;
+<span class="f">tune_axis</span>       = <span class="s">"affinity"</span> , <span class="s">"("</span> , placement , { <span class="s">","</span> , placement } , <span class="s">")"</span>
+                | ( <span class="s">"widths"</span> | <span class="s">"threads"</span> | <span class="s">"parts"</span> | <span class="s">"interleave"</span> ) , <span class="s">"("</span> , uint , { <span class="s">","</span> , uint } , <span class="s">")"</span> ;
+<span class="f">reduction_recipe</span> = <span class="s">"("</span> , field_op , { <span class="s">","</span> , field_op } , <span class="s">")"</span>
+                | <span class="s">"blocks"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , ident , <span class="s">","</span> , accumulator ,
+                  { <span class="s">","</span> , accumulator } , <span class="s">")"</span> ;
+<span class="f">accumulator</span>     = <span class="s">"("</span> , float_lit , <span class="s">","</span> , ident , <span class="s">","</span> , ident , <span class="s">")"</span> ;
+<span class="f">field_op</span>        = <span class="s">"sum"</span> | <span class="s">"squares"</span> | <span class="s">"product"</span> | <span class="s">"min"</span> | <span class="s">"max"</span> ;
+<span class="f">law_steps</span>        = <span class="s">"laws"</span> , <span class="s">"("</span> , ident , { <span class="s">","</span> , ident } , <span class="s">")"</span> ;
+<span class="f">rewrite_identity</span> = graph_call , <span class="s">"-&gt;"</span> , graph_call , [ <span class="s">"by"</span> , law_steps ]
+                 | <span class="s">"apply"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span>
+                 | <span class="s">"share"</span> , <span class="s">"("</span> , pure_op , { <span class="s">","</span> , pure_op } , <span class="s">")"</span>
+                 | <span class="s">"relative_attention"</span> , <span class="s">"-&gt;"</span> , <span class="s">"tiled_attention"</span> ;
+<span class="c">(* En graph sin política explícita, la CPU puede compartir operaciones,
+   aplicar leyes verificadas e inferir la gestión de temporales. tune-cpu
+   calibra además inplace, retención y reparto por etapa o por filas
+   independientes, para una forma o workload.
+   El perfil local no requiere nuevas producciones. Véase recipes.md. *)</span>
+<span class="f">pipeline_decl</span>   = <span class="s">"pipeline"</span> , ident , [ <span class="s">"using"</span> , ident ] , <span class="s">"="</span> , pipeline_body
+                | <span class="s">"pipeline"</span> , ident , <span class="s">"using"</span> , ident , <span class="s">"="</span> ,
+                  ( <span class="s">"write_blocks"</span> | <span class="s">"read_blocks"</span> | <span class="s">"read_stream"</span> ) , <span class="s">"("</span> , ident , <span class="s">","</span> , uint , <span class="s">")"</span> ;
+<span class="f">scan_uint</span>       = <span class="s">"u8"</span> | <span class="s">"u16"</span> | <span class="s">"u32"</span> | <span class="s">"u64"</span> ;
+<span class="f">scan_args</span>       = ( <span class="s">"sum"</span> | <span class="s">"product"</span> ) , <span class="s">","</span> , ( scan_uint | <span class="s">"f32"</span> | <span class="s">"f64"</span> )
+                | <span class="s">"xor"</span> , <span class="s">","</span> , scan_uint ;
+<span class="f">pipeline_body</span>   = tensor_chain | tensor_graph
+                | <span class="s">"scan"</span> , <span class="s">"("</span> , scan_args ,
+                  [ <span class="s">","</span> , ( <span class="s">"inclusive"</span> | <span class="s">"exclusive"</span> ) ] , <span class="s">")"</span>
+                | <span class="s">"dispatch"</span> , <span class="s">"("</span> , dispatch_axis , <span class="s">","</span> , ident , <span class="s">","</span> , ident , <span class="s">")"</span>
+                | <span class="s">"relative_attention"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">")"</span> ;
+<span class="f">dispatch_axis</span>   = ( <span class="s">"rows"</span> | <span class="s">"threads"</span> | <span class="s">"l2"</span> ) , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"autotune"</span> , <span class="s">"("</span> , dispatch_samples , <span class="s">","</span> , ( sample_rows | workload_ref ) ,
+                  [ <span class="s">","</span> , graph_objective ] , <span class="s">")"</span> ;
+<span class="f">dispatch_samples</span> = <span class="s">"rows"</span> | ( <span class="s">"threads"</span> | <span class="s">"l2"</span> ) , <span class="s">"("</span> , uint , { <span class="s">","</span> , uint } , <span class="s">")"</span> ;
+
+<span class="c">(* Azúcar sintáctico. Véase tensor.md para el ABI y las restricciones. *)</span>
+<span class="f">tensor_decl</span>     = <span class="s">"tensor"</span> , ident , [ <span class="s">"using"</span> , ident ] , <span class="s">"="</span> ,
+                  ( contraction | pipeline_body | <span class="s">"reduce_rows"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , uint , <span class="s">")"</span> ) ;
+<span class="f">tensor_chain</span>    = <span class="s">"chain"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , ident , { <span class="s">","</span> , ident } ,
+                  <span class="s">","</span> , <span class="s">"demand"</span> , <span class="s">"("</span> , <span class="s">"rows"</span> , <span class="s">")"</span> , <span class="s">")"</span> ;
+<span class="f">tensor_graph</span>    = <span class="s">"graph"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span> , <span class="s">"{"</span> , graph_node , { graph_node } ,
+                  ( <span class="s">"output"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span>
+                  | <span class="s">"gather"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , <span class="s">"rows"</span> , <span class="s">")"</span> ) ,
+                  { <span class="s">"require_selected"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span> } , <span class="s">"}"</span> ;
+<span class="f">graph_node</span>      = ident , <span class="s">"="</span> , ( graph_call
+                | <span class="s">"relative_bias"</span> , <span class="s">"("</span> , <span class="s">"x"</span> , <span class="s">","</span> , uint , <span class="s">","</span> , uint , <span class="s">")"</span> ) ;
+<span class="f">graph_call</span>      = ident , <span class="s">"("</span> , graph_arg , { <span class="s">","</span> , graph_arg } , <span class="s">")"</span> ;
+<span class="f">graph_arg</span>       = ident | graph_call ;
+<span class="f">pure_op</span>         = <span class="s">"relu"</span> | <span class="s">"gelu"</span> | <span class="s">"softmax"</span> | <span class="s">"add"</span> | <span class="s">"minimum"</span> | <span class="s">"maximum"</span> | <span class="s">"attention"</span>
+                | <span class="s">"sub"</span> | <span class="s">"mul"</span> | <span class="s">"div"</span> | <span class="s">"rem"</span> | <span class="s">"pow"</span> | <span class="s">"fma"</span>
+                | <span class="s">"abs"</span> | <span class="s">"neg"</span> | <span class="s">"sqrt"</span> | <span class="s">"floor"</span> | <span class="s">"ceil"</span> | <span class="s">"exp"</span> | <span class="s">"log"</span> ;
+<span class="f">contraction</span>     = <span class="s">"contract_tensor"</span> , <span class="s">"("</span> ,
+                  <span class="s">"specialize"</span> , <span class="s">"("</span> , uint , <span class="s">","</span> , uint , <span class="s">")"</span> , <span class="s">","</span> , weight_format ,
+                  { <span class="s">","</span> , tensor_option } , <span class="s">")"</span> ;
+<span class="f">weight_format</span>   = <span class="s">"f32"</span> | <span class="s">"bf16"</span> | <span class="s">"f16"</span>
+                | <span class="s">"layout"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span>
+                | <span class="s">"frozen"</span> , <span class="s">"prepare"</span> , <span class="s">"("</span> , <span class="s">"tile"</span> , <span class="s">"="</span> , uint , <span class="s">")"</span>
+                | <span class="s">"quantized"</span> , <span class="s">"&lt;"</span> , ( <span class="s">"i8"</span> | <span class="s">"i8_i8"</span> | <span class="s">"q4g"</span> | <span class="s">"q4g_a8"</span> ) , <span class="s">"&gt;"</span>
+                | <span class="s">"invariant"</span> , <span class="s">"("</span> , <span class="s">"weights"</span> , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"sparse"</span> , <span class="s">"&lt;"</span> , ( <span class="s">"csr"</span> | <span class="s">"ell"</span> , <span class="s">","</span> , uint ) , <span class="s">"&gt;"</span> ;
+<span class="f">tensor_option</span>   = <span class="s">"groups"</span> , <span class="s">"("</span> , uint , <span class="s">")"</span>
+                | <span class="s">"probe"</span> , <span class="s">"("</span> , <span class="s">"products"</span> , <span class="s">")"</span>
+                | <span class="s">"demand"</span> , <span class="s">"("</span> , <span class="s">"rows"</span> , <span class="s">")"</span>
+                | <span class="s">"fuse"</span> , <span class="s">"("</span> , <span class="s">"bias"</span> , [ <span class="s">","</span> , <span class="s">"relu"</span> ] , <span class="s">")"</span> ;</code></pre></figure>
+<h2 id="declaraciones-de-tipos">Declaraciones de tipos<a aria-label="Enlace a esta sección" class="ancla" href="#declaraciones-de-tipos">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">type_decl</span>       = <span class="s">"type"</span> , ident , <span class="s">"="</span> , <span class="s">"record"</span> , <span class="s">"&lt;"</span> , layout_mode , <span class="s">"&gt;"</span> ,
+                  <span class="s">"{"</span> , [ field_decl , { <span class="s">","</span> , field_decl } , [ <span class="s">","</span> ] ] , <span class="s">"}"</span> ;
+
+<span class="f">layout_mode</span>     = <span class="s">"layout_free"</span> | <span class="s">"repr_c"</span> ;
+
+<span class="f">field_decl</span>      = ident , <span class="s">":"</span> , type_expr ;</code></pre></figure>
+<h2 id="declaraciones-externas-frontera-abi--l0">Declaraciones externas (frontera ABI / L0)<a aria-label="Enlace a esta sección" class="ancla" href="#declaraciones-externas-frontera-abi--l0">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">foreign_decl</span>    = <span class="s">"foreign"</span> , string_lit , <span class="s">"fn"</span> , ident ,
+                  <span class="s">"("</span> , [ param_list ] , <span class="s">")"</span> ,
+                  <span class="s">"-&gt;"</span> , <span class="s">"("</span> , [ type_list ] , <span class="s">")"</span> ;</code></pre></figure>
+<h2 id="declaraciones-de-funciones-regiones-lambda">Declaraciones de funciones (regiones lambda)<a aria-label="Enlace a esta sección" class="ancla" href="#declaraciones-de-funciones-regiones-lambda">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">fn_decl</span>         = <span class="s">"fn"</span> , ident , [ <span class="s">"&lt;"</span> , region_param_list , <span class="s">"&gt;"</span> ] ,
+                  <span class="s">"("</span> , [ param_list ] , <span class="s">")"</span> ,
+                  <span class="s">"-&gt;"</span> , <span class="s">"("</span> , [ named_ret_list ] , <span class="s">")"</span> ,
+                  [ <span class="s">"where"</span> , where_clause , { <span class="s">","</span> , where_clause } ] ,
+                  region_block ;
+
+<span class="f">region_param_list</span> = ident , { <span class="s">","</span> , ident } ;
+
+<span class="f">param_list</span>      = param , { <span class="s">","</span> , param } ;
+<span class="f">param</span>           = ident , <span class="s">":"</span> , type_expr ;
+
+<span class="f">named_ret_list</span>  = named_ret , { <span class="s">","</span> , named_ret } ;
+<span class="f">named_ret</span>       = [ ident , <span class="s">":"</span> ] , type_expr ;
+
+<span class="f">type_list</span>       = type_expr , { <span class="s">","</span> , type_expr } ;
+
+<span class="c">(* disjoint(A, B, C) equivale a disjoint(A, B), disjoint(A, C), disjoint(B, C).      *)</span>
+<span class="f">where_clause</span>    = <span class="s">"disjoint"</span> , <span class="s">"("</span> , region_ref , <span class="s">","</span> , region_ref , { <span class="s">","</span> , region_ref } , <span class="s">")"</span>
+                | <span class="s">"subregion"</span> , <span class="s">"("</span> , region_ref , <span class="s">","</span> , region_ref , <span class="s">")"</span>
+                | ident , <span class="s">"&lt;"</span> , <span class="s">"len"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span>
+                | ident , <span class="s">"!="</span> , <span class="s">"0"</span>
+                | <span class="s">"len"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span> , cmp_op , len_expr
+                | <span class="s">"compress"</span> , <span class="s">"("</span> , region_ref , <span class="s">","</span> , ident , <span class="s">")"</span> ;   <span class="c">(* códec: float_exp3 *)</span>
+
+<span class="f">len_expr</span>        = <span class="s">"len"</span> , <span class="s">"("</span> , ident , <span class="s">")"</span> | uint ;</code></pre></figure>
+<h2 id="sistema-de-tipos">Sistema de tipos<a aria-label="Enlace a esta sección" class="ancla" href="#sistema-de-tipos">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">type_expr</span>       = <span class="s">"unit"</span>
+                | <span class="s">"bool"</span>
+                | int_type
+                | float_type
+                | <span class="s">"slice"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , cap_mode , <span class="s">","</span> , type_expr , <span class="s">"&gt;"</span>
+                | <span class="s">"st"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">"&gt;"</span>
+                | <span class="s">"eff"</span> , <span class="s">"&lt;"</span> , eff_kind , <span class="s">"&gt;"</span>
+                | <span class="s">"opaque"</span> , <span class="s">"&lt;"</span> , string_lit , <span class="s">"&gt;"</span>
+                | ident ;
+
+<span class="f">int_type</span>        = ( <span class="s">"i8"</span> | <span class="s">"i16"</span> | <span class="s">"i32"</span> | <span class="s">"i64"</span> | <span class="s">"i128"</span>
+                  | <span class="s">"u8"</span> | <span class="s">"u16"</span> | <span class="s">"u32"</span> | <span class="s">"u64"</span> | <span class="s">"u128"</span> ) ,
+                  <span class="s">"&lt;"</span> , int_sem , <span class="s">"&gt;"</span> ;
+
+<span class="f">int_sem</span>         = <span class="s">"wrap"</span> | <span class="s">"trap"</span> | <span class="s">"sat"</span> ;
+
+<span class="f">float_type</span>      = ( <span class="s">"f16"</span> | <span class="s">"f32"</span> | <span class="s">"f64"</span> ) , <span class="s">"&lt;"</span> , float_sem , <span class="s">"&gt;"</span> ;
+
+<span class="f">float_sem</span>       = <span class="s">"ieee754"</span>
+                | <span class="s">"reassoc"</span> , <span class="s">"("</span> , <span class="s">"ulp"</span> , <span class="s">"="</span> , uint , <span class="s">")"</span>
+                | <span class="s">"approx"</span> , <span class="s">"("</span> , <span class="s">"eps"</span> , <span class="s">"="</span> , float_lit , <span class="s">")"</span> ;
+
+<span class="f">region_ref</span>      = <span class="s">"world"</span> | ident ;
+
+<span class="f">cap_mode</span>        = <span class="s">"own"</span>
+                | <span class="s">"mut"</span>
+                | <span class="s">"shr"</span>
+                | <span class="s">"atomic"</span> , <span class="s">"("</span> , atomic_ord , <span class="s">")"</span> ;
+
+<span class="f">atomic_ord</span>      = <span class="s">"relaxed"</span> | <span class="s">"acq"</span> | <span class="s">"rel"</span> | <span class="s">"acq_rel"</span> | <span class="s">"seq_cst"</span> ;
+
+<span class="f">eff_kind</span>        = <span class="s">"io"</span> | <span class="s">"atomic"</span> | <span class="s">"runtime"</span> | <span class="s">"unwind"</span> | <span class="s">"unsafe"</span> ;</code></pre></figure>
+<h2 id="regiones-rvsdg-y-nodos">Regiones RVSDG y nodos<a aria-label="Enlace a esta sección" class="ancla" href="#regiones-rvsdg-y-nodos">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="c">(* El orden sintáctico de las sentencias en region_block NO define orden de   *)</span>
+<span class="c">(* ejecución; las dependencias están dadas únicamente por %id y tokens st/eff.*)</span>
+
+<span class="f">region_block</span>    = <span class="s">"{"</span> , { stmt } , term_stmt , <span class="s">"}"</span> ;
+
+<span class="f">stmt</span>            = binding_stmt
+                | hint_stmt ;
+
+<span class="f">binding_stmt</span>    = lhs , <span class="s">"="</span> , node_expr
+                | <span class="s">"("</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">")"</span> , <span class="s">"="</span> , <span class="s">"slice.slack"</span> ,
+                  <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="f">lhs</span>             = ssa_id
+                | <span class="s">"("</span> , ssa_id , { <span class="s">","</span> , ssa_id } , <span class="s">")"</span> ;
+
+<span class="f">term_stmt</span>       = <span class="s">"return"</span> , <span class="s">"("</span> , [ expr_list ] , <span class="s">")"</span>
+                | <span class="s">"yield"</span> , ( expr | <span class="s">"("</span> , [ named_or_pos_list ] , <span class="s">")"</span> ) ;</code></pre></figure>
+<h2 id="expresiones-de-nodos">Expresiones de nodos<a aria-label="Enlace a esta sección" class="ancla" href="#expresiones-de-nodos">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">node_expr</span>       = const_expr
+                | prim_op_expr
+                | field_get_expr
+                | slice_len_expr
+                | slice_sub_expr
+                | load_expr
+                | store_expr
+                | alloc_expr
+                | region_split_expr
+                | region_join_expr
+                | region_freeze_expr
+                | region_view_expr
+                | region_unview_expr
+                | region_bytes_expr
+                | region_escape_expr
+                | atomic_rmw_expr
+                | atomic_cas_expr
+                | gamma_expr
+                | theta_expr
+                | theta_while_expr
+                | par_map_reduce_expr
+                | par_map_expr
+                | par_compact_expr
+                | par_for_expr
+                | par_blocks_expr
+                | fold_expr
+                | contract_expr
+                | alt_expr
+                | variant_expr
+                | foreign_call_expr
+                | io_expr
+                | call_expr
+                | cast_expr ;
+
+<span class="f">const_expr</span>      = literal , <span class="s">":"</span> , type_expr ;
+
+<span class="f">prim_op_expr</span>    = prim_name , [ <span class="s">"&lt;"</span> , op_sem , <span class="s">"&gt;"</span> ] , <span class="s">"("</span> , [ expr_list ] , <span class="s">")"</span> ;
+<span class="f">prim_name</span>       = qname ;
+<span class="f">op_sem</span>          = int_sem | float_sem ;
+
+<span class="f">field_get_expr</span>  = ( ssa_id | ident ) , { <span class="s">"["</span> , expr , <span class="s">"]"</span> | <span class="s">"."</span> , ident } , <span class="s">"."</span> , ident ;
+<span class="f">slice_len_expr</span>  = <span class="s">"slice.len"</span> , <span class="s">"("</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* %y = slice.sub(x, k, n): el tramo x[k..k + n), en la región de x.                    *)</span>
+<span class="f">slice_sub_expr</span>  = <span class="s">"slice.sub"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="f">load_expr</span>       = <span class="s">"load"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="f">store_expr</span>      = <span class="s">"store"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="f">alloc_expr</span>      = <span class="s">"region.alloc"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , type_expr , <span class="s">")"</span> ;
+<span class="c">(* (%a, %b, %s1, %s2) = region.split&lt;R -&gt; R1, R2&gt;(x, k, s): a = x[0..k), b = x[k..n). *)</span>
+<span class="f">region_split_expr</span>  = <span class="s">"region.split"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">"-&gt;"</span> , ident , <span class="s">","</span> , ident , <span class="s">"&gt;"</span> ,
+                     <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* %s = region.join&lt;R1, R2 -&gt; R&gt;(s1, s2): deshace el split y devuelve st&lt;R&gt;.          *)</span>
+<span class="f">region_join_expr</span>   = <span class="s">"region.join"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">","</span> , ident , <span class="s">"-&gt;"</span> , region_ref , <span class="s">"&gt;"</span> ,
+                     <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* (%y, %t) = region.freeze&lt;R -&gt; R2&gt;(x, s): consume st&lt;R&gt;; y es slice&lt;R2, shr, T&gt;. *)</span>
+<span class="f">region_freeze_expr</span> = <span class="s">"region.freeze"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">"-&gt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* (%y, %t) = region.view&lt;R -&gt; V, T&gt;(x, s): la misma memoria con elementos de tipo T.   *)</span>
+<span class="f">region_view_expr</span>   = <span class="s">"region.view"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">"-&gt;"</span> , ident , <span class="s">","</span> , type_expr , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* %s = region.unview&lt;V -&gt; R&gt;(t): acaba la vista y devuelve st&lt;R&gt;.                      *)</span>
+<span class="f">region_unview_expr</span> = <span class="s">"region.unview"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">"-&gt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">")"</span> ;
+<span class="c">(* (%x, %t) = region.bytes&lt;C&gt;("..."): texto constante; x es slice&lt;C, shr, u8&lt;wrap&gt;&gt;.    *)</span>
+<span class="f">region_bytes_expr</span>  = <span class="s">"region.bytes"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , bytes_lit , <span class="s">")"</span> ;
+<span class="f">region_escape_expr</span> = <span class="s">"region.escape"</span> , <span class="s">"("</span> , region_ref , <span class="s">"-&gt;"</span> , <span class="s">"world"</span> , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="c">(* Operaciones atómicas sobre un slice atomic(...): devuelven (viejo, s').           *)</span>
+<span class="f">atomic_rmw_expr</span> = ( <span class="s">"atomic.add"</span> | <span class="s">"atomic.min"</span> | <span class="s">"atomic.max"</span> | <span class="s">"atomic.xchg"</span> ) ,
+                  <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , atomic_ord , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+<span class="f">atomic_cas_expr</span> = <span class="s">"atomic.cas"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , atomic_ord , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="f">gamma_expr</span>      = <span class="s">"gamma"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> ,
+                  <span class="s">"then"</span> , <span class="s">"="</span> , region_block , <span class="s">","</span> ,
+                  <span class="s">"else"</span> , <span class="s">"="</span> , region_block , <span class="s">")"</span> ;
+
+<span class="f">theta_expr</span>      = <span class="s">"theta_seq"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , region_ref , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , <span class="s">"in"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                        <span class="s">"out"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                        [ <span class="s">"spans"</span> , <span class="s">"="</span> , expr , <span class="s">","</span> ] ,
+                        [ <span class="s">"segment"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , ssa_id , <span class="s">")"</span> , <span class="s">","</span> ] ,
+                        <span class="s">"init"</span> , <span class="s">"="</span> , ( expr | <span class="s">"("</span> , expr , { <span class="s">","</span> , expr } , <span class="s">")"</span> ) , <span class="s">")"</span> ,
+                  <span class="s">"|"</span> , ssa_id , <span class="s">","</span> , ( ssa_id | <span class="s">"("</span> , ssa_id , { <span class="s">","</span> , ssa_id } , <span class="s">")"</span> ) , <span class="s">","</span> , ssa_id , <span class="s">"|"</span> ,
+                  region_block ;
+<span class="c">(* Con k acumuladores: tantos valores iniciales como variables, el `yield` da el valor
+   escrito y los k siguientes, y el nodo devuelve los k finales y los dos tokens.
+   Con `spans = src`, cada vuelta escribe un tramo: el `yield` da (copy_at, copy_len,
+   back_dist, back_len) en vez del valor escrito (type-and-effect-rules §3.0b, regla 8). *)</span>
+
+<span class="c">(* theta_while: bucle con salida temprana y como mucho `max` vueltas. El `yield` da
+   (continue = &lt;bool&gt;, siguientes...): a = init; for k in 0..max { (c, a) = body(k, a);
+   if !c break }. Devuelve los acumuladores finales. *)</span>
+<span class="f">theta_while_expr</span> = <span class="s">"theta_while"</span> , <span class="s">"("</span> , <span class="s">"max"</span> , <span class="s">"="</span> , expr , <span class="s">","</span> ,
+                         <span class="s">"init"</span> , <span class="s">"="</span> , ( expr | <span class="s">"("</span> , expr , { <span class="s">","</span> , expr } , <span class="s">")"</span> ) , <span class="s">")"</span> ,
+                   <span class="s">"|"</span> , ssa_id , <span class="s">","</span> , ( ssa_id | <span class="s">"("</span> , ssa_id , { <span class="s">","</span> , ssa_id } , <span class="s">")"</span> ) , <span class="s">"|"</span> ,
+                   region_block ;
+
+<span class="f">par_map_expr</span>    = <span class="s">"par_map"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , region_ref , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , <span class="s">"in"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                        <span class="s">"out"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">")"</span> ,
+                  <span class="s">"|"</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">"|"</span> ,
+                  region_block ;
+
+<span class="c">(* `(%n, %s_in', %s_out') = par_compact&lt;R_in, R_out&gt;(in = (x, s_in), out = (o, s_out)) |%i, %v| {
+     ... yield (keep = &lt;bool&gt;, value = &lt;elemento de o&gt;) }`: escribe en `o[0..n)`, en el orden
+   de `i`, los `value` de los elementos con `keep`; `n : u64&lt;wrap&gt;`. *)</span>
+<span class="f">par_compact_expr</span> = <span class="s">"par_compact"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , region_ref , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , <span class="s">"in"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                        <span class="s">"out"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">")"</span> ,
+                  <span class="s">"|"</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">"|"</span> ,
+                  region_block ;
+
+<span class="f">par_map_reduce_expr</span> = <span class="s">"par_map_reduce"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">","</span> , region_ref , <span class="s">","</span> ,
+                      reduce_op , <span class="s">","</span> , float_or_int_type , <span class="s">"&gt;"</span> ,
+                      <span class="s">"("</span> , <span class="s">"in"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                            <span class="s">"out"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">","</span> ,
+                            <span class="s">"init"</span> , <span class="s">"="</span> , expr , <span class="s">")"</span> ,
+                      <span class="s">"|"</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">"|"</span> ,
+                      region_block ;
+
+<span class="c">(* par_for: escribe out[i] = yield para cada i in 0..len(out). Sin slice de   *)</span>
+<span class="c">(* entrada: el cuerpo lee lo que necesite con a[k] (ver E207).                 *)</span>
+<span class="f">par_for_expr</span>    = <span class="s">"par_for"</span> , <span class="s">"&lt;"</span> , region_ref , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , <span class="s">"out"</span> , <span class="s">"="</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> , <span class="s">")"</span> ,
+                  <span class="s">"|"</span> , ssa_id , <span class="s">"|"</span> ,
+                  region_block ;
+
+<span class="c">(* `(%s', ...) = par_blocks&lt;R -&gt; B, ...&gt;(count = n, out = ((x, s, w), ...))      *)</span>
+<span class="c">(* |%j, (%xb, %sb), ...| { ... yield (next_sb = %sb') }`: para cada j en 0..n, el *)</span>
+<span class="c">(* cuerpo lee y escribe `xb = x[j*w .. j*w + w)`, el bloque j, que es suyo.     *)</span>
+<span class="c">(* Con una sola salida, `out = (x, s, w)` y `yield %sb'`.                       *)</span>
+<span class="f">par_blocks_expr</span> = <span class="s">"par_blocks"</span> , <span class="s">"&lt;"</span> , par_block_map , { <span class="s">","</span> , par_block_map } , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , <span class="s">"count"</span> , <span class="s">"="</span> , expr , <span class="s">","</span> ,
+                        <span class="s">"out"</span> , <span class="s">"="</span> , ( par_block_out | <span class="s">"("</span> , par_block_out , { <span class="s">","</span> , par_block_out } , <span class="s">")"</span> ) , <span class="s">")"</span> ,
+                  <span class="s">"|"</span> , ssa_id , { <span class="s">","</span> , <span class="s">"("</span> , ssa_id , <span class="s">","</span> , ssa_id , <span class="s">")"</span> } , <span class="s">"|"</span> ,
+                  region_block ;
+<span class="f">par_block_map</span>   = region_ref , <span class="s">"-&gt;"</span> , region_ref ;
+<span class="f">par_block_out</span>   = <span class="s">"("</span> , expr , <span class="s">","</span> , expr , <span class="s">","</span> , expr , <span class="s">")"</span> ;
+
+<span class="c">(* fold: reducción pura sobre un rango entero [start, end):                   *)</span>
+<span class="c">(* acc = init; para d en orden, acc = acc op yield(d).                        *)</span>
+<span class="c">(* Con `lend(%s, ...)` lee lo que gobiernan esos tokens, y los devuelve detrás: *)</span>
+<span class="c">(* `(%r, %s', ...) = fold&lt;...&gt;(...) lend(%s, ...) |%d| { ... }`.                *)</span>
+<span class="f">fold_expr</span>       = <span class="s">"fold"</span> , <span class="s">"&lt;"</span> , reduce_op , <span class="s">","</span> , float_or_int_type , <span class="s">"&gt;"</span> ,
+                  <span class="s">"("</span> , expr , <span class="s">".."</span> , expr , <span class="s">","</span> , <span class="s">"init"</span> , <span class="s">"="</span> , expr , <span class="s">")"</span> ,
+                  [ <span class="s">"lend"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span> ] ,
+                  <span class="s">"|"</span> , ssa_id , <span class="s">"|"</span> ,
+                  region_block ;
+
+<span class="f">reduce_op</span>       = <span class="s">"+"</span> | <span class="s">"*"</span> | <span class="s">"min"</span> | <span class="s">"max"</span> | <span class="s">"bitand"</span> | <span class="s">"bitor"</span> | <span class="s">"bitxor"</span> ;
+<span class="f">float_or_int_type</span> = float_type | int_type ;</code></pre></figure>
+<h2 id="contratos-epistémicos-y-alternativas">Contratos epistémicos y alternativas<a aria-label="Enlace a esta sección" class="ancla" href="#contratos-epistémicos-y-alternativas">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="c">(* E503 exige un certificado order1 para proven. E504 exige affine1 para     *)</span>
+<span class="c">(* smt_cert. Ambas cadenas se validan en el verificador, véase certificates.md. *)</span>
+
+<span class="f">contract_expr</span>   = <span class="s">"contract"</span> , <span class="s">"&lt;"</span> , epistemic_tag , <span class="s">"&gt;"</span> , <span class="s">"("</span> ,
+                  <span class="s">"pred"</span> , <span class="s">"="</span> , pred_expr , <span class="s">","</span> ,
+                  <span class="s">"fast"</span> , <span class="s">"="</span> , region_block , <span class="s">","</span> ,
+                  <span class="s">"fallback"</span> , <span class="s">"="</span> , region_block ,
+                  [ <span class="s">","</span> , <span class="s">"cert"</span> , <span class="s">"="</span> , string_lit ] , <span class="s">")"</span> ;
+
+<span class="f">epistemic_tag</span>   = <span class="s">"claim"</span> | <span class="s">"guarded"</span> | <span class="s">"proven"</span> ;
+
+<span class="f">pred_expr</span>       = <span class="s">"forall"</span> , ident , <span class="s">"in"</span> , expr , <span class="s">".."</span> , expr , <span class="s">":"</span> , bool_expr
+                | bool_expr ;
+
+<span class="f">bool_expr</span>       = bool_term , { ( <span class="s">"&amp;"</span> | <span class="s">"|"</span> ) , bool_term } ;
+<span class="f">bool_term</span>       = <span class="s">"!"</span> , bool_term
+                | <span class="s">"("</span> , bool_expr , <span class="s">")"</span>
+                | comparison_operand , cmp_op , comparison_operand
+                | predicate_test ;
+<span class="c">(* Solo is_finite, is_nan e is_inf del tipo flotante correspondiente. *)</span>
+<span class="f">predicate_test</span>  = prim_name , [ <span class="s">"&lt;"</span> , <span class="s">"ieee754"</span> , <span class="s">"&gt;"</span> ] , <span class="s">"("</span> , expr , <span class="s">")"</span> ;
+
+<span class="c">(* El parser representa env.* como acceso a campo. El verificador restringe
+   estas consultas a las condiciones de variant. *)</span>
+<span class="f">comparison_operand</span> = env_query | ( expr - env_query ) ;
+<span class="f">cmp_op</span>          = <span class="s">"=="</span> | <span class="s">"!="</span> | <span class="s">"&lt;"</span> | <span class="s">"&lt;="</span> | <span class="s">"&gt;"</span> | <span class="s">"&gt;="</span> ;
+
+<span class="f">alt_expr</span>        = <span class="s">"alt"</span> , <span class="s">"("</span> ,
+                  region_block , { <span class="s">","</span> , region_block } ,
+                  <span class="s">"|"</span> , <span class="s">"equiv"</span> , <span class="s">"="</span> , equiv_scheme ,
+                  [ <span class="s">","</span> , <span class="s">"select"</span> , <span class="s">"="</span> , alt_select ] , <span class="s">")"</span> ;
+
+<span class="c">(* Regla de selección: se ejecuta la rama (numerada desde 0) de la primera     *)</span>
+<span class="c">(* condición que se cumple; si ninguna, la del último `else`. Sin regla, la   *)</span>
+<span class="c">(* rama 0. Las condiciones solo comparan tamaños (E506).                      *)</span>
+<span class="f">alt_select</span>      = <span class="s">"if"</span> , bool_expr , <span class="s">"then"</span> , uint , <span class="s">"else"</span> ,
+                  ( alt_select | uint ) ;
+
+<span class="c">(* Variantes del autor según la máquina (hoja de ruta, punto 12; spec/variant.md). *)</span>
+<span class="c">(* Se ejecuta la rama de la primera condición que se cumple; si ninguna, `else`. *)</span>
+<span class="c">(* Las ramas no tienen que dar lo mismo. Condiciones: consultas `env.*` (u64),  *)</span>
+<span class="c">(* constantes enteras y, con `per_call`, tamaños y parámetros enteros (E510).   *)</span>
+<span class="c">(* No puede ir dentro de un bucle (E509). Con `once` se elige en la primera      *)</span>
+<span class="c">(* ejecución y se guarda para todo el proceso.                                  *)</span>
+<span class="f">variant_expr</span>    = <span class="s">"variant"</span> , <span class="s">"("</span> ,
+                  { <span class="s">"when"</span> , bool_expr , <span class="s">"=&gt;"</span> , region_block , <span class="s">","</span> } ,
+                  <span class="s">"when"</span> , bool_expr , <span class="s">"=&gt;"</span> , region_block , <span class="s">","</span> ,
+                  <span class="s">"else"</span> , <span class="s">"=&gt;"</span> , region_block ,
+                  <span class="s">"|"</span> , <span class="s">"select"</span> , <span class="s">"="</span> , ( <span class="s">"once"</span> | <span class="s">"per_call"</span> ) , <span class="s">")"</span> ;
+
+<span class="f">env_query</span>       = <span class="s">"env"</span> , <span class="s">"."</span> , ( <span class="s">"mem_available"</span> | <span class="s">"mem_total"</span>
+                                | <span class="s">"cpu_threads"</span> | <span class="s">"cache_l2_bytes"</span>
+                                | <span class="s">"gpu"</span> | <span class="s">"gpu_memory_bytes"</span>
+                                | <span class="s">"gpu_free_bytes"</span> | <span class="s">"gpu_unified"</span> ) ;
+
+<span class="f">equiv_scheme</span>    = <span class="s">"layout_free_equiv"</span>
+                | <span class="s">"loop_fusion"</span>
+                | <span class="s">"smt_cert"</span> , <span class="s">"("</span> , string_lit , <span class="s">")"</span> ;</code></pre></figure>
+<h2 id="llamadas-y-pistas">Llamadas y pistas<a aria-label="Enlace a esta sección" class="ancla" href="#llamadas-y-pistas">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="c">(* lend: las regiones de "&lt;...&gt;", que el código externo solo usa mientras dura la llamada. *)</span>
+<span class="f">foreign_call_expr</span> = <span class="s">"foreign.call"</span> , string_lit , ident , [ <span class="s">"&lt;"</span> , region_param_list , <span class="s">"&gt;"</span> ] , <span class="s">"("</span> , [ expr_list ] , <span class="s">")"</span> ,
+                    [ <span class="s">"lend"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span> ] ;
+<span class="c">(* E/S (spec/io.md). Todas reciben y devuelven st&lt;world&gt;; io.map/map_out crean la región. *)</span>
+<span class="f">io_expr</span>         = ( <span class="s">"io.open"</span> | <span class="s">"io.size"</span> | <span class="s">"io.preallocate"</span> | <span class="s">"io.read"</span> | <span class="s">"io.write"</span> | <span class="s">"io.close"</span>
+                    | <span class="s">"io.post"</span> | <span class="s">"io.flush"</span> | <span class="s">"io.read_some"</span> | <span class="s">"io.write_some"</span>
+                    | <span class="s">"io.poll"</span> | <span class="s">"io.listen"</span> | <span class="s">"io.accept"</span> | <span class="s">"io.clock"</span> | <span class="s">"io.read_at"</span>
+                    | <span class="s">"io.connect"</span> | <span class="s">"io.allgather"</span> ) , <span class="s">"("</span> , expr_list , <span class="s">")"</span>
+                | <span class="s">"io.stream"</span> , <span class="s">"&lt;"</span> , ident , <span class="s">","</span> , ident , <span class="s">","</span> , ident , [ <span class="s">","</span> , ident , [ <span class="s">","</span> , ident ] ] , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span>
+                | ( <span class="s">"io.map"</span> | <span class="s">"io.map_out"</span> | <span class="s">"io.read_start"</span> | <span class="s">"io.read_ahead"</span> | <span class="s">"io.write_start"</span> | <span class="s">"io.pwrite_start"</span> | <span class="s">"io.allgather_start"</span> ) , <span class="s">"&lt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span>
+                | ( <span class="s">"io.read_wait"</span> | <span class="s">"io.write_wait"</span> | <span class="s">"io.allgather_wait"</span> ) , <span class="s">"&lt;"</span> , ident , <span class="s">"-&gt;"</span> , ident , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span> ;
+<span class="c">(* lend: tokens de las regiones que la función solo lee; la llamada los devuelve al final. *)</span>
+<span class="f">call_expr</span>         = <span class="s">"call"</span> , qname , [ <span class="s">"&lt;"</span> , region_param_list , <span class="s">"&gt;"</span> ] , <span class="s">"("</span> , [ expr_list ] , <span class="s">")"</span> ,
+                    [ <span class="s">"lend"</span> , <span class="s">"("</span> , expr_list , <span class="s">")"</span> ] ;
+<span class="f">cast_expr</span>         = <span class="s">"cast"</span> , <span class="s">"&lt;"</span> , type_expr , <span class="s">"&gt;"</span> , <span class="s">"("</span> , expr , <span class="s">")"</span> ;
+
+<span class="f">hint_stmt</span>       = <span class="s">"hint.prefetch"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , uint , <span class="s">")"</span>
+                | <span class="s">"hint.strategy"</span> , <span class="s">"("</span> , <span class="s">"cpu"</span> , <span class="s">"="</span> , ( <span class="s">"default"</span> | <span class="s">"serial"</span> | <span class="s">"split"</span> ) ,
+                  <span class="s">","</span> , <span class="s">"dim"</span> , <span class="s">"="</span> , uint , <span class="s">","</span> , <span class="s">"rows"</span> , <span class="s">"="</span> , uint , <span class="s">")"</span>
+                | <span class="s">"hint.typical_range"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , uint , <span class="s">".."</span> , uint , <span class="s">")"</span>
+                | <span class="s">"hint.volume"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , uint , <span class="s">".."</span> , uint , { <span class="s">","</span> , volume_field } , <span class="s">")"</span>
+                | <span class="s">"hint.selectivity"</span> , <span class="s">"("</span> , ident , <span class="s">","</span> , float_lit , <span class="s">")"</span>
+                | <span class="s">"hint.likely"</span> , <span class="s">"("</span> , expr , <span class="s">","</span> , float_lit , <span class="s">")"</span>
+                | <span class="s">"hint.inline"</span> , <span class="s">"("</span> , <span class="s">")"</span> ;
+<span class="c">(* Cada campo, como mucho una vez y en cualquier orden. `name` nombra la magnitud  *)</span>
+<span class="c">(* para los escenarios de `--config`: una letra o "_" y luego letras, dígitos o "_". *)</span>
+<span class="f">volume_field</span>    = <span class="s">"typical"</span> , <span class="s">"="</span> , uint
+                | <span class="s">"name"</span> , <span class="s">"="</span> , string_lit ;</code></pre></figure>
+<h2 id="expresiones-atómicas-y-léxico">Expresiones atómicas y léxico<a aria-label="Enlace a esta sección" class="ancla" href="#expresiones-atómicas-y-léxico">#</a></h2>
+<figure class="codigo" data-lenguaje="ebnf"><pre tabindex="0"><code><span class="f">expr</span>            = ( ssa_id | ident | literal , [ <span class="s">":"</span> , type_expr ] ) ,
+                  { <span class="s">"["</span> , expr , <span class="s">"]"</span> | <span class="s">"."</span> , ident } ;
+
+<span class="f">expr_list</span>       = expr , { <span class="s">","</span> , expr } ;
+<span class="f">named_or_pos_list</span> = named_or_pos , { <span class="s">","</span> , named_or_pos } ;
+<span class="f">named_or_pos</span>    = [ ident , <span class="s">"="</span> ] , expr ;
+
+<span class="f">letter</span>          = ? ASCII A-Z or a-z ? ;
+<span class="f">digit</span>           = ? ASCII 0-9 ? ;
+<span class="f">id_char</span>         = letter | digit | <span class="s">"_"</span> | <span class="s">"'"</span> ;
+<span class="f">ssa_id</span>          = <span class="s">"%"</span> , id_char , { id_char } ;
+<span class="f">qname</span>           = ident , { <span class="s">"."</span> , ident } ;
+<span class="f">ident</span>           = ( letter | <span class="s">"_"</span> ) , { id_char } ;
+<span class="f">literal</span>         = <span class="s">"true"</span> | <span class="s">"false"</span> | float_lit | uint ;
+<span class="f">uint</span>            = digit , { digit } ;
+<span class="f">float_lit</span>       = [ <span class="s">"-"</span> ] , digit , { digit } , <span class="s">"."</span> , digit , { digit } ;
+<span class="c">(* Los bytes UTF-8 del texto, con \n \r \t \0 \\ \" y \xNN.                              *)</span>
+<span class="f">bytes_lit</span>       = <span class="s">'"'</span> , { ? any char except <span class="s">'"'</span> and <span class="s">'\'</span> ? | escape } , <span class="s">'"'</span> ;
+<span class="f">escape</span>          = <span class="s">'\'</span> , ( <span class="s">'n'</span> | <span class="s">'r'</span> | <span class="s">'t'</span> | <span class="s">'0'</span> | <span class="s">'\'</span> | <span class="s">'"'</span> | <span class="s">'x'</span> , hex_digit , hex_digit ) ;
+<span class="f">hex_digit</span>       = ? 0-9, a-f, A-F ? ;
+<span class="f">string_lit</span>      = <span class="s">'"'</span> , { ? any char except <span class="s">'"'</span> ? } , <span class="s">'"'</span> ;
+
+<span class="c">(* Comentarios de línea: `;` hasta fin de línea.                              *)</span>
+<span class="c">(* ========================================================================== *)</span>
+<span class="c">(* NOTA DE REPRESENTACIÓN PARA IA (JSON-AST / Binario):                       *)</span>
+<span class="c">(*   - Todo nodo tiene un NodeId: u32 estable dentro de su región.            *)</span>
+<span class="c">(*   - El formato binario almacena tablas planas (types[], regions[],         *)</span>
+<span class="c">(*     nodes[], edges[]) indexadas por u32, cargables en O(N) en arenas Rust. *)</span>
+<span class="c">(* ========================================================================== *)</span></code></pre></figure>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="cantidades.html"><span>Anterior<b>Cantidades con unidades</b></span></a><a class="siguiente" href="consejos.html"><span>Siguiente<b>Consejos (advise)</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#módulo-y-declaraciones">Módulo y declaraciones</a></li><li class="n2"><a href="#declaraciones-de-tipos">Declaraciones de tipos</a></li><li class="n2"><a href="#declaraciones-externas-frontera-abi--l0">Declaraciones externas (frontera ABI / L0)</a></li><li class="n2"><a href="#declaraciones-de-funciones-regiones-lambda">Declaraciones de funciones (regiones lambda)</a></li><li class="n2"><a href="#sistema-de-tipos">Sistema de tipos</a></li><li class="n2"><a href="#regiones-rvsdg-y-nodos">Regiones RVSDG y nodos</a></li><li class="n2"><a href="#expresiones-de-nodos">Expresiones de nodos</a></li><li class="n2"><a href="#contratos-epistémicos-y-alternativas">Contratos epistémicos y alternativas</a></li><li class="n2"><a href="#llamadas-y-pistas">Llamadas y pistas</a></li><li class="n2"><a href="#expresiones-atómicas-y-léxico">Expresiones atómicas y léxico</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

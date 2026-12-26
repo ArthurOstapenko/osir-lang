@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Cantidades con unidades · OSIR</title>
+<meta content="Comprobar que no se suman pedidos con euros." name="description"/>
+<link href="cantidades.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/quantities.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="cantidades.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/quantities.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Lenguaje</p><h1>Cantidades con unidades</h1><p class="entrada">Comprobar que no se suman pedidos con euros.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a aria-current="page" href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original">Cantidades y pasos de cálculo</p><p>Una declaración <code>quantities</code> expresa dependencias y unidades de una función escalar. OSIR las comprueba durante la expansión y produce una función Core con operaciones IEEE 754. La <a href="gramatica.html">gramática</a> y el <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/quantities.osir">ejemplo ejecutable</a> usan la misma sintaxis.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> example.units v1
+<span class="k">quantities</span> balance : <span class="t">f64</span> {
+  <span class="v">%boxes</span> = quantity(boxes, box)
+  <span class="v">%rate</span> = quantity(rate, pen / box)
+  <span class="v">%sold</span> = quantity(sold, pen)
+  <span class="v">%total</span> = step(mul, <span class="v">%boxes</span>, <span class="v">%rate</span>, pen)
+  <span class="v">%left</span> = step(sub, <span class="v">%total</span>, <span class="v">%sold</span>)
+  <span class="k">output</span>(<span class="v">%left</span>, pen)
+}</code></pre></figure>
+<p>La función C resultante es <code>double balance(double boxes, double rate, double sold)</code>. Con 6, 8 y 12 devuelve 36. La multiplicación cancela <code>box</code> y la resta conserva <code>pen</code>. Una resta con los operandos invertidos sigue siendo dimensionalmente válida y devuelve −36.</p>
+<h2 id="contrato">Contrato<a aria-label="Enlace a esta sección" class="ancla" href="#contrato">#</a></h2>
+<ul>
+<li><code>f32</code> o <code>f64</code> fija el tipo de todas las entradas, constantes, operaciones y salida. Cada <code>quantity(nombre, unidad)</code> crea un parámetro de valor en orden de aparición. Un nombre de parámetro no se puede repetir. Para reutilizarlo se referencia el mismo identificador SSA.</li>
+<li><code>quantity(6, box)</code> y <code>quantity(2.5, usd / hour)</code> introducen constantes sin parámetros adicionales. Se admiten enteros no negativos hasta 2²⁴ o 2⁵³ respectivamente y literales decimales finitos del tipo elegido. Para negativos usar un punto decimal. No se altera la política de redondeo de Core.</li>
+<li><code>step(op, %a, %b [, unidad_esperada])</code> requiere dos referencias anteriores del mismo bloque. El orden, las dependencias compartidas y los usos repetidos se conservan. Se rechazan ciclos, referencias futuras, identificadores duplicados y bloques con más de 256 asignaciones. <code>output(%valor, unidad_esperada)</code> cierra la función y elige su único resultado.</li>
+<li>Los símbolos de unidad distinguen mayúsculas y minúsculas. Se combinan con <code>*</code> y <code>/</code> de izquierda a derecha. Los exponentes son enteros de 32 bits con desbordamiento comprobado. Se permiten hasta 64 factores distintos en cada dimensión normalizada. <code>scalar</code> es adimensional. <code>unknown</code> expresa falta de evidencia y se propaga incluso al dividir dos datos desconocidos. Una expectativa no convierte un valor desconocido en conocido.</li>
+<li><code>mul</code> suma exponentes y <code>div</code> los resta. <code>add</code> y <code>sub</code> exigen dimensiones iguales si ambas se conocen. Las conversiones son explícitas, por ejemplo una cantidad en horas por una tasa de 60 minutos por hora. La división por cero, los ceros con signo, los infinitos y los NaN siguen el contrato IEEE habitual. No se aplica aritmética racional, equivalencia lingüística ni conversión automática de escala.</li></ul>
+<h2 id="modos-de-compilación">Modos de compilación<a aria-label="Enlace a esta sección" class="ancla" href="#modos-de-compilación">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Opción</th><th>Efecto</th></tr></thead><tbody>
+<tr><td><code>--units=check</code></td><td>Predeterminada. Rechaza dimensiones conocidas incompatibles, también en pasos intermedios.</td></tr>
+<tr><td><code>--units=observe</code></td><td>Emite en stderr una línea por función con referencias y unidades, y el primer conflicto si lo hay. Continúa con el cálculo. Con unidades simples los estados son <code>compatible</code>, <code>conflict</code> y <code>unknown</code>. Con alternativas, las unidades de cada paso son las de la asignación más probable.</td></tr>
+<tr><td><code>--units=off</code></td><td>Omite el análisis dimensional y sus informes. Mantiene sintaxis, referencias, tipos numéricos y cálculo.</td></tr></tbody></table></div>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>target/debug/osirc verify examples/quantities.osir
+target/debug/osirc plan <span class="t">--units</span>=observe examples/quantities.osir
+target/debug/osirc emit-llvm <span class="t">--units</span>=off examples/quantities.osir</code></pre></figure>
+<p>Las referencias a cantidades se sustituyen por parámetros o constantes. Las referencias a pasos se convierten en aristas SSA. <code>osirc parse</code> imprime la expansión sin anotaciones. Conservar el fuente original si se quiere volver a comprobar unidades. La información dimensional no cruza el ABI ni permanece en la ejecución. Los informes son de compilación y no capturan valores en tiempo real. En Rust, <code>parse_module</code> comprueba unidades y <code>parser::parse_with_units</code> permite solicitar informes o desactivar el análisis.</p>
+<p>Mediciones y límites con GSM8K.</p>
+<h2 id="alternativas-relaciones-y-confianza">Alternativas, relaciones y confianza<a aria-label="Enlace a esta sección" class="ancla" href="#alternativas-relaciones-y-confianza">#</a></h2>
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/confidence.osir">ejemplo completo</a> se comprueba con <code>osirc verify --units=observe examples/confidence.osir</code>. Las anotaciones se resuelven al compilar. El valor devuelto por la función sigue siendo la cantidad calculada.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> example.units v1
+<span class="k">quantities</span> balance : <span class="t">f64</span> {
+  <span class="v">%boxes</span> = quantity(boxes, box)
+  <span class="v">%rate</span> = quantity(rate, likely(pen / box, <span class="n">0.8</span>, unknown, <span class="n">0.2</span>))
+  <span class="v">%sold</span> = quantity(sold, pen)
+  <span class="v">%total</span> = step(mul, <span class="v">%boxes</span>, <span class="v">%rate</span>, pen)
+  <span class="v">%left</span> = step(sub, <span class="v">%total</span>, <span class="v">%sold</span>)
+  relation(groups, <span class="v">%total</span>, <span class="v">%boxes</span>, <span class="v">%rate</span>, <span class="n">0.8</span>)
+  relation(remaining, <span class="v">%left</span>, <span class="v">%total</span>, <span class="v">%sold</span>, <span class="n">0.9</span>)
+  confidence(<span class="n">0.75</span>)
+  <span class="k">output</span>(<span class="v">%left</span>, pen)
+}</code></pre></figure>
+<h3 id="distribuciones-de-unidades">Distribuciones de unidades<a aria-label="Enlace a esta sección" class="ancla" href="#distribuciones-de-unidades">#</a></h3>
+<p><code>likely(unidad, peso, unidad, peso, ...)</code> se admite en la unidad de una cantidad y en el objetivo de salida. Se aceptan entre dos y ocho alternativas. Los pesos deben ser finitos, positivos, como máximo uno y sumar uno con tolerancia absoluta 10⁻¹². Una unidad simple tiene peso uno. La anotación opcional de un paso sigue siendo una expectativa dimensional simple.</p>
+<p>Cada entrada y el objetivo representan elecciones independientes. Todas las referencias a una misma entrada comparten su elección. Si una longitud es metro con probabilidad 0,6 y segundo con 0,4, multiplicarla por sí misma produce metros cuadrados con peso 0,6. Multiplicar dos entradas independientes con la misma distribución produce metros cuadrados con peso 0,36. Se enumeran como máximo 512 asignaciones conjuntas por función en los modos de análisis. El compilador rechaza el exceso en lugar de truncar o muestrear.</p>
+<p>Para cada asignación se comprueban los pasos y el objetivo. Un conflicto conocido prevalece sobre la incertidumbre. Una comparación sin evidencia suficiente queda como desconocida. Las masas se normalizan y el informe distingue <code>compatible</code>, <code>unknown</code>, <code>conflict</code> y <code>mixed</code>. En el último caso se puede mostrar un conflicto de una de las alternativas. El estado depende de qué asignaciones existen y no de su masa, que con pesos muy pequeños puede redondear a cero.</p>
+<h3 id="relaciones-semánticas">Relaciones semánticas<a aria-label="Enlace a esta sección" class="ancla" href="#relaciones-semánticas">#</a></h3>
+<p>Después de las asignaciones se admiten hasta 256 declaraciones <code>relation</code>. Dicen qué se espera del cálculo y admiten que el programa haga otra cosa. La comparación usa referencias SSA, sin intentar probar equivalencia algebraica.</p>
+<div class="tabla"><table><thead><tr><th>Forma</th><th>Qué describe</th></tr></thead><tbody>
+<tr><td><code>relation(tipo, %paso, %a, %b, peso)</code></td><td>Un paso concreto de este programa y sus dos operandos directos, que deben existir antes. Se admite una por paso.</td></tr>
+<tr><td><code>relation(tipo(%a, %b))</code></td><td>Cómo se combinan dos valores, lo haga el paso que lo haga.</td></tr>
+<tr><td><code>relation(likely(tipo(%a, %b), peso, ..., unknown, peso))</code></td><td>Lo mismo con dos a ocho alternativas cuyos pesos suman uno.</td></tr></tbody></table></div>
+<div class="tabla"><table><thead><tr><th>Tipo</th><th>Interpretación esperada</th><th>¿Acepta argumentos invertidos?</th></tr></thead><tbody>
+<tr><td><code>total</code></td><td>sumar las partes</td><td>Sí</td></tr>
+<tr><td><code>remaining</code></td><td>restar la salida del inventario inicial</td><td>No</td></tr>
+<tr><td><code>groups</code></td><td>multiplicar cantidad de grupos y tasa por grupo</td><td>Sí</td></tr>
+<tr><td><code>rate</code></td><td>dividir cantidad por base</td><td>No</td></tr></tbody></table></div>
+<p>En la primera forma cada coincidencia aporta factor uno y una discrepancia aporta uno menos su peso. En las otras dos el factor es la suma de los pesos de las alternativas que cumple el programa, y <code>unknown</code> se cumple siempre. Los factores se multiplican para obtener <code>semantic</code>. Todos los pesos y el umbral deben estar entre cero y uno. Las relaciones son evidencia aportada por el autor o el extractor y no prueban el significado del texto.</p>
+<h4 id="evidencia-independiente-del-programa">Evidencia independiente del programa<a aria-label="Enlace a esta sección" class="ancla" href="#evidencia-independiente-del-programa">#</a></h4>
+<p>La primera forma nombra un paso, así que solo se puede escribir después de elegir el programa. Las otras dos nombran cantidades del enunciado. El mismo bloque de relaciones sirve para puntuar cualquier programa sobre ellas, como en el <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/relations.osir">segundo ejemplo</a>:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> example.relations v1
+<span class="k">quantities</span> left : <span class="t">f64</span> {
+  <span class="v">%boxes</span> = quantity(boxes, box)
+  <span class="v">%rate</span> = quantity(rate, pen / box)
+  <span class="v">%sold</span> = quantity(sold, pen)
+  <span class="v">%total</span> = step(mul, <span class="v">%boxes</span>, <span class="v">%rate</span>)
+  <span class="v">%left</span> = step(sub, <span class="v">%total</span>, <span class="v">%sold</span>)
+  relation(likely(groups(<span class="v">%boxes</span>, <span class="v">%rate</span>), <span class="n">0.8</span>, total(<span class="v">%boxes</span>, <span class="v">%rate</span>), <span class="n">0.1</span>, unknown, <span class="n">0.1</span>))
+  relation(likely(remaining(<span class="v">%rate</span>, <span class="v">%sold</span>), <span class="n">0.6</span>, remaining(<span class="v">%sold</span>, <span class="v">%rate</span>), <span class="n">0.1</span>, total(<span class="v">%rate</span>, <span class="v">%sold</span>), <span class="n">0.3</span>))
+  confidence(<span class="n">0.5</span>)
+  <span class="k">output</span>(<span class="v">%left</span>, pen)
+}</code></pre></figure>
+<ul>
+<li><code>tipo(%a, %b)</code> se cumple si algún paso del que depende la salida recibe <code>%a</code> por un operando y <code>%b</code> por el otro, directamente o a través de pasos anteriores, con la operación del tipo y en ese orden. Aquí <code>%rate</code> llega a la resta dentro de <code>%total</code>, a la izquierda de <code>%sold</code>. <code>semantic</code> vale (0,8 + 0,1) × 0,6 = 0,54. Con la resta invertida bajaría a 0,09.</li>
+<li>No cuenta un paso en el que uno de los dos valores llega por ambos lados, ni uno que la salida no usa.</li>
+<li><code>%a</code> y <code>%b</code> pueden ser cantidades o pasos. Deben ser distintos y ninguno puede depender del otro. Las alternativas de una misma declaración pueden nombrar pares diferentes. Si un programa cumple varias, sus pesos se suman.</li>
+<li>Se compara la operación que une los dos valores y no su efecto final. En <code>a - (b - c)</code> la relación entre <code>a</code> y <code>c</code> es <code>remaining</code>, aunque <code>c</code> termine sumando.</li>
+<li>Si la salida usa el paso, sus operandos directos son <code>%a</code> y <code>%b</code> y ningún otro paso los junta, <code>relation(tipo, %paso, %a, %b, peso)</code> puntúa igual que <code>relation(likely(tipo(%a, %b), peso, unknown, 1 - peso))</code>.</li>
+<li>El producto de muchas masas pequeñas puede redondear a cero. Para ordenar programas en ese caso, sumar los logaritmos de las masas de cada <code>relation(...)=masa</code> del informe.</li></ul>
+<h3 id="decisión-y-desactivación">Decisión y desactivación<a aria-label="Enlace a esta sección" class="ancla" href="#decisión-y-desactivación">#</a></h3>
+<p><code>confidence(umbral)</code> es opcional, se coloca justo antes de <code>output</code> y utiliza un mínimo inclusivo. La puntuación de coherencia es <code>(compatible + 0.5 * unknown) * semantic</code>. Dar medio crédito a lo desconocido es una política de esta versión. La puntuación no es una probabilidad calibrada de acierto. En el primer ejemplo vale 0,9. Invertir la resta manteniendo la relación esperada da 0,09.</p>
+<ul>
+<li><code>check</code> rechaza una contradicción dimensional en todas las asignaciones o un valor inferior al umbral explícito. Sin umbral solo exige que exista alguna asignación sin conflicto conocido, y las relaciones informan sin rechazar.</li>
+<li><code>observe</code> informa de las masas, las relaciones y <code>accepted</code> sin cambiar el código aritmético. Si rechaza, añade <code>weakest=factor@valor</code> con el factor más bajo de la puntuación: <code>units</code> para <code>compatible + 0.5 * unknown</code> o <code>relation#N</code> para la relación N del bloque. <code>check</code> lo incluye en el error. La API de Rust ofrece estos mismos campos en <code>UnitReport.confidence</code>.</li>
+<li><code>off</code> omite enumeración, informes y decisión. Conserva los controles de sintaxis, pesos y referencias. El coste de leer las anotaciones se limita a la compilación. Ningún modo introduce tablas, saltos o llamadas de confianza en la función emitida.</li></ul>
+<p>Pruebas sobre programas de GSM8K y comparación de rendimiento con pesos manuales y con relaciones aprendidas del enunciado.</p>
+<h2 id="negativos-y-expertos">Negativos y expertos<a aria-label="Enlace a esta sección" class="ancla" href="#negativos-y-expertos">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/experts.osir">Ejemplo compilable</a>. Cada <code>negative</code> crea un paso
+nuevo a partir de otro anterior. Los usos del original se conservan.</p>
+<ul>
+<li><code>negative(%paso, swap_args)</code> invierte los operandos.</li>
+<li><code>negative(%paso, replace_op, div)</code> conserva los operandos y cambia el operador.</li>
+<li><code>negative(%paso, rebind_input, left, %otra)</code> sustituye la entrada izquierda
+por una cantidad anterior al paso original. También admite <code>right</code>.</li></ul>
+<p>Se puede añadir una dimensión esperada al final como en <code>step</code>. Se rechazan
+las sustituciones idénticas y las inversiones de sumas o productos.
+El autor debe descartar las equivalencias que dependan de los valores del
+problema y separar los problemas antes de generar alternativas. Los negativos
+son ejemplos de entrenamiento y se pueden compilar por separado.</p>
+<p>Después de las relaciones y de <code>confidence</code> se pueden declarar entre uno y
+32 expertos con identificadores distintos. <code>expert(meaning, confidence_meaning, 0.8)</code>
+añade un parámetro de puntuación del tipo de la función. Cada experto exige
+que su puntuación esté en el intervalo cerrado desde su umbral hasta 1.
+Los expertos reciben puntuaciones calculadas por el llamador. El compilador
+no infiere pesos ni requiere una solución de referencia.</p>
+<p><code>relay(layer, 8, 12, 0.25)</code> añade el parámetro final <code>layer: u32&lt;wrap&gt;</code>.
+El valor solo se acepta en las capas 8 a 12 inclusive, con todos los
+expertos de acuerdo y valor absoluto dentro de la cota positiva finita.
+Las comparaciones usan el tipo elegido, incluidos los redondeos de constantes.
+NaN e infinitos implican abstención. Los nombres de parámetros deben ser nuevos.</p>
+<p>La función devuelve el valor aceptado o +0 si se abstiene. La función
+adicional <code>&lt;nombre&gt;_accepted</code> devuelve un booleano con los mismos parámetros.
+Así se distingue un cero legítimo, incluido −0, de una abstención con la ABI
+escalar. Ambas funciones son puras y no retienen estado entre llamadas.
+<code>--units=observe</code> describe los umbrales y el intervalo de capas.
+<code>--units=off</code> conserva íntegra la comprobación en ejecución.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">cargo</span> test <span class="t">--locked</span> <span class="t">-p</span> osirc <span class="t">--test</span> quantities
+target/debug/osirc build-lib examples/experts.osir <span class="t">-o</span> build/experts.dylib
+<span class="f">python3</span> <span class="t">-B</span> benchmarks/verify_experts.py build/experts.dylib</code></pre></figure>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="variantes.html"><span>Anterior<b>Variantes según la máquina</b></span></a><a class="siguiente" href="gramatica.html"><span>Siguiente<b>Gramática</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#contrato">Contrato</a></li><li class="n2"><a href="#modos-de-compilación">Modos de compilación</a></li><li class="n2"><a href="#alternativas-relaciones-y-confianza">Alternativas, relaciones y confianza</a></li><li class="n3"><a href="#distribuciones-de-unidades">Distribuciones de unidades</a></li><li class="n3"><a href="#relaciones-semánticas">Relaciones semánticas</a></li><li class="n3"><a href="#decisión-y-desactivación">Decisión y desactivación</a></li><li class="n2"><a href="#negativos-y-expertos">Negativos y expertos</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

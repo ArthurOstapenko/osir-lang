@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Ruta rápida y ruta segura · OSIR</title>
+<meta content="Declara una condición sobre los datos, da un camino para cuando se cumple y otro para cuando no." name="description"/>
+<link href="contratos.html" hreflang="es" rel="alternate"/>
+<link href="../en/tutorials/contracts.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<svg aria-hidden="true" height="0" style="position:absolute" width="0"><defs>
+<lineargradient id="marfil" x2="1" y2="1"><stop offset="0" stop-color="#fffef9"></stop><stop offset="1" stop-color="#efefe6"></stop></lineargradient>
+<lineargradient id="esmalte" x2="1" y2="1"><stop offset="0" stop-color="#ff7839"></stop><stop offset="0.5" stop-color="#ff5415"></stop><stop offset="1" stop-color="#fa4309"></stop></lineargradient>
+<lineargradient id="acero" x2="1" y2="0"><stop offset="0" stop-color="#85877e"></stop><stop offset="0.2" stop-color="#fdfbf4"></stop><stop offset="0.4" stop-color="#c1c2b9"></stop><stop offset="0.6" stop-color="#e9e9df"></stop><stop offset="0.8" stop-color="#8a8b80"></stop><stop offset="1" stop-color="#cecec3"></stop></lineargradient>
+<lineargradient id="cobre" x2="1" y2="0"><stop offset="0" stop-color="#be3002"></stop><stop offset="0.25" stop-color="#ff6933"></stop><stop offset="0.5" stop-color="#fa4b0d"></stop><stop offset="0.75" stop-color="#ad2a03"></stop><stop offset="1" stop-color="#e9420a"></stop></lineargradient>
+<lineargradient id="grafito" x2="1" y2="0"><stop offset="0" stop-color="#121310"></stop><stop offset="0.25" stop-color="#545650"></stop><stop offset="0.5" stop-color="#2a2b27"></stop><stop offset="0.75" stop-color="#151611"></stop><stop offset="1" stop-color="#30302d"></stop></lineargradient>
+<g id="pieza-tornillo"><circle cx="0" cy="0" fill="#fbfaf2" r="2.8" stroke="#22231f"></circle><path d="M-1.6 1.6 1.6 -1.6" fill="none" stroke="#22231f" stroke-width="1.5"></path></g>
+<pattern height="3" id="trama" patternunits="userSpaceOnUse" width="3"><circle cx="1.5" cy="1.5" fill="#36372fb0" r="0.82" stroke="none"></circle></pattern>
+<pattern height="7" id="rayas" patternunits="userSpaceOnUse" width="7"><path d="M-1 1 1 -1M-1 8 8 -1M6 8 8 6" fill="none" stroke="#22231f" stroke-width="3"></path></pattern>
+<pattern height="9" id="reticula" patternunits="userSpaceOnUse" width="9"><path d="M0 9V0H9" fill="none" stroke="#fff9" stroke-width="0.7"></path></pattern>
+<pattern height="18" id="papel-tecnico" patternunits="userSpaceOnUse" width="36"><path d="M0 0 36 18M0 18 36 0" fill="none" stroke="#909182" stroke-width="0.55"></path></pattern>
+<radialgradient id="halo"><stop stop-color="#fff"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialgradient>
+<mask id="vineta" maskcontentunits="objectBoundingBox"><rect fill="url(#halo)" height="1" width="1"></rect></mask>
+</defs></svg>
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a aria-current="true" href="index.html">Tutoriales</a>
+<a href="../docs/index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="contratos.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/tutorials/contracts.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja con-dibujo"><div><p class="camino"><a href="index.html">Tutoriales</a> <span aria-hidden="true">/</span> Tutorial 4 de 8</p><h1>Ruta rápida y ruta segura</h1><p class="entrada">Declara una condición sobre los datos, da un camino para cuando se cumple y otro para cuando no.</p></div><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="matrix(1 .5 -1 .5 180 84)"><rect fill="url(#trama)" height="104" rx="0" stroke="none" width="104" x="-2" y="-2"></rect></g><g transform="translate(180 68)"><g transform="matrix(1 .5 0 1 -99 49.5)"><rect fill="#171815" height="12" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6M75 0v6M80 0v6M85 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 99 49.5)"><rect fill="#282925" height="12" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6M75 0v6M80 0v6M85 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="99" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect></g></g><g transform="translate(180 52)"><g transform="matrix(1 .5 0 1 -99 49.5)"><rect fill="#e3e3da" height="16" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(10 8)"><circle cx="0" cy="0" fill="#ff5415" r="2" stroke="#22231f"></circle><circle cx="7" cy="0" fill="#aaa99e" r="2" stroke="#22231f"></circle></g></g><g transform="matrix(-1 .5 0 1 99 49.5)"><rect fill="#b6b7ab" height="16" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(15 5)"><path d="M0 0v6M4 0v6M8 0v6M12 0v6M16 0v6M20 0v6M24 0v6M28 0v6M32 0v6M36 0v6M40 0v6M44 0v6M48 0v6M52 0v6M56 0v6M60 0v6M64 0v6M68 0v6" fill="none" stroke="#22231f" stroke-width="2"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="99" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><use href="#pieza-tornillo" x="7" y="7"></use><use href="#pieza-tornillo" x="92" y="7"></use><use href="#pieza-tornillo" x="7" y="92"></use><use href="#pieza-tornillo" x="92" y="92"></use><text fill="#22231f" font-size="12" text-anchor="middle" x="49" y="16">1</text><text fill="#22231f" font-size="12" text-anchor="middle" x="49" y="90">0</text><rect fill="#22231f" height="59" rx="12" stroke="#22231f" width="29" x="35" y="20"></rect></g></g><g transform="translate(180 93)"><path d="M-30 0v8a30 15 0 0 0 60 0V0" fill="url(#acero)" stroke="#22231f" stroke-width="1"></path><path d="M29.6 2.5v8M28.4 4.9v8M26.4 7.1v8M23.7 9.2v8M20.3 11.0v8M16.4 12.6v8M12.1 13.7v8M7.4 14.5v8M2.5 14.9v8M-2.5 14.9v8M-7.4 14.5v8M-12.1 13.7v8M-16.4 12.6v8M-20.3 11.0v8M-23.7 9.2v8M-26.4 7.1v8M-28.4 4.9v8M-29.6 2.5v8" fill="none" stroke="#16171399" stroke-width="0.85"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#marfil)" r="30" stroke="#22231f"></circle><circle cx="0" cy="0" fill="#22231f" r="21" stroke="none"></circle></g></g><g transform="translate(180 93)"><g class="conmuta"><path d="M0 0 34 -49" fill="none" stroke="#22231f" stroke-width="15"></path><path d="M0 0 34 -49" fill="none" stroke="#aaa99e" stroke-width="12"></path><path d="M-3 -1 31 -50" fill="none" stroke="#fbfaf2" stroke-width="3"></path><circle cx="34" cy="-49" fill="url(#cobre)" r="17" stroke="#22231f"></circle><circle cx="28" cy="-56" fill="#ffae79" r="4" stroke="none"></circle></g></g>
+</svg></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral pasos" id="indice"><h2>Tutoriales</h2><ul><li><a href="primer-programa.html">Tu primer programa</a></li><li><a href="memoria.html">Escribir en memoria</a></li><li><a href="numeros.html">Números y precisión</a></li><li><a aria-current="page" href="contratos.html">Ruta rápida y ruta segura</a></li><li><a href="consola.html">Un programa de consola</a></li><li><a href="afinar.html">Ver qué hace el compilador y ajustarlo</a></li><li><a href="tensores.html">Capas y grafos de tensores</a></li><li><a href="paquete.html">Un paquete para C, Java y Rust</a></li></ul></nav><article><p>Muchas veces sabes algo de tus datos que el compilador no puede ver: que no hay <code>NaN</code>, que los pesos son positivos. En OSIR lo escribes como un contrato, y el compilador lo comprueba en lugar de fiarse.</p>
+<h2 id="el-contrato">El contrato<a aria-label="Enlace a esta sección" class="ancla" href="#el-contrato">#</a></h2>
+<p>Esta función suma medidas de un sensor que a veces falla y devuelve <code>NaN</code>. Si están todas bien, suma deprisa. Si no, salta las que fallan:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>total.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.contratos v1
+
+<span class="k">fn</span> total&lt;R&gt;(x: <span class="t">slice</span>&lt;R, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;) -&gt; (s: <span class="t">f32&lt;ieee754&gt;</span>)
+{
+  <span class="v">%n</span> = <span class="f">slice.len</span>(x)
+  <span class="v">%s</span> = <span class="f">contract</span>&lt;claim&gt;(
+<mark>    <span class="k">pred</span> = <span class="k">forall</span> i <span class="k">in</span> <span class="n">0</span>..<span class="v">%n</span>: <span class="f">f32.is_finite</span>(x[i]),</mark>
+<mark>    <span class="k">fast</span> = {</mark>
+      <span class="v">%a</span> = <span class="f">fold</span>&lt;+, <span class="t">f32&lt;reassoc(ulp=4)&gt;</span>&gt;(<span class="n">0</span>..<span class="v">%n</span>, <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f32&lt;reassoc(ulp=4)&gt;</span>) |<span class="v">%i</span>| {
+        <span class="v">%v</span> = <span class="f">cast</span>&lt;<span class="t">f32&lt;reassoc(ulp=4)&gt;</span>&gt;(x[<span class="v">%i</span>])
+        <span class="k">yield</span> <span class="v">%v</span>
+      }
+      <span class="v">%r</span> = <span class="f">cast</span>&lt;<span class="t">f32&lt;ieee754&gt;</span>&gt;(<span class="v">%a</span>)
+      <span class="k">yield</span> <span class="v">%r</span>
+    },
+<mark>    <span class="k">fallback</span> = {</mark>
+      <span class="v">%r</span> = <span class="f">fold</span>&lt;+, <span class="t">f32&lt;ieee754&gt;</span>&gt;(<span class="n">0</span>..<span class="v">%n</span>, <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f32&lt;ieee754&gt;</span>) |<span class="v">%i</span>| {
+        <span class="v">%bien</span> = <span class="f">f32.is_finite</span>&lt;<span class="t">ieee754</span>&gt;(x[<span class="v">%i</span>])
+        <span class="v">%v</span> = <span class="k">select</span>(<span class="v">%bien</span>, x[<span class="v">%i</span>], <span class="n">0.0</span>:<span class="t">f32&lt;ieee754&gt;</span>)
+        <span class="k">yield</span> <span class="v">%v</span>
+      }
+      <span class="k">yield</span> <span class="v">%r</span>
+    }
+  )
+  <span class="k">return</span> (<span class="v">%s</span>)
+}</code></pre></figure>
+<ul>
+<li><strong><code>pred</code></strong> es la condición. Solo puede leer datos, sin efectos.</li>
+<li><strong><code>fast</code></strong> se ejecuta si se cumple.</li>
+<li><strong><code>fallback</code></strong> se ejecuta si no. Tiene que devolver los mismos tipos.</li></ul>
+<h2 id="lo-que-afirmas-no-se-da-por-bueno">Lo que afirmas no se da por bueno<a aria-label="Enlace a esta sección" class="ancla" href="#lo-que-afirmas-no-se-da-por-bueno">#</a></h2>
+<p>Has escrito <code>contract&lt;claim&gt;</code>: afirmas algo sin demostrarlo. El verificador lo acepta, pero lo rebaja:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify total.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>WARN [W104] 6:3 (total): `contract&lt;claim&gt;` could not be proven statically; lowered to `guarded` with runtime check + fallback.…</code></pre></figure>
+<p><code>guarded</code> significa que la condición se comprueba al ejecutar. Pruébalo con datos buenos y con uno malo:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[1,2,3]'</span> total.osir
+<span class="f">osirc</span> run <span class="s">'--args=x=[1,nan,3]'</span> total.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>s = 6
+s = 4</code></pre></figure>
+<p>Una afirmación falsa nunca da un resultado inventado: solo te lleva al camino lento. Esto importa más si el código lo escribe un modelo de IA, que puede afirmar cosas con mucha seguridad y sin razón.</p>
+<h2 id="los-tres-niveles">Los tres niveles<a aria-label="Enlace a esta sección" class="ancla" href="#los-tres-niveles">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Escribes</th><th>Qué hace el verificador</th></tr></thead><tbody>
+<tr><td><code>contract&lt;claim&gt;</code></td><td>Intenta demostrarlo. Si puede, quita la comprobación (<a class="diagnostico" href="../docs/errores.html#I101"><code>I101</code></a>). Si no, la deja para la ejecución (<a class="diagnostico" href="../docs/errores.html#W104"><code>W104</code></a>).</td></tr>
+<tr><td><code>contract&lt;guarded&gt;</code></td><td>Comprueba siempre al ejecutar.</td></tr>
+<tr><td><code>contract&lt;proven&gt;</code></td><td>Exige un certificado y lo revisa. Sin él, rechaza el programa (<a class="diagnostico" href="../docs/errores.html#E503"><code>E503</code></a>).</td></tr></tbody></table></div>
+<p>Mira qué pasa si exiges <code>proven</code> sin demostrar nada:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code>sed <span class="s">'s/contract&lt;claim&gt;/contract&lt;proven&gt;/'</span> total.osir &gt; afirma.osir
+<span class="f">osirc</span> verify afirma.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>ERROR [E503]…</code></pre></figure>
+<p>Hoy solo se puede demostrar un fragmento pequeño: comparaciones entre enteros sin signo y equivalencias de sumas, restas y productos por constantes. No admite decimales ni <code>forall</code>. Los <a href="../docs/certificados.html">certificados</a> explican el formato.</p>
+<h2 id="pistas-ni-contrato-ni-comprobación">Pistas: ni contrato ni comprobación<a aria-label="Enlace a esta sección" class="ancla" href="#pistas-ni-contrato-ni-comprobación">#</a></h2>
+<p>Si solo quieres orientar al compilador, usa una pista. Una pista falsa puede hacer el programa más lento, pero no cambia su resultado:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="f">hint.volume</span>(<span class="v">%n</span>, <span class="n">1024</span>..<span class="n">65536</span>, typical = <span class="n">8192</span>)   <span class="c">; tamaños esperados</span>
+<span class="f">hint.likely</span>(<span class="v">%bien</span>, <span class="n">0.99</span>)                       <span class="c">; casi siempre es cierto</span></code></pre></figure>
+<p>Las <a href="../docs/tipos.html#4-reglas-de-disciplina-epistémica-de-contratos">reglas de tipos y efectos</a> recogen todas.</p>
+<p>Ya conoces las piezas del lenguaje. Ahora puedes hacer <a href="consola.html">un programa completo</a>, con su entrada y su salida.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="numeros.html"><span>Anterior<b>Números y precisión</b></span></a><a class="siguiente" href="consola.html"><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="matrix(1 .5 -1 .5 147 106)"><rect fill="url(#trama)" height="69" rx="0" stroke="none" width="118" x="-2" y="-2"></rect></g><g transform="translate(147 15)"><g transform="matrix(1 .5 0 1 -64 32)"><rect fill="#e3e3da" height="81" rx="0" stroke="#22231f" width="113" x="0" y="0"></rect><rect fill="#22231f" height="55" rx="6" stroke="#22231f" width="95" x="9" y="8"></rect><path d="M15 14h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 19h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 24h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 29h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 34h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 39h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 44h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 49h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M15 54h83" fill="none" stroke="#383932" stroke-width="0.75"></path><path d="M20 20l10 7 -10 7" fill="none" stroke="#ff5415" stroke-width="3"></path><g class="cursor"><path d="M34 34h12" fill="none" stroke="#ff5415" stroke-width="3"></path></g><path d="M20 45h37m4 0h14M20 52h24" fill="none" stroke="#eae9d9" stroke-width="2"></path><g transform="translate(15 71)"><circle cx="0" cy="0" fill="#ff5415" r="2" stroke="#22231f"></circle><circle cx="7" cy="0" fill="#aaa99e" r="2" stroke="#22231f"></circle></g><g transform="translate(68 68)"><path d="M0 0v6M4 0v6M8 0v6M12 0v6M16 0v6M20 0v6M24 0v6M28 0v6" fill="none" stroke="#22231f" stroke-width="2"></path></g></g><g transform="matrix(-1 .5 0 1 113 56.5)"><rect fill="#b6b7ab" height="81" rx="0" stroke="#22231f" width="64" x="0" y="0"></rect><g transform="translate(14 14)"><path d="M0 0v35M4 0v35M8 0v35M12 0v35M16 0v35M20 0v35M24 0v35M28 0v35M32 0v35M36 0v35" fill="none" stroke="#22231f" stroke-width="2"></path></g><rect fill="#22231f" height="9" rx="0" stroke="none" width="44" x="8" y="62"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="64" rx="0" stroke="#22231f" width="113" x="0" y="0"></rect><g transform="translate(20 12)"><path d="M0 0v28M4 0v28M8 0v28M12 0v28M16 0v28M20 0v28M24 0v28M28 0v28M32 0v28M36 0v28M40 0v28M44 0v28M48 0v28M52 0v28M56 0v28M60 0v28M64 0v28M68 0v28M72 0v28" fill="none" stroke="#22231f" stroke-width="2"></path></g><use href="#pieza-tornillo" x="5" y="5"></use><use href="#pieza-tornillo" x="108" y="5"></use><use href="#pieza-tornillo" x="5" y="59"></use><use href="#pieza-tornillo" x="108" y="59"></use></g></g><g transform="translate(83 129)"><g transform="matrix(1 .5 0 1 -23 11.5)"><rect fill="#afafa4" height="5" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 99 49.5)"><rect fill="#85867b" height="5" rx="0" stroke="#22231f" width="23" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#d4d4ca" height="23" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><rect fill="#22231f" height="19" rx="0" stroke="none" width="95" x="2" y="2"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="12.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="20" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="27.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="35" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="42.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="50" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="57.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="65" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="72.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="80" y="4"></rect><rect fill="#ff5415" height="4.5" rx="0" stroke="none" width="6.5" x="87.5" y="4"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="12.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="20" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="27.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="35" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="42.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="50" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="57.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="65" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="72.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="80" y="9.5"></rect><rect fill="#ff5415" height="4.5" rx="0" stroke="none" width="6.5" x="87.5" y="9.5"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="12.5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="20" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="27.5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="35" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="42.5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="50" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="57.5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="65" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="72.5" y="15"></rect><rect fill="#fbfaf2" height="4.5" rx="0" stroke="none" width="6.5" x="80" y="15"></rect><rect fill="#ff5415" height="4.5" rx="0" stroke="none" width="6.5" x="87.5" y="15"></rect></g></g>
+</svg><span>Siguiente<b>Un programa de consola</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#el-contrato">El contrato</a></li><li class="n2"><a href="#lo-que-afirmas-no-se-da-por-bueno">Lo que afirmas no se da por bueno</a></li><li class="n2"><a href="#los-tres-niveles">Los tres niveles</a></li><li class="n2"><a href="#pistas-ni-contrato-ni-comprobación">Pistas: ni contrato ni comprobación</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="../docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Decision table · OSIR</title>
+<meta content="Thresholds you change at run time, without recompiling." name="description"/>
+<link href="../../docs/tabla.html" hreflang="es" rel="alternate"/>
+<link href="decision-table.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/tabla.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="decision-table.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Optimize</p><h1>Decision table</h1><p class="entrada">Thresholds you change at run time, without recompiling.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a aria-current="page" href="decision-table.html">Decision table</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Input and output</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Packages</a></li></ul></nav><article><p class="titulo-original">Run-time decision table (<code>--runtime-table</code>)</p><p>Roadmap, item 11. With <code>--runtime-table</code> (<code>plan</code>, <code>emit-llvm</code>, <code>build-lib</code>, <code>emit-bindings</code>), the size thresholds that the code compares in each call stop being constants in the code: they are data in a table that the program can export, change and load again without recompiling. Without the option, the IR is the usual one, byte for byte.</p>
+<h2 id="qué-entra">What goes in<a aria-label="Link to this section" class="ancla" href="#qué-entra">#</a></h2>
+<p>Only thresholds that choose between variants with <strong>the same result bit for bit</strong>. Thus any table gives the same result, even a corrupt one or one from another machine: only the speed changes.</p>
+<div class="tabla"><table><thead><tr><th>Threshold</th><th style="text-align:right">Default</th><th>Range</th><th>What it decides</th></tr></thead><tbody>
+<tr><td><code>nt_min_bytes</code></td><td style="text-align:right">8 MiB with threads, 16 MiB with 1 thread</td><td>0 … 2⁶⁴−1</td><td>Output bytes from which a loop that only streams data writes without going through the cache (<code>!nontemporal</code>). On x86-64 it does so 32 bytes at a time. Loops that cannot be split this way, such as those with a guard, only use it with threads and elements of 4 or 8 bytes.</td></tr>
+<tr><td><code>par_min_work</code></td><td style="text-align:right">65,536</td><td>1 … 2⁴⁰</td><td>Iterations per partition needed to split a loop without <code>fold</code> more finely than one partition per thread.</td></tr>
+<tr><td><code>par_min_part_work</code></td><td style="text-align:right">8,192</td><td>1 … 2⁴⁰</td><td>Minimum weighted work of each partition of a loop with <code>fold</code>: below it, the loop runs on one thread.</td></tr></tbody></table></div>
+<p>These do not go in:</p>
+<ul>
+<li>Loops with reassociable float arithmetic (<code>reassoc</code>, <code>approx</code>) or with a call. LLVM can compute an element differently in the vectorized body than in the scalar remainder, so its result depends on where the cuts of the work distribution fall or on which version of the loop runs.</li>
+<li>Reductions split across threads.</li></ul>
+<p>At those sites the threshold is still the usual constant.</p>
+<p>Each site is a global variable of the module (<code>@osir_t.&lt;function&gt;.&lt;order&gt;</code>), with the compiler's default value. The code reads it in each call with an unordered atomic load (<code>load atomic … monotonic</code>): the table can change while the program is running and with several threads without races. <code>osirc plan --runtime-table</code> lists the sites with their default value and their key.</p>
+<h2 id="formato">Format<a aria-label="Link to this section" class="ancla" href="#formato">#</a></h2>
+<p>64-bit integers, in the order of the machine:</p>
+<figure class="codigo"><pre tabindex="0"><code>[MAGIC, VERSION, fingerprint, n, key_0, value_0, …, key_{n-1}, value_{n-1}]</code></pre></figure>
+<ul>
+<li><strong>MAGIC:</strong> the bytes <code>OSIRTAB1</code> (<code>0x314241545249534F</code>).</li>
+<li><strong>VERSION:</strong> 1.</li>
+<li><strong>fingerprint:</strong> 64-bit FNV-1a of the format version and the printed module. If the module changes, a previously saved table is rejected entirely.</li>
+<li><strong>key:</strong> FNV-1a of <code>function:order:type</code> (for example <code>stream:1:nt_min_bytes</code>).</li></ul>
+<h2 id="api">API<a aria-label="Link to this section" class="ancla" href="#api">#</a></h2>
+<p>A module compiled with <code>--runtime-table</code> exports two functions; the module name becomes a C symbol by changing anything that is not a letter, digit or <code>_</code> into <code>_</code>:</p>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="k">int64_t</span> osir_tabla_cargar_&lt;module&gt;(<span class="k">const</span> <span class="k">uint64_t</span>* tabla, <span class="k">int64_t</span> len);
+<span class="k">int64_t</span> osir_tabla_exportar_&lt;module&gt;(<span class="k">uint64_t</span>* tabla, <span class="k">int64_t</span> cap);</code></pre></figure>
+<ul>
+<li><strong>Export</strong> writes the active table if the <code>4 + 2n</code> values fit and returns how many are needed (<code>exportar(NULL, 0)</code> gives the size).</li>
+<li><strong>Load</strong> checks the whole table before writing anything. It returns how many thresholds it applied, or −1 if it rejects it without touching anything. It rejects it if:
+<ul>
+<li>there is no table or it is shorter than 4;</li>
+<li>the magic, the version or the fingerprint do not match;</li>
+<li><code>len ≠ 4 + 2n</code>;</li>
+<li>a key of the module is repeated;</li>
+<li>a value is outside its range.</li></ul>
+<p>Keys that the module does not have are ignored. To return to the default values, export the table at startup and load it later.</p></li></ul>
+<p>The logic is in the runtime (<code>osir_rt_tabla_cargar</code> and <code>osir_rt_tabla_exportar</code> in <code>runtime/osir_rt.c</code>); the module contributes the keys, the ranges and the address of each threshold. The C header from <code>emit-bindings --lang=c --runtime-table</code> declares the two functions.</p>
+<h2 id="calibrar">Calibrating<a aria-label="Link to this section" class="ancla" href="#calibrar">#</a></h2>
+<p>The table is calibrated by measuring each variant forced with the table itself: with <code>nt_min_bytes</code> at 0, always non-temporal; at the maximum, never. <code>benchmarks/run_tabla.sh</code> does it for a loop that streams data and for a product by rows, and chooses the threshold that gives the lowest total time. Results in docs/07 §5.29.</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="scenarios.html"><span>Previous<b>Deployment scenarios</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#qué-entra">What goes in</a></li><li class="n2"><a href="#formato">Format</a></li><li class="n2"><a href="#api">API</a></li><li class="n2"><a href="#calibrar">Calibrating</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../index.html#p2p">Training</a> <a href="../under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

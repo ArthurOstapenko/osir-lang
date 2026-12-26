@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Writing to memory · OSIR</title>
+<meta content="Regions, tokens and parallel loops, starting from the errors the verifier gives when something is missing." name="description"/>
+<link href="../../tutoriales/memoria.html" hreflang="es" rel="alternate"/>
+<link href="memory.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<svg aria-hidden="true" height="0" style="position:absolute" width="0"><defs>
+<lineargradient id="marfil" x2="1" y2="1"><stop offset="0" stop-color="#fffef9"></stop><stop offset="1" stop-color="#efefe6"></stop></lineargradient>
+<lineargradient id="esmalte" x2="1" y2="1"><stop offset="0" stop-color="#ff7839"></stop><stop offset="0.5" stop-color="#ff5415"></stop><stop offset="1" stop-color="#fa4309"></stop></lineargradient>
+<lineargradient id="acero" x2="1" y2="0"><stop offset="0" stop-color="#85877e"></stop><stop offset="0.2" stop-color="#fdfbf4"></stop><stop offset="0.4" stop-color="#c1c2b9"></stop><stop offset="0.6" stop-color="#e9e9df"></stop><stop offset="0.8" stop-color="#8a8b80"></stop><stop offset="1" stop-color="#cecec3"></stop></lineargradient>
+<lineargradient id="cobre" x2="1" y2="0"><stop offset="0" stop-color="#be3002"></stop><stop offset="0.25" stop-color="#ff6933"></stop><stop offset="0.5" stop-color="#fa4b0d"></stop><stop offset="0.75" stop-color="#ad2a03"></stop><stop offset="1" stop-color="#e9420a"></stop></lineargradient>
+<lineargradient id="grafito" x2="1" y2="0"><stop offset="0" stop-color="#121310"></stop><stop offset="0.25" stop-color="#545650"></stop><stop offset="0.5" stop-color="#2a2b27"></stop><stop offset="0.75" stop-color="#151611"></stop><stop offset="1" stop-color="#30302d"></stop></lineargradient>
+<g id="pieza-tornillo"><circle cx="0" cy="0" fill="#fbfaf2" r="2.8" stroke="#22231f"></circle><path d="M-1.6 1.6 1.6 -1.6" fill="none" stroke="#22231f" stroke-width="1.5"></path></g>
+<pattern height="3" id="trama" patternunits="userSpaceOnUse" width="3"><circle cx="1.5" cy="1.5" fill="#36372fb0" r="0.82" stroke="none"></circle></pattern>
+<pattern height="7" id="rayas" patternunits="userSpaceOnUse" width="7"><path d="M-1 1 1 -1M-1 8 8 -1M6 8 8 6" fill="none" stroke="#22231f" stroke-width="3"></path></pattern>
+<pattern height="9" id="reticula" patternunits="userSpaceOnUse" width="9"><path d="M0 9V0H9" fill="none" stroke="#fff9" stroke-width="0.7"></path></pattern>
+<pattern height="18" id="papel-tecnico" patternunits="userSpaceOnUse" width="36"><path d="M0 0 36 18M0 18 36 0" fill="none" stroke="#909182" stroke-width="0.55"></path></pattern>
+<radialgradient id="halo"><stop stop-color="#fff"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialgradient>
+<mask id="vineta" maskcontentunits="objectBoundingBox"><rect fill="url(#halo)" height="1" width="1"></rect></mask>
+</defs></svg>
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../index.html#p2p">Training</a>
+<a aria-current="true" href="index.html">Tutorials</a>
+<a href="../docs/index.html">Documentation</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../tutoriales/memoria.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="memory.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja con-dibujo"><div><p class="camino"><a href="index.html">Tutorials</a> <span aria-hidden="true">/</span> Tutorial 2 of 8</p><h1>Writing to memory</h1><p class="entrada">Regions, tokens and parallel loops, starting from the errors the verifier gives when something is missing.</p></div><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="matrix(1 .5 -1 .5 124 81)"><rect fill="url(#trama)" height="53" rx="0" stroke="none" width="159" x="-2" y="-2"></rect></g><g transform="translate(124 14)"><g transform="translate(0 0)"><g transform="matrix(1 .5 0 1 -7 3.5)"><rect fill="#171815" height="61" rx="0" stroke="#22231f" width="154" x="0" y="0"></rect><g transform="translate(8 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(31 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(54 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(77 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(100 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(123 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(4 48)"><path d="M0 0v12M4 0v12M8 0v12M12 0v12M16 0v12M20 0v12M24 0v12M28 0v12M32 0v12M36 0v12M40 0v12M44 0v12M48 0v12M52 0v12M56 0v12M60 0v12M64 0v12M68 0v12M72 0v12M76 0v12M80 0v12M84 0v12M88 0v12M92 0v12M96 0v12M100 0v12M104 0v12M108 0v12M112 0v12M116 0v12M120 0v12M124 0v12M128 0v12M132 0v12M136 0v12M140 0v12" fill="none" stroke="#e8b36a" stroke-width="2"></path></g><rect fill="#22231f" height="10" rx="0" stroke="none" width="5" x="68" y="51"></rect><use href="#pieza-tornillo" x="5" y="5"></use><use href="#pieza-tornillo" x="149" y="5"></use></g><g transform="matrix(-1 .5 0 1 154 77)"><rect fill="#282925" height="61" rx="0" stroke="#22231f" width="7" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="7" rx="0" stroke="#22231f" width="154" x="0" y="0"></rect></g></g></g><g class="eleva"><g transform="translate(85 34)"><g transform="translate(0 0)"><g transform="matrix(1 .5 0 1 -7 3.5)"><rect fill="#f44107" height="61" rx="0" stroke="#22231f" width="154" x="0" y="0"></rect><g transform="translate(8 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(31 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(54 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(77 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(100 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(123 12)"><g transform="translate(2 -4)"><path d="M0 0v37M3 0v37M6 0v37M9 0v37M12 0v37" fill="none" stroke="#d6d5bd" stroke-width="1.5"></path></g><rect fill="#22231f" height="30" rx="1" stroke="#161713" width="18" x="0" y="0"></rect><circle cx="4" cy="4" fill="#aaa99e" r="1" stroke="none"></circle><path d="M4 20h10m-10 4h6" fill="none" stroke="#aaa99e" stroke-width="0.6"></path></g><g transform="translate(4 48)"><path d="M0 0v12M4 0v12M8 0v12M12 0v12M16 0v12M20 0v12M24 0v12M28 0v12M32 0v12M36 0v12M40 0v12M44 0v12M48 0v12M52 0v12M56 0v12M60 0v12M64 0v12M68 0v12M72 0v12M76 0v12M80 0v12M84 0v12M88 0v12M92 0v12M96 0v12M100 0v12M104 0v12M108 0v12M112 0v12M116 0v12M120 0v12M124 0v12M128 0v12M132 0v12M136 0v12M140 0v12" fill="none" stroke="#e8b36a" stroke-width="2"></path></g><rect fill="#22231f" height="10" rx="0" stroke="none" width="5" x="68" y="51"></rect><use href="#pieza-tornillo" x="5" y="5"></use><use href="#pieza-tornillo" x="149" y="5"></use></g><g transform="matrix(-1 .5 0 1 154 77)"><rect fill="#c03305" height="61" rx="0" stroke="#22231f" width="7" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="7" rx="0" stroke="#22231f" width="154" x="0" y="0"></rect></g></g></g></g>
+</svg></div>
+<div class="marco"><nav aria-label="Sections" class="lateral pasos" id="indice"><h2>Tutorials</h2><ul><li><a href="first-program.html">Your first program</a></li><li><a aria-current="page" href="memory.html">Writing to memory</a></li><li><a href="numbers.html">Numbers and precision</a></li><li><a href="contracts.html">Fast path and safe path</a></li><li><a href="console.html">A console program</a></li><li><a href="tuning.html">See what the compiler does and tune it</a></li><li><a href="tensors.html">Tensor layers and graphs</a></li><li><a href="package.html">A package for C, Java and Rust</a></li></ul></nav><article><p>OSIR does not let two loops overwrite each other, or a read depend on who gets there first. In this tutorial you will write four loops and see which error each rule prevents.</p>
+<h2 id="un-bucle-que-escribe">A loop that writes<a aria-label="Link to this section" class="ancla" href="#un-bucle-que-escribe">#</a></h2>
+<p>This function subtracts the mean from each measurement. Something is missing on purpose:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>center.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.memory v1
+
+<span class="k">fn</span> center&lt;RX, RY&gt;(
+  x:    <span class="t">slice</span>&lt;RX, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;,
+  y:    <span class="t">slice</span>&lt;RY, <span class="r">mut</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;,
+  mean: <span class="t">f32&lt;ieee754&gt;</span>,
+  sx:   <span class="t">st</span>&lt;RX&gt;,
+  sy:   <span class="t">st</span>&lt;RY&gt;
+) -&gt; (sx': <span class="t">st</span>&lt;RX&gt;, sy': <span class="t">st</span>&lt;RY&gt;)
+{
+  (<span class="v">%sx1</span>, <span class="v">%sy1</span>) = <span class="f">par_map</span>&lt;RX, RY&gt;(<span class="k">in</span> = (x, sx), <span class="k">out</span> = (y, sy)) |<span class="v">%i</span>, <span class="v">%v</span>| {
+    <span class="v">%d</span> = <span class="f">f32.sub</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%v</span>, mean)
+    <span class="k">yield</span> <span class="v">%d</span>
+  }
+  <span class="k">return</span> (<span class="v">%sx1</span>, <span class="v">%sy1</span>)
+}</code></pre></figure>
+<p>There are two new ideas:</p>
+<ul>
+<li><strong>The <code>mut</code> capability</strong> allows writing to <code>y</code>. <code>x</code> is still <code>shr</code>, read-only.</li>
+<li><strong>The tokens <code>st&lt;RX&gt;</code> and <code>st&lt;RY&gt;</code></strong> represent the state of each region. Whoever reads or writes the region receives its token and returns a new one. That way, the order in which things happen is written down.</li></ul>
+<p><code>par_map</code> reads one element of <code>x</code>, computes, and writes the matching one of <code>y</code>. Check it:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify center.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>ERROR [E203] 11:3 (center): Parallel loop requires `disjoint(RX, RY)`. — Add `where disjoint(RX, RY)` to `center`, or use regions that do not overlap.
+ERROR [E204] 11:3 (center): Length relation `len(x) == len(y)` is unproven. — Add `where len(x) == len(y)` to `center`, or guard the loop.</code></pre></figure>
+<p>Both complaints are reasonable. If <code>x</code> and <code>y</code> overlapped, the result would depend on the order of the iterations. If <code>y</code> were shorter, the loop would write past its end. Declare it in the signature with <code>where</code>:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>center.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.memory v1
+
+<span class="k">fn</span> center&lt;RX, RY&gt;(
+  x:    <span class="t">slice</span>&lt;RX, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;,
+  y:    <span class="t">slice</span>&lt;RY, <span class="r">mut</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;,
+  mean: <span class="t">f32&lt;ieee754&gt;</span>,
+  sx:   <span class="t">st</span>&lt;RX&gt;,
+  sy:   <span class="t">st</span>&lt;RY&gt;
+) -&gt; (sx': <span class="t">st</span>&lt;RX&gt;, sy': <span class="t">st</span>&lt;RY&gt;)
+<mark><span class="k">where</span> <span class="r">disjoint</span>(RX, RY), <span class="r">len</span>(x) == <span class="r">len</span>(y)</mark>
+{
+  (<span class="v">%sx1</span>, <span class="v">%sy1</span>) = <span class="f">par_map</span>&lt;RX, RY&gt;(<span class="k">in</span> = (x, sx), <span class="k">out</span> = (y, sy)) |<span class="v">%i</span>, <span class="v">%v</span>| {
+    <span class="v">%d</span> = <span class="f">f32.sub</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%v</span>, mean)
+    <span class="k">yield</span> <span class="v">%d</span>
+  }
+  <span class="k">return</span> (<span class="v">%sx1</span>, <span class="v">%sy1</span>)
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify center.osir
+<span class="f">osirc</span> run <span class="s">'--args=x=[20.5,21,22.5,24],y=zeros:4,mean=22'</span> center.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>y[4] = -1.5, -1, 0.5, 2</code></pre></figure>
+<p><code>zeros:4</code> reserves four zeros for the output. Tokens are not passed on the command line and do not appear in the C header: they only exist at compile time.</p>
+<p>Lengths are checked once, on entry. If they do not match, the function stops before writing anything. <code>osirc run</code> prints this message in Spanish: “<code>center</code> has stopped: a <code>where len(..)</code> of the function does not hold”.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[20.5,21,22.5,24],y=zeros:3,mean=22'</span> center.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>`center` se ha parado: no se cumple un `where len(..)` de la función</code></pre></figure>
+<blockquote><p><strong>The caller guarantees disjointness.</strong> Inside OSIR, the verifier requires it at every call. From C it cannot: if you pass two overlapping pointers to a function with <code>disjoint</code>, you are breaking its contract.</p>
+</blockquote>
+<h2 id="leer-a-los-vecinos">Reading the neighbours<a aria-label="Link to this section" class="ancla" href="#leer-a-los-vecinos">#</a></h2>
+<p>To smooth a signal you need to read the previous element. Trying it on the same slice does not work:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>smooth.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.memory v1
+
+<span class="k">fn</span> smooth&lt;R&gt;(y: <span class="t">slice</span>&lt;R, <span class="r">mut</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;, s: <span class="t">st</span>&lt;R&gt;) -&gt; (s': <span class="t">st</span>&lt;R&gt;)
+{
+  <span class="v">%s1</span> = <span class="f">par_for</span>&lt;R&gt;(<span class="k">out</span> = (y, s)) |<span class="v">%i</span>| {
+    <span class="v">%j</span> = <span class="f">u64.sub</span>&lt;<span class="t">sat</span>&gt;(<span class="v">%i</span>, <span class="n">1</span>:<span class="t">u64&lt;wrap&gt;</span>)
+<mark>    <span class="v">%a</span> = <span class="f">f32.add</span>&lt;<span class="t">ieee754</span>&gt;(y[<span class="v">%i</span>], y[<span class="v">%j</span>])</mark>
+    <span class="v">%m</span> = <span class="f">f32.mul</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%a</span>, <span class="n">0.5</span>:<span class="t">f32&lt;ieee754&gt;</span>)
+    <span class="k">yield</span> <span class="v">%m</span>
+  }
+  <span class="k">return</span> (<span class="v">%s1</span>)
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify smooth.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>ERROR [E207] 7:5 (smooth): Indexed read `y[...]` reads region `R`, which may alias written region(s) `R`.…</code></pre></figure>
+<p>In a parallel loop there is no way to know whether <code>y[%j]</code> is already the new value or still the old one. The solution is to read from one region and write to another:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>smooth.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.memory v1
+
+<span class="k">fn</span> smooth&lt;RX, RY&gt;(x: <span class="t">slice</span>&lt;RX, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;, y: <span class="t">slice</span>&lt;RY, <span class="r">mut</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;, sy: <span class="t">st</span>&lt;RY&gt;) -&gt; (sy': <span class="t">st</span>&lt;RY&gt;)
+<mark><span class="k">where</span> <span class="r">disjoint</span>(RX, RY)</mark>
+{
+  <span class="v">%s1</span> = <span class="f">par_for</span>&lt;RY&gt;(<span class="k">out</span> = (y, sy)) |<span class="v">%i</span>| {
+    <span class="v">%j</span> = <span class="f">u64.sub</span>&lt;<span class="t">sat</span>&gt;(<span class="v">%i</span>, <span class="n">1</span>:<span class="t">u64&lt;wrap&gt;</span>)
+    <span class="v">%a</span> = <span class="f">f32.add</span>&lt;<span class="t">ieee754</span>&gt;(x[<span class="v">%i</span>], x[<span class="v">%j</span>])
+    <span class="v">%m</span> = <span class="f">f32.mul</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%a</span>, <span class="n">0.5</span>:<span class="t">f32&lt;ieee754&gt;</span>)
+    <span class="k">yield</span> <span class="v">%m</span>
+  }
+  <span class="k">return</span> (<span class="v">%s1</span>)
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[2,4,8,8],y=zeros:4'</span> smooth.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>y[4] = 2, 3, 6, 8</code></pre></figure>
+<p><code>par_for</code> does not go through an input: it gives you the index and you read whatever you need. An out-of-range read stops the program; it never reads other memory. <code>u64.sub&lt;sat&gt;</code> stays at 0 when subtracting 1 from 0, so the first element is averaged with itself.</p>
+<h2 id="cuando-el-orden-importa">When order matters<a aria-label="Link to this section" class="ancla" href="#cuando-el-orden-importa">#</a></h2>
+<p>In a running sum, each iteration needs the previous one. That is <code>theta_seq</code>:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>running.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.memory v1
+
+<span class="k">fn</span> running&lt;RX, RY&gt;(x: <span class="t">slice</span>&lt;RX, <span class="r">shr</span>, <span class="t">u64&lt;wrap&gt;</span>&gt;, y: <span class="t">slice</span>&lt;RY, <span class="r">mut</span>, <span class="t">u64&lt;wrap&gt;</span>&gt;, sx: <span class="t">st</span>&lt;RX&gt;, sy: <span class="t">st</span>&lt;RY&gt;)
+  -&gt; (total: <span class="t">u64&lt;wrap&gt;</span>, sx': <span class="t">st</span>&lt;RX&gt;, sy': <span class="t">st</span>&lt;RY&gt;)
+<span class="k">where</span> <span class="r">disjoint</span>(RX, RY), <span class="r">len</span>(x) == <span class="r">len</span>(y)
+{
+  (<span class="v">%t</span>, <span class="v">%sx1</span>, <span class="v">%sy1</span>) = <span class="f">theta_seq</span>&lt;RX, RY&gt;(<span class="k">in</span> = (x, sx), <span class="k">out</span> = (y, sy), <span class="k">init</span> = <span class="n">0</span>:<span class="t">u64&lt;wrap&gt;</span>) |<span class="v">%i</span>, <span class="v">%acc</span>, <span class="v">%v</span>| {
+    <span class="v">%s</span> = <span class="f">u64.add</span>&lt;<span class="t">wrap</span>&gt;(<span class="v">%acc</span>, <span class="v">%v</span>)
+    <span class="k">yield</span> (write_out = <span class="v">%s</span>, next_acc = <span class="v">%s</span>)
+  }
+  <span class="k">return</span> (<span class="v">%t</span>, <span class="v">%sx1</span>, <span class="v">%sy1</span>)
+}
+
+<span class="c">; Copies only the positives, packed and in order. Returns how many there are.</span>
+<span class="k">fn</span> positives&lt;RX, RY&gt;(x: <span class="t">slice</span>&lt;RX, <span class="r">shr</span>, <span class="t">i32&lt;wrap&gt;</span>&gt;, y: <span class="t">slice</span>&lt;RY, <span class="r">mut</span>, <span class="t">i32&lt;wrap&gt;</span>&gt;, sx: <span class="t">st</span>&lt;RX&gt;, sy: <span class="t">st</span>&lt;RY&gt;)
+  -&gt; (n: <span class="t">u64&lt;wrap&gt;</span>, sx': <span class="t">st</span>&lt;RX&gt;, sy': <span class="t">st</span>&lt;RY&gt;)
+<span class="k">where</span> <span class="r">disjoint</span>(RX, RY)
+{
+  (<span class="v">%n</span>, <span class="v">%sx1</span>, <span class="v">%sy1</span>) = <span class="f">par_compact</span>&lt;RX, RY&gt;(<span class="k">in</span> = (x, sx), <span class="k">out</span> = (y, sy)) |<span class="v">%i</span>, <span class="v">%v</span>| {
+    <span class="v">%yes</span> = <span class="f">i32.gt</span>(<span class="v">%v</span>, <span class="n">0</span>:<span class="t">i32&lt;wrap&gt;</span>)
+    <span class="k">yield</span> (keep = <span class="v">%yes</span>, value = <span class="v">%v</span>)
+  }
+  <span class="k">return</span> (<span class="v">%n</span>, <span class="v">%sx1</span>, <span class="v">%sy1</span>)
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="t">--function</span>=running <span class="s">'--args=x=[3,1,4,1,5],y=zeros:5'</span> running.osir
+<span class="f">osirc</span> run <span class="t">--function</span>=positives <span class="s">'--args=x=[3,-1,4,-1,5],y=zeros:5'</span> running.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Output</figcaption><pre tabindex="0"><code>total = 14
+y[5] = 3, 4, 8, 9, 14
+n = 3
+y[5] = 3, 4, 5, 0, 0</code></pre></figure>
+<p>The second function uses <code>par_compact</code>, which filters and keeps the order, even with several threads.</p>
+<h2 id="qué-bucle-usar">Which loop to use<a aria-label="Link to this section" class="ancla" href="#qué-bucle-usar">#</a></h2>
+<div class="tabla"><table><thead><tr><th>You want to</th><th>Use</th><th>Order of the iterations</th></tr></thead><tbody>
+<tr><td>Compute one value from many</td><td><code>fold</code></td><td>Whatever the type allows</td></tr>
+<tr><td>Transform each element</td><td><code>par_map</code></td><td>Free</td></tr>
+<tr><td>Write each position, reading whatever it needs</td><td><code>par_for</code></td><td>Free</td></tr>
+<tr><td>Transform and reduce at the same time</td><td><code>par_map_reduce</code></td><td>Free when transforming</td></tr>
+<tr><td>Filter</td><td><code>par_compact</code></td><td>Free, with the output in order</td></tr>
+<tr><td>Carry a state from one iteration to the next</td><td><code>theta_seq</code></td><td>In order</td></tr>
+<tr><td>Stop early</td><td><code>theta_while</code></td><td>In order</td></tr></tbody></table></div>
+<p>The first row says “whatever the type allows”. <a href="numbers.html">The next tutorial</a> explains what that means.</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="first-program.html"><span>Previous<b>Your first program</b></span></a><a class="siguiente" href="numbers.html"><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="translate(0 12)"><g transform="matrix(1 .5 -1 .5 196 35)"><rect fill="url(#trama)" height="125" rx="0" stroke="none" width="86" x="-2" y="-2"></rect></g><g transform="translate(196 24)"><g transform="matrix(1 .5 0 1 -120 60)"><rect fill="#171815" height="10" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 81 40.5)"><rect fill="#282925" height="10" rx="0" stroke="#22231f" width="120" x="0" y="0"></rect><g transform="translate(12 2)"><path d="M0 0v6M4 0v6M8 0v6M12 0v6M16 0v6M20 0v6M24 0v6M28 0v6M32 0v6M36 0v6M40 0v6M44 0v6M48 0v6M52 0v6M56 0v6M60 0v6M64 0v6M68 0v6M72 0v6M76 0v6" fill="none" stroke="#22231f" stroke-width="2"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="120" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect></g></g><g transform="translate(196 17)"><g transform="matrix(1 .5 0 1 -120 60)"><rect fill="#e3e3da" height="7" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 81 40.5)"><rect fill="#b6b7ab" height="7" rx="0" stroke="#22231f" width="120" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="120" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect><use href="#pieza-tornillo" x="4" y="4"></use><use href="#pieza-tornillo" x="77" y="4"></use><use href="#pieza-tornillo" x="4" y="116"></use><use href="#pieza-tornillo" x="77" y="116"></use><rect fill="#22231f" height="24" rx="2" stroke="#22231f" width="63" x="9" y="8"></rect><g class="digitos"><text fill="#ff9966" font-size="15" text-anchor="middle" x="40" y="26">3.1416</text></g><rect fill="#22231f" height="77" rx="0" stroke="none" width="68" x="6" y="35"></rect></g></g><g transform="translate(168 36)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">7</text></g></g><g transform="translate(184 44)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">8</text></g></g><g transform="translate(200 52)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">9</text></g></g><g transform="translate(216 60)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">+</text></g></g><g transform="translate(149 45.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">4</text></g></g><g transform="translate(165 53.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">5</text></g></g><g transform="translate(181 61.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">6</text></g></g><g transform="translate(197 69.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">−</text></g></g><g transform="translate(130 55)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">1</text></g></g><g transform="translate(146 63)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">2</text></g></g><g transform="translate(162 71)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">3</text></g></g><g transform="translate(178 79)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">×</text></g></g><g transform="translate(111 64.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">0</text></g></g><g transform="translate(127 72.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">.</text></g></g><g transform="translate(143 80.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">=</text></g></g><g transform="translate(159 88.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">/</text></g></g></g>
+</svg><span>Next<b>Numbers and precision</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#un-bucle-que-escribe">A loop that writes</a></li><li class="n2"><a href="#leer-a-los-vecinos">Reading the neighbours</a></li><li class="n2"><a href="#cuando-el-orden-importa">When order matters</a></li><li class="n2"><a href="#qué-bucle-usar">Which loop to use</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../index.html#p2p">Training</a> <a href="../under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="../docs/errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

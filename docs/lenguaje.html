@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>El lenguaje en una página · OSIR</title>
+<meta content="Tipos, memoria, bucles y contratos, con un ejemplo de cada uno." name="description"/>
+<link href="lenguaje.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/language.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="lenguaje.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/language.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Empezar</p><h1>El lenguaje en una página</h1><p class="entrada">Tipos, memoria, bucles y contratos, con un ejemplo de cada uno.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a aria-current="page" href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p>Un resumen para consultar mientras escribes. Si empiezas de cero, haz antes <a href="../tutoriales/primer-programa.html">el primer tutorial</a>.</p>
+<h2 id="un-módulo">Un módulo<a aria-label="Enlace a esta sección" class="ancla" href="#un-módulo">#</a></h2>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> ejemplo.minimo v1
+
+<span class="c">; un comentario</span>
+<span class="k">fn</span> doble(x: <span class="t">u64&lt;wrap&gt;</span>) -&gt; (r: <span class="t">u64&lt;wrap&gt;</span>)
+{
+  <span class="v">%r</span> = <span class="f">u64.add</span>&lt;<span class="t">wrap</span>&gt;(x, x)
+  <span class="k">return</span> (<span class="v">%r</span>)
+}</code></pre></figure>
+<ul>
+<li>La primera línea da el nombre y la versión del lenguaje.</li>
+<li>Los parámetros van sin <code>%</code>. Los valores que calculas, con <code>%</code>, y se definen una sola vez.</li>
+<li>El orden de las líneas no importa: el compilador sigue las dependencias.</li>
+<li>No hay <code>import</code>. Las bibliotecas se añaden con <code>--recipes=FICHERO</code>.</li></ul>
+<h2 id="tipos">Tipos<a aria-label="Enlace a esta sección" class="ancla" href="#tipos">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Tipo</th><th>Qué es</th></tr></thead><tbody>
+<tr><td><code>u8</code> <code>u16</code> <code>u32</code> <code>u64</code> <code>u128</code>, y con <code>i</code> los que llevan signo</td><td>Enteros. Llevan <code>&lt;wrap&gt;</code>, <code>&lt;trap&gt;</code> o <code>&lt;sat&gt;</code>: dar la vuelta, pararse o quedarse en el límite.</td></tr>
+<tr><td><code>f16</code> <code>f32</code> <code>f64</code></td><td>Decimales. Llevan <code>&lt;ieee754&gt;</code>, <code>&lt;reassoc(ulp=k)&gt;</code> o <code>&lt;approx(eps=e)&gt;</code>.</td></tr>
+<tr><td><code>bool</code>, <code>unit</code></td><td>Cierto o falso, y nada.</td></tr>
+<tr><td><code>record&lt;layout_free&gt; { … }</code></td><td>Registro. El compilador elige cómo colocarlo en memoria. Con <code>repr_c</code>, como en C.</td></tr>
+<tr><td><code>slice&lt;R, shr, T&gt;</code></td><td>Memoria de la región <code>R</code>. <code>shr</code> lee, <code>mut</code> escribe, <code>own</code> es propia y <code>atomic(…)</code>, atómica.</td></tr>
+<tr><td><code>st&lt;R&gt;</code></td><td>Token con el estado de la región <code>R</code>. Se usa exactamente una vez.</td></tr>
+<tr><td><code>eff&lt;io&gt;</code></td><td>Token de un efecto que no es memoria.</td></tr></tbody></table></div>
+<p>Las constantes llevan su tipo: <code>0.5:f32&lt;ieee754&gt;</code>, <code>10:u64&lt;wrap&gt;</code>. Para convertir, <code>cast&lt;T&gt;(%x)</code>. No hay conversiones implícitas.</p>
+<h2 id="operaciones">Operaciones<a aria-label="Enlace a esta sección" class="ancla" href="#operaciones">#</a></h2>
+<p>Se escriben como <code>tipo.operación&lt;permiso&gt;(…)</code>:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="v">%a</span> = <span class="f">f32.mul</span>&lt;<span class="t">ieee754</span>&gt;(<span class="v">%x</span>, <span class="v">%y</span>)
+<span class="v">%b</span> = <span class="f">u64.sub</span>&lt;<span class="t">sat</span>&gt;(<span class="v">%i</span>, <span class="n">1</span>:<span class="t">u64&lt;wrap&gt;</span>)
+<span class="v">%c</span> = <span class="f">f32.gt</span>(<span class="v">%a</span>, <span class="n">0.0</span>:<span class="t">f32&lt;ieee754&gt;</span>)
+<span class="v">%d</span> = <span class="k">select</span>(<span class="v">%c</span>, <span class="v">%a</span>, <span class="n">0.0</span>:<span class="t">f32&lt;ieee754&gt;</span>)</code></pre></figure>
+<div class="tabla"><table><thead><tr><th>Grupo</th><th>Operaciones</th></tr></thead><tbody>
+<tr><td>Aritmética</td><td><code>add</code> <code>sub</code> <code>mul</code> <code>div</code> <code>rem</code> <code>neg</code> <code>abs</code> <code>min</code> <code>max</code> <code>fma</code> <code>sqrt</code></td></tr>
+<tr><td>Funciones</td><td><code>exp</code> <code>log</code> <code>pow</code> <code>floor</code> <code>ceil</code></td></tr>
+<tr><td>Bits</td><td><code>and</code> <code>or</code> <code>xor</code> <code>shl</code> <code>shr</code> <code>popcount</code> <code>clz</code> <code>ctz</code> <code>to_bits</code> <code>from_bits</code></td></tr>
+<tr><td>Comparar</td><td><code>eq</code> <code>ne</code> <code>lt</code> <code>le</code> <code>gt</code> <code>ge</code></td></tr>
+<tr><td>Clasificar</td><td><code>is_finite</code> <code>is_nan</code> <code>is_inf</code></td></tr></tbody></table></div>
+<h2 id="memoria">Memoria<a aria-label="Enlace a esta sección" class="ancla" href="#memoria">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Escribes</th><th>Qué hace</th></tr></thead><tbody>
+<tr><td><code>x[%i]</code></td><td>Lee. Se para si <code>%i</code> está fuera. Solo vale si nadie escribe en esa región.</td></tr>
+<tr><td><code>(%v, %s1) = load&lt;R&gt;(x, %i, %s)</code></td><td>Lee en orden con las escrituras, gracias al token.</td></tr>
+<tr><td><code>%s1 = store&lt;R&gt;(x, %i, %v, %s)</code></td><td>Escribe un elemento.</td></tr>
+<tr><td><code>(%x, %s) = region.alloc&lt;T&gt;(%n, f32&lt;ieee754&gt;)</code></td><td>Reserva memoria nueva, disjunta de todo lo demás.</td></tr>
+<tr><td><code>slice.len(x)</code>, <code>slice.sub(x, %k, %n)</code></td><td>Longitud, y el tramo de <code>%n</code> elementos desde <code>%k</code>.</td></tr>
+<tr><td><code>region.split</code> y <code>region.join</code></td><td>Parten una región en dos disjuntas y la vuelven a unir.</td></tr>
+<tr><td><code>region.escape(R -&gt; world, %s, %w)</code></td><td>Entrega la región al exterior al terminar.</td></tr></tbody></table></div>
+<h2 id="condiciones-de-la-firma">Condiciones de la firma<a aria-label="Enlace a esta sección" class="ancla" href="#condiciones-de-la-firma">#</a></h2>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">where</span> <span class="r">disjoint</span>(RX, RY), <span class="r">len</span>(x) == <span class="r">len</span>(y), <span class="r">len</span>(y) &gt;= <span class="n">8</span></code></pre></figure>
+<p><code>disjoint</code> permite ejecutar en paralelo y lo tiene que cumplir quien llama. Las longitudes se comprueban una vez al entrar.</p>
+<h2 id="bucles">Bucles<a aria-label="Enlace a esta sección" class="ancla" href="#bucles">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Bucle</th><th>Cuerpo</th><th><code>yield</code></th></tr></thead><tbody>
+<tr><td><code>fold&lt;+, T&gt;(a..b, init = z)</code></td><td><code>|%i|</code></td><td>El valor que se acumula</td></tr>
+<tr><td><code>par_map&lt;X, Y&gt;(in = (x, sx), out = (y, sy))</code></td><td><code>|%i, %v|</code></td><td>El elemento de <code>y</code></td></tr>
+<tr><td><code>par_for&lt;Y&gt;(out = (y, sy))</code></td><td><code>|%i|</code></td><td>El elemento de <code>y</code></td></tr>
+<tr><td><code>par_map_reduce&lt;X, Y, +, T&gt;(in = …, out = …, init = z)</code></td><td><code>|%i, %v|</code></td><td><code>(write_out = …, accum = …)</code></td></tr>
+<tr><td><code>par_compact&lt;X, Y&gt;(in = …, out = …)</code></td><td><code>|%i, %v|</code></td><td><code>(keep = …, value = …)</code></td></tr>
+<tr><td><code>theta_seq&lt;X, Y&gt;(in = …, out = …, init = z)</code></td><td><code>|%i, %acc, %v|</code></td><td><code>(write_out = …, next_acc = …)</code></td></tr>
+<tr><td><code>theta_while(max = n, init = z)</code></td><td><code>|%k, %acc|</code></td><td><code>(continue = …, next_acc = …)</code></td></tr></tbody></table></div>
+<p><code>fold</code> admite <code>+</code>, <code>*</code>, <code>min</code>, <code>max</code>, <code>bitand</code>, <code>bitor</code> y <code>bitxor</code>. El cuerpo de los <code>par_*</code> y de <code>fold</code> no puede tener efectos.</p>
+<h2 id="elegir-un-camino">Elegir un camino<a aria-label="Enlace a esta sección" class="ancla" href="#elegir-un-camino">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Construcción</th><th>Cuándo se decide</th><th>Los caminos</th></tr></thead><tbody>
+<tr><td><code>select(%c, a, b)</code></td><td>Por valor. Calcula los dos.</td><td>Dan el mismo tipo</td></tr>
+<tr><td><code>gamma(%c, then = {…}, else = {…})</code></td><td>Por valor. Ejecuta uno.</td><td>Dan los mismos tipos</td></tr>
+<tr><td><code>contract&lt;claim&gt;(pred = …, fast = {…}, fallback = {…})</code></td><td>Según los datos, al ejecutar</td><td>El rápido solo vale si se cumple <code>pred</code></td></tr>
+<tr><td><code>alt({…}, {…} | equiv = …, select = …)</code></td><td>Según el tamaño</td><td>Tienen que ser equivalentes, con certificado</td></tr>
+<tr><td><code>variant</code></td><td>Según la máquina</td><td>Pueden dar resultados distintos</td></tr></tbody></table></div>
+<h2 id="pistas">Pistas<a aria-label="Enlace a esta sección" class="ancla" href="#pistas">#</a></h2>
+<p>No cambian el resultado, solo la velocidad:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="f">hint.volume</span>(<span class="v">%n</span>, <span class="n">1024</span>..<span class="n">65536</span>, typical = <span class="n">8192</span>)
+<span class="f">hint.likely</span>(<span class="v">%c</span>, <span class="n">0.9</span>)
+<span class="f">hint.selectivity</span>(activo, <span class="n">0.85</span>)
+<span class="f">hint.prefetch</span>(x, <span class="n">16</span>)</code></pre></figure>
+<h2 id="errores-frecuentes">Errores frecuentes<a aria-label="Enlace a esta sección" class="ancla" href="#errores-frecuentes">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Código</th><th>Qué suele pasar</th></tr></thead><tbody>
+<tr id="E104"><td><a class="diagnostico" href="errores.html#E104"><code>E104</code></a></td><td>Falta un <code>cast</code>, o mezclas <code>ieee754</code> con <code>reassoc</code>.</td></tr>
+<tr id="E201"><td><a class="diagnostico" href="errores.html#E201"><code>E201</code></a></td><td>Has usado dos veces el mismo token. Encadena el que devuelve la operación anterior.</td></tr>
+<tr id="E202"><td><a class="diagnostico" href="errores.html#E202"><code>E202</code></a></td><td>Te has dejado un token sin devolver.</td></tr>
+<tr id="E203"><td><a class="diagnostico" href="errores.html#E203"><code>E203</code></a></td><td>Falta <code>where disjoint(…)</code>.</td></tr>
+<tr id="E204"><td><a class="diagnostico" href="errores.html#E204"><code>E204</code></a></td><td>Falta declarar la relación entre longitudes.</td></tr>
+<tr id="E207"><td><a class="diagnostico" href="errores.html#E207"><code>E207</code></a></td><td>Lees con <code>x[%i]</code> una región que también escribes.</td></tr></tbody></table></div>
+<p>Pulsa cualquier código para ver su ficha.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><span></span></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#un-módulo">Un módulo</a></li><li class="n2"><a href="#tipos">Tipos</a></li><li class="n2"><a href="#operaciones">Operaciones</a></li><li class="n2"><a href="#memoria">Memoria</a></li><li class="n2"><a href="#condiciones-de-la-firma">Condiciones de la firma</a></li><li class="n2"><a href="#bucles">Bucles</a></li><li class="n2"><a href="#elegir-un-camino">Elegir un camino</a></li><li class="n2"><a href="#pistas">Pistas</a></li><li class="n2"><a href="#errores-frecuentes">Errores frecuentes</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

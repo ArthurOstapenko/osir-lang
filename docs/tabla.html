@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Tabla de decisiones · OSIR</title>
+<meta content="Umbrales que se cambian al ejecutar, sin recompilar." name="description"/>
+<link href="tabla.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/decision-table.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="tabla.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/decision-table.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Optimizar</p><h1>Tabla de decisiones</h1><p class="entrada">Umbrales que se cambian al ejecutar, sin recompilar.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a aria-current="page" href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original">Tabla de decisiones en ejecución (<code>--runtime-table</code>)</p><p>Hoja de ruta, punto 11. Con <code>--runtime-table</code> (<code>plan</code>, <code>emit-llvm</code>, <code>build-lib</code>, <code>emit-bindings</code>), los umbrales de tamaño que el código compara en cada llamada dejan de ser constantes en el código: son datos de una tabla que el programa puede exportar, cambiar y volver a cargar sin recompilar. Sin la opción, el IR es el de siempre, byte a byte.</p>
+<h2 id="qué-entra">Qué entra<a aria-label="Enlace a esta sección" class="ancla" href="#qué-entra">#</a></h2>
+<p>Solo umbrales que eligen entre variantes con <strong>el mismo resultado bit a bit</strong>. Así cualquier tabla da el mismo resultado, también una corrupta o la de otra máquina: solo cambia la velocidad.</p>
+<div class="tabla"><table><thead><tr><th>Umbral</th><th style="text-align:right">Por defecto</th><th>Rango</th><th>Qué decide</th></tr></thead><tbody>
+<tr><td><code>nt_min_bytes</code></td><td style="text-align:right">8 MiB con hilos, 16 MiB con 1 hilo</td><td>0 … 2⁶⁴−1</td><td>Bytes de la salida desde los que un bucle que solo transmite datos escribe sin pasar por la caché (<code>!nontemporal</code>). En x86-64 lo hace de 32 en 32 bytes. Los bucles que no se pueden partir así, como los que llevan una guarda, solo lo usan con hilos y elementos de 4 u 8 bytes.</td></tr>
+<tr><td><code>par_min_work</code></td><td style="text-align:right">65 536</td><td>1 … 2⁴⁰</td><td>Iteraciones por partición para partir un bucle sin <code>fold</code> más fino que una partición por hilo.</td></tr>
+<tr><td><code>par_min_part_work</code></td><td style="text-align:right">8 192</td><td>1 … 2⁴⁰</td><td>Trabajo mínimo ponderado de cada partición de un bucle con <code>fold</code>: por debajo, el bucle va en un hilo.</td></tr></tbody></table></div>
+<p>No entran:</p>
+<ul>
+<li>Los bucles con aritmética float reasociable (<code>reassoc</code>, <code>approx</code>) o con una llamada. LLVM puede calcular un elemento de otra forma en el cuerpo vectorizado que en el resto escalar, así que su resultado depende de dónde caen los cortes del reparto o de qué versión del bucle corre.</li>
+<li>Las reducciones repartidas entre hilos.</li></ul>
+<p>En esos sitios el umbral sigue siendo la constante de siempre.</p>
+<p>Cada sitio es una variable global del módulo (<code>@osir_t.&lt;función&gt;.&lt;orden&gt;</code>), con el valor por defecto del compilador. El código la lee en cada llamada con una carga atómica sin orden (<code>load atomic … monotonic</code>): la tabla puede cambiar con el programa en marcha y varios hilos sin carreras. <code>osirc plan --runtime-table</code> lista los sitios con su valor por defecto y su clave.</p>
+<h2 id="formato">Formato<a aria-label="Enlace a esta sección" class="ancla" href="#formato">#</a></h2>
+<p>Enteros de 64 bits, en el orden de la máquina:</p>
+<figure class="codigo"><pre tabindex="0"><code>[MAGIA, VERSION, huella, n, clave_0, valor_0, …, clave_{n-1}, valor_{n-1}]</code></pre></figure>
+<ul>
+<li><strong>MAGIA:</strong> los bytes <code>OSIRTAB1</code> (<code>0x314241545249534F</code>).</li>
+<li><strong>VERSION:</strong> 1.</li>
+<li><strong>huella:</strong> FNV-1a de 64 bits de la versión del formato y del módulo impreso. Si el módulo cambia, una tabla guardada antes se rechaza entera.</li>
+<li><strong>clave:</strong> FNV-1a de <code>función:orden:tipo</code> (por ejemplo <code>stream:1:nt_min_bytes</code>).</li></ul>
+<h2 id="api">API<a aria-label="Enlace a esta sección" class="ancla" href="#api">#</a></h2>
+<p>Un módulo compilado con <code>--runtime-table</code> exporta dos funciones; el nombre del módulo pasa a símbolo C cambiando lo que no es letra, dígito ni <code>_</code> por <code>_</code>:</p>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="k">int64_t</span> osir_tabla_cargar_&lt;módulo&gt;(<span class="k">const</span> <span class="k">uint64_t</span>* tabla, <span class="k">int64_t</span> len);
+<span class="k">int64_t</span> osir_tabla_exportar_&lt;módulo&gt;(<span class="k">uint64_t</span>* tabla, <span class="k">int64_t</span> cap);</code></pre></figure>
+<ul>
+<li><strong>Exportar</strong> escribe la tabla activa si caben los <code>4 + 2n</code> valores y devuelve cuántos hacen falta (<code>exportar(NULL, 0)</code> da el tamaño).</li>
+<li><strong>Cargar</strong> comprueba toda la tabla antes de escribir nada. Devuelve cuántos umbrales aplicó, o −1 si la rechaza sin tocar nada. La rechaza si:
+<ul>
+<li>no hay tabla o mide menos de 4;</li>
+<li>la magia, la versión o la huella no coinciden;</li>
+<li><code>len ≠ 4 + 2n</code>;</li>
+<li>una clave del módulo se repite;</li>
+<li>un valor queda fuera de su rango.</li></ul>
+<p>Las claves que el módulo no tiene se ignoran. Para volver a los valores por defecto, se exporta la tabla al empezar y se carga después.</p></li></ul>
+<p>La lógica está en el runtime (<code>osir_rt_tabla_cargar</code> y <code>osir_rt_tabla_exportar</code> en <code>runtime/osir_rt.c</code>); el módulo aporta las claves, los rangos y la dirección de cada umbral. La cabecera C de <code>emit-bindings --lang=c --runtime-table</code> declara las dos funciones.</p>
+<h2 id="calibrar">Calibrar<a aria-label="Enlace a esta sección" class="ancla" href="#calibrar">#</a></h2>
+<p>La tabla se calibra midiendo cada variante forzada con la propia tabla: con <code>nt_min_bytes</code> a 0, siempre no temporal; al máximo, nunca. <code>benchmarks/run_tabla.sh</code> lo hace para un bucle que transmite datos y para un producto por filas, y elige el umbral que da menos tiempo total. Resultados en docs/07 §5.29.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="escenarios.html"><span>Anterior<b>Escenarios de despliegue</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#qué-entra">Qué entra</a></li><li class="n2"><a href="#formato">Formato</a></li><li class="n2"><a href="#api">API</a></li><li class="n2"><a href="#calibrar">Calibrar</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

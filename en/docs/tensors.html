@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Tensors and graphs · OSIR</title>
+<meta content="Contractions, weight formats and row demand." name="description"/>
+<link href="../../docs/tensores.html" hreflang="es" rel="alternate"/>
+<link href="tensors.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/tensores.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="tensors.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Optimize</p><h1>Tensors and graphs</h1><p class="entrada">Contractions, weight formats and row demand.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a aria-current="page" href="tensors.html">Tensors and graphs</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Input and output</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Packages</a></li></ul></nav><article><p class="titulo-original">Matrix contractions and prepared weights</p><p>A declaration generates normal OSIR functions. <code>osirc parse</code> shows the canonical
+expansion, which is verified, interpreted and compiled through the usual paths. The
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/tensor.osir">full example</a> covers the available formats.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> demo v1
+<span class="k">tensor</span> proj = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">768</span>, <span class="n">768</span>), frozen prepare(tile=<span class="n">16</span>), demand(rows), fuse(bias, relu))</code></pre></figure>
+<h2 id="dimensiones-y-salida">Dimensions and output<a aria-label="Link to this section" class="ancla" href="#dimensiones-y-salida">#</a></h2>
+<p><code>specialize(K, N)</code> fixes two positive 32-bit integers at compile time.
+The operation computes X times W transposed, with X of shape M × K and W of shape N × K.
+All buffers are contiguous by rows. One result is written per element of
+<code>y</code>, in row order and then column order. To get M full rows you pass
+M × N elements. A partial length asks for a prefix. Accesses keep the
+slice checks. The output must be disjoint from each input.</p>
+<p>The reduction uses <code>f32&lt;reassoc(ulp=4)&gt;</code>. The result returns to <code>f32&lt;ieee754&gt;</code>
+before adding the bias and applying the maximum with zero. The two options can
+appear in any order, at most once each.</p>
+<ul>
+<li><code>demand(rows)</code> takes the u32 indices of the rows of X, starting at zero. It keeps
+the order and the repetitions. For dense f32 X and W or prepared weights, it first
+gathers the needed rows into a local region and freezes it so that GEMM can be
+used. The temporary takes K elements per requested row. In other formats
+X is indexed directly. The selection applies to this contraction.</li>
+<li><code>fuse(bias)</code> and <code>fuse(bias, relu)</code> add an epilogue inside the same
+<code>par_for</code>. The bias contains N f32 values.</li></ul>
+<h2 id="demanda-de-filas-en-un-grafo">Row demand in a graph<a aria-label="Link to this section" class="ancla" href="#demanda-de-filas-en-un-grafo">#</a></h2>
+<p>A single selection at the end also reduces the work of the producers.
+The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/demand.osir">runnable example</a> is inspected with
+<code>osirc plan examples/demand.osir</code>. <code>osirc parse</code> shows the generated Core code.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">module</span> demo.rows v1
+<span class="k">tensor</span> project = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">4</span>, <span class="n">4</span>), <span class="t">f32</span>)
+<span class="k">tensor</span> classify = <span class="k">graph</span>(<span class="n">4</span>) {
+    q = project(x)
+    k = project(x)
+    v = project(x)
+    context = attention(q, k, v)
+    hidden = add(context, x)
+    result = layernorm(hidden)
+    <span class="k">gather</span>(result, rows)
+    <span class="k">require_selected</span>(q)
+}</code></pre></figure>
+<p><code>graph(K)</code> receives a matrix <code>x</code> of M full rows of K f32 values.
+Each assignment has a unique name, uses earlier values and must contribute
+to the output. <code>gather</code> returns the last operation for the u32 indices
+supplied at run time, with the same order and the same repetitions.
+<code>output(result)</code> returns all the rows and removes the <code>rows</code> parameter.
+<code>require_selected(name)</code> is optional, can be repeated and produces a
+compile error if the node needs the full matrix.</p>
+<p>The compiler walks the graph in reverse order before expanding it to Core.
+The demand for all rows prevails in a shared producer. At the
+boundaries between a full matrix and its partial consumers, a compact copy
+is shared. The plan explains which consumer forces all the rows to be kept.
+These explanations belong to the tensor source and are lost
+when the Core expansion is read again. The transformation is only applied to
+known pure operations; it does not cross arbitrary calls or Python code.</p>
+<div class="tabla"><table><thead><tr><th>Operation</th><th>Semantics and demand</th></tr></thead><tbody>
+<tr><td><code>project(a)</code></td><td>f32 or <code>frozen</code> contraction declared earlier, without <code>demand</code>. It only consumes the requested rows of <code>a</code>.</td></tr>
+<tr><td><code>bias(a)</code>, <code>relu(a)</code>, <code>gelu(a)</code></td><td>Per-column bias or pointwise activation. They are fused after contractions, additions or other contiguous pointwise operations with a single consumer.</td></tr>
+<tr><td><code>add(a,b)</code></td><td>Sum of matrices of the same shape. It propagates the selection to both inputs.</td></tr>
+<tr><td><code>layernorm(a)</code></td><td>Population mean and variance per row, epsilon 0.00001, scale and bias per column.</td></tr>
+<tr><td><code>softmax(a)</code></td><td>All the columns of each requested row, subtracting the maximum before exponentiating.</td></tr>
+<tr><td><code>attention(q,k,v)</code></td><td>One head, equal widths, no mask: <code>softmax(Q Kᵀ / sqrt(K_width)) V</code>. Q accepts a selection; K and V need all the rows.</td></tr>
+<tr><td>An <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md"><code>operation</code></a></td><td>Core function from a library, with the widths it declares. It reads and computes all the rows.</td></tr></tbody></table></div>
+<p>On the CPU, graphs without a policy can
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">share operations and apply verified laws</a>
+before choosing
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">how to fuse and recycle the temporaries</a>.
+With <code>tune-cpu</code> you can <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">calibrate by shape or by sequence</a>
+those four decisions, <code>inplace</code>, memory retention and the splitting of
+the ranges across cores. In graphs without parameters that combine pointwise
+operations and <code>softmax</code>, the compiler can split the rows across workers
+a single time. Reads across rows and <code>gather</code> are excluded.
+A branch with another live consumer keeps its
+storage, as in <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/graph_memory.osir">graph_memory.osir</a>.
+With <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md"><code>reuse(scalars)</code></a>,
+biases and GELU can also take part in groups with shared branches.
+Each <code>bias</code> keeps its own vector. Graph calibration accepts dense or prepared projections, biases,
+attention, layer normalization, GELU and softmax. It keeps the order of the
+reductions and the independent parameters of each layer.</p>
+<p>Reductions inside <code>graph</code> use <code>ieee754</code> in order, also for the
+contractions. The full and selective versions use the same operations.
+GELU and exp use the polynomial approximations of the DeBERTa library
+(exp clamps the argument to [−87, 88]). The bit-for-bit comparison is between
+both versions of this graph with the same data, not with other math
+libraries or with the standalone contraction that allows reassociation.</p>
+<p>ABI: <code>x</code>, optionally <code>rows</code>, parameters of each operation in declaration
+order, <code>y</code>. Each value is a slice (pointer and length in elements).
+Each use of a contraction receives its own weights and, where applicable, its
+bias. <code>bias</code> receives a vector; <code>layernorm</code> receives gamma and beta. The numeric
+suffixes in the C header count the nodes from 1. For the example above:
+<code>x, rows, w1, w2, w3, gamma6, bias6, y</code>. The caller must pass full
+matrices, weights in the declared format, indices lower than M and a
+disjoint output of size <code>len(rows) × final_width</code> or <code>M × final_width</code>.
+The compiler keeps the Core access checks.</p>
+<p>To reproduce the comparison with 3 warmups and 21 alternated rounds:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">cargo</span> build <span class="t">-p</span> osirc
+<span class="f">python3</span> benchmarks/tensor/demand.py <span class="t">--osirc</span> target/debug/osirc <span class="t">--length</span> 128 <span class="t">--rows</span> 8</code></pre></figure>
+<p>The script needs NumPy and checks the bits in each round. It accepts
+<code>--min-speedup</code> to require a minimum speedup over pairs of timings.
+Results and regression control. It only measures
+the small graph of the example, with one head of width 4 and one thread.</p>
+<h2 id="sesgo-de-atención-relativa-con-consultas-seleccionadas">Relative attention bias with selected queries<a aria-label="Link to this section" class="ancla" href="#sesgo-de-atención-relativa-con-consultas-seleccionadas">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/benchmarks/deberta/relative.osir">Decide example</a>:</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">tensor</span> decide_mask = <span class="k">graph</span>(<span class="n">512</span>) {
+    mask = relative_bias(x, <span class="n">12</span>, <span class="n">64</span>)
+    <span class="k">gather</span>(mask, rows)
+    <span class="k">require_selected</span>(mask)
+}</code></pre></figure>
+<p>This special form of graph receives external projection tables.
+<code>graph(B)</code> fixes the number of buckets; <code>relative_bias(x,H,D)</code> fixes the
+number of heads and the width per head. It is only accepted as the only operation,
+followed by <code>gather</code>. For L tokens and R queries, the slice ABI is:</p>
+<ol>
+<li><code>x</code>: P2C f32 <code>[H,B,L]</code>, all the keys.</li>
+<li><code>rows</code>: R u32 indices of queries in the original sequence, in <code>[0,L)</code>.</li>
+<li><code>c2p</code>: C2P f32 <code>[H,R,B]</code>, already projected in the order of <code>rows</code>.</li>
+<li><code>positions</code>: <code>2*L-1</code> u32 indices in <code>[0,B)</code>, one per relative distance.</li>
+<li><code>scratch</code>: shared f32 view of the same length as <code>y</code>. The
+<code>theta_seq</code> uses it to define the traversal; the body ignores the value.
+It can be a prefix of <code>x</code> when <code>R &lt;= B</code>.</li>
+<li><code>y</code>: f32 output <code>[H,R,L]</code>, disjoint from all the inputs.</li></ol>
+<p>For each <code>(h,r,j)</code>, <code>b = positions[rows[r] + L - 1 - j]</code> is obtained and
+<code>(c2p[h,r,b] + x[h,b,j]) * scale</code> is written, with <code>scale = 1/sqrt(3*D)</code>
+rounded to f32. The traversal by segments fuses the reads, the addition
+and the multiplication. It only works when the bucket depends on the distance.
+The consumer still runs attention with that additive mask.
+Demand never reduces the P2C keys.</p>
+<h2 id="cadenas-y-caché-de-pesos">Chains and weight cache<a aria-label="Link to this section" class="ancla" href="#cadenas-y-caché-de-pesos">#</a></h2>
+<p><code>tensor ffn = chain(up, down, demand(rows))</code> applies a selection at the start
+of a chain of two or more dense or prepared f32 contractions, without their own
+selection. Each output must have the input width of the next one. The ABI is
+<code>x, rows</code>, the weights and biases per layer and finally <code>y</code>. This path reuses
+the original contraction functions and their reassociation contract.</p>
+<p><code>engine.tensor.FrozenChain</code> accepts a list of triples <code>(W, bias or None, relu)</code> and creates private copies. On the first call with rows it prepares the
+panels of the layers whose output width is a multiple of 16. <code>replace(i, W, bias)</code>
+invalidates only that layer. The others keep their panels. Changes of
+dimensions or epilogue are not accepted. The instance owns the cache.</p>
+<h2 id="abi-de-las-contracciones">Contraction ABI<a aria-label="Link to this section" class="ancla" href="#abi-de-las-contracciones">#</a></h2>
+<p>Each input name represents a shared slice. In C you pass the pointer
+followed by the length in elements. After the inputs in the table come
+<code>rows</code> and <code>bias</code> if they were requested, in that order, and finally the mutable f32 <code>y</code>.
+The tokens are visible in <code>osirc parse</code> and disappear in C.</p>
+<div class="tabla"><table><thead><tr><th>Format</th><th>Inputs in order</th><th>Interpretation</th></tr></thead><tbody>
+<tr><td><code>f32</code></td><td>x, w</td><td>Both f32</td></tr>
+<tr><td><code>f16</code></td><td>x, w</td><td>f32 x and IEEE binary16 weights</td></tr>
+<tr><td><code>bf16</code></td><td>x, w</td><td>f32 x and u16 weights with the upper 16 bits of f32</td></tr>
+<tr><td><code>frozen prepare(tile=T)</code></td><td>x, w</td><td>f32 x and prepared f32 panels</td></tr>
+<tr><td><code>quantized&lt;i8_i8&gt;</code></td><td>x, w</td><td>Both signed i8; modular i32 output, without scales or bias. On Linux x86-64 the backend can use AMX INT8 if the CPU, compiler and system support it.</td></tr>
+<tr><td><code>quantized&lt;i8&gt;</code></td><td>x, w, scale</td><td>f32 x and i8 weights with one f32 scale per row of W applied after the sum</td></tr>
+<tr><td><code>quantized&lt;q4g&gt;</code></td><td>x, xs, qs, sc, mn, d, dm</td><td>f32 x and four-bit weights</td></tr>
+<tr><td><code>quantized&lt;q4g_a8&gt;</code></td><td>x, sx, xs, qs, sc, mn, d, dm</td><td>i8 x, per-group product in i32 and f32 scale sx per group</td></tr>
+<tr><td><code>sparse&lt;csr&gt;</code></td><td>x, w, ptr, idx</td><td>f32 x and w values, u32 bounds and indices</td></tr></tbody></table></div>
+<p>In CSR the caller provides N + 1 non-decreasing bounds, from zero
+to the number of values. The positions of each half-open interval are
+traversed and repeated entries are also added. A column read
+outside [0,K) traps. Not all bounds are validated in advance.</p>
+<p>Q4G follows <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/lib/llm/gemv.osir">the LLM library</a>. K is a multiple of 256.
+Per row, each pair of groups of 32 shares 32 bytes of qs, with the first
+group in the low four bits. sc and mn are u8 per group, d and dm f32 per
+superblock of 256. The weight is <code>d * sc * q - dm * mn</code>. xs contains the f32
+sum of the original activations per group. In A8, sx scales the integer
+product before applying the weight scale. The xs sums are kept for
+the correction of the minimum. f32 inputs are not quantized automatically.</p>
+<h3 id="contracciones-directas-en-cpu">Direct contractions on the CPU<a aria-label="Link to this section" class="ancla" href="#contracciones-directas-en-cpu">#</a></h3>
+<p>In a contraction without groups, selection or epilogue, the compiler can
+use a direct product if the output contains a single row. For f32,
+f16, bf16 and scaled i8 it computes four outputs at a time when N is
+a multiple of four and K of eight. Weights prepared with T = 16 are read
+by panels of 16 without reserving the six-row strip of GEMM. The
+preparer takes advantage of the 8 × 8 transpose and copies the remaining columns
+keeping the bits. Partial shapes and short arguments
+keep the general loop and its checks. An explicit tile
+different from the default one, or a per-shape tile policy, has
+priority.</p>
+<p>For Q4G the processor separates the two groups of each 32-byte span.
+With N a multiple of 16 and at least 24 rows in full blocks of six,
+it packs the unscaled codes into f32 panels and applies the 6 × 16 tile
+per group. It keeps up to 48 rows of partial results per worker.
+The scale is applied after the group product and the minimum always uses
+the <code>xs</code> input. On x86-64 the direct product is only used in that Q4G
+tile, in preparation and in f16, bf16 and i8. Elsewhere the general path for
+one row is faster (by 1.2× to 2.3× on a Ryzen 5 3600). In A8, with codes between 0 and 15 and activations between
+−128 and 127, two products add up to at most 3840 in absolute value.
+This allows using the saturating AVX2 instruction without clipping the
+result. On AArch64, <code>usdot</code> or <code>sdot</code> is accepted depending on the CPU.</p>
+<p>When an inner i32 reduction is separated from the outer f32 sum over
+groups on x86-64, the scales can be computed in parallel. Each
+position of the integer temporary is reused for its f32 term and
+the terms are added in group order. This keeps the rounding
+of the reference sum even when the scales produce cancellation.
+The per-group temporary requires u64 indices starting at zero.</p>
+<p>In CPU GEMM with unit stride in K and an x86-64 target, the private
+panel is initialized up to the next multiple of six rows. The
+6 × 16 microkernel repeats the last valid row of A if rows are
+missing. The epilogue copies only the requested rows. The groups
+of several panels for one or two rows keep their own kernel.</p>
+<p>The contraction benchmark compares two
+libraries on exact binary inputs and alternates the call order.
+To check the emitted paths you can use
+<code>osirc plan --threads=1 examples/optim/quantized_tuning.osir</code>.</p>
+<h2 id="calibración-de-pesos-tipados-en-cpu">Calibration of typed weights on the CPU<a aria-label="Link to this section" class="ancla" href="#calibración-de-pesos-tipados-en-cpu">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/quantized_tuning.osir">Example with six formats</a>.
+Direct contractions with <code>f16</code>, <code>bf16</code>, <code>quantized&lt;i8&gt;</code>,
+<code>quantized&lt;i8_i8&gt;</code>, <code>quantized&lt;q4g&gt;</code> and <code>quantized&lt;q4g_a8&gt;</code> weights accept
+<code>autotune(algorithms(...),rows(...))</code> to compare thread limits with
+<code>parallel(P)</code>, affinity and splitting of eligible maps. Only size sequences without other fields are accepted,
+without selection or epilogue. The ABI is that of the table above. The benchmark
+generates deterministic synthetic weights and activations before measuring,
+including scales and sums of each group. Each size uses its own
+input and output interval. All outputs are compared with the baseline
+and the sign-of-zero control is kept in f32. For i8×i8 each
+i32 accumulator is checked. The compile-time thread limits are kept.</p>
+<p>The inputs, the outputs and the budget for weights and auxiliaries
+are each limited to 8,388,608 elements. The estimated work of the sequence
+with R rows in total must satisfy R(KN+K+N) ≤ 67,108,864. Quantization,
+preparation and model loading are not included in the time.
+See the CPU controls.</p>
+<h2 id="preparación">Preparation<a aria-label="Link to this section" class="ancla" href="#preparación">#</a></h2>
+<p>T must be a power of two and divide N. The additional function <code>proj_prepare</code>
+converts W from [N,K] to [N/T,K,T]. An output of N × K f32 elements
+is allocated. The caller keeps that buffer, passes it as a read-only input and
+frees it when done. If the weights change, it must prepare them again.
+The copy is independent of the original. There is no global cache by address.
+The backend can consume the panels of 16 directly when the GEMM is
+recognized. Other widths may require a generic path. With T = N there is a single
+panel, which is the transposed matrix: it is computed as a dense product.</p>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="c">// For the demo declaration, with p and w of 768*768 floats each.</span>
+<span class="f">proj_prepare</span>(w, <span class="n">768</span>*<span class="n">768</span>, p, <span class="n">768</span>*<span class="n">768</span>);
+<span class="f">proj</span>(x, m*<span class="n">768</span>, p, <span class="n">768</span>*<span class="n">768</span>, rows, count, bias, <span class="n">768</span>, y, count*<span class="n">768</span>);</code></pre></figure>
+<h3 id="caché-de-preparación">Preparation cache<a aria-label="Link to this section" class="ancla" href="#caché-de-preparación">#</a></h3>
+<p><code>schedule keep { reuse(prepared) }</code> applied to a contraction with
+<code>frozen prepare</code> or a panel layout keeps, per thread, the last matrix
+and its panels (8 × K × N bytes plus 40 of control; K × N ≤ 65536). On the CPU,
+with optimizations enabled, the generated function <code>*_prepare</code> compares the
+bits of the whole input and copies the panels if they match. Another address
+with the same data also works. If the shape is not the full one it follows the
+original path. The contraction and the ownership of the buffers do not change.
+If the caller can keep the panels, it can skip repeated calls
+to <code>*_prepare</code> and also save the comparison and the copy. See
+<code>examples/reuse_prepared.osir</code>.</p>
+<p><code>reuse(invariant)</code> is another way of writing <code>reuse(prepared)</code>.
+<code>reuse(tiles)</code> uses the same budget and checks each panel
+separately. For width P, output position b·K·P + c·P + l reads
+b·K·P + l·K + c of the input, with 0 ≤ c &lt; K and 0 ≤ l &lt; P. The two
+indices belong to the same panel b. Therefore, moving a contiguous
+sequence of whole panels to the origin keeps the permutation. The
+sequences of modified panels are recomputed and the outputs
+of the others are copied. When a dimension does not match, the original
+preparation runs. The input and output regions must be disjoint (E203).</p>
+<p>Several consumers of the same shape and format can read the prepared
+output until the next write. The private copy of a function is not
+available to other functions or other threads. Combining
+<code>reuse(tiles)</code> with <code>invariant(weights,P)</code> in the same declaration is rejected.
+See <code>examples/reuse_tiles.osir</code>.</p>
+<h2 id="margen-y-precarga">Slack and prefetch<a aria-label="Link to this section" class="ancla" href="#margen-y-precarga">#</a></h2>
+<p><code>(%capacity, %remaining) = slice.slack(x, used)</code> expands to the u64 length
+and the saturated subtraction of the used elements. If used exceeds the length
+it returns zero slack. To check a span of 32 bytes over u8,
+compare remaining with 32. The slice must include the authorized physical capacity.
+It does not extend the region or give permission to overwrite data of another task.</p>
+<p><code>hint.prefetch(x, 16)</code> at the root of the function suggests anticipating 16 elements
+on a shared input. A positive u32 distance per input is accepted.
+LLVM uses <code>llvm.prefetch</code> in the generic path of scalar loads. When the
+next index falls outside the slice it uses the current one. Specialized paths
+may ignore the hint. It does not change the interpreter's result.</p>
+<p>On Apple processors it is not needed to read the rows a list names
+(<code>gather</code>, or <code>x[lista[fila] * C + columna]</code> with a literal <code>C</code> of 16 or more):
+the compiler already requests the row it will reach 16 later if the table is over 8 MiB.
+With <code>hint.prefetch(x, D)</code> on that table, the author decides.</p>
+<h2 id="reproducción-del-microbenchmark">Reproducing the microbenchmark<a aria-label="Link to this section" class="ancla" href="#reproducción-del-microbenchmark">#</a></h2>
+<p>From the root, on macOS, with clang installed.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">cargo</span> build <span class="t">-p</span> osirc
+<span class="f">mkdir</span> <span class="t">-p</span> build
+target/debug/osirc build-lib benchmarks/tensor/speed.osir <span class="t">--threads</span>=1 <span class="t">-o</span> build/libspeed.dylib
+<span class="f">clang</span> <span class="t">-O3</span> benchmarks/tensor/bench.c <span class="t">-Ibuild</span> <span class="t">-Lbuild</span> <span class="t">-lspeed</span> <span class="t">-o</span> build/bench_tensor
+build/bench_tensor</code></pre></figure>
+<p>On Linux use <code>libspeed.so</code> and run with <code>LD_LIBRARY_PATH=build</code>.
+One preparation, three warmup rounds and the median of 21
+rounds rotating the order are measured. Each value is checked with synthetic data.
+The first two paths compute 128 rows, the third only 8 of those rows.
+The work saving depends on the consumer only needing those 8.</p>
+<h2 id="grupos-y-contribuciones-por-entrada">Groups and per-input contributions<a aria-label="Link to this section" class="ancla" href="#grupos-y-contribuciones-por-entrada">#</a></h2>
+<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/intervencion.osir">intervencion.osir</a>, <code>groups(G)</code> and
+<code>probe(products)</code> are independent options of <code>contract_tensor</code> with <code>f32</code>
+weights. They accept <code>demand(rows)</code> and <code>fuse(bias, relu)</code>. Each one appears at
+most once.</p>
+<ul>
+<li>G is positive and divides K and N. With D = K/G, W takes N × D. For output o,
+group g = floor(o / (N/G)) reads X[t,gD:gD+D] and W[o,:]. G=1 is the dense
+path. For G&gt;1, neither <code>chain</code> nor <code>reuse(last,limit)</code> is accepted. It is a different
+operator. It omits the connections between groups, even if their input is NaN
+or infinite. The compiler never converts a dense matrix on its own.</li>
+<li>The probe adds the independent function <code>name_products(x,w,[rows],indices,y)</code>
+with the usual states. Each u32 index is t·N+o in the <strong>output</strong>.
+With demand, the row of X is rows[t]. The indices can be repeated.
+For Q queries, y contains Q × D IEEE f32 products in column order
+before reducing, adding the bias or activating. A short output returns a prefix.
+Slice accesses are checked and the output must be disjoint.
+Adding these products outside the kernel can change the rounding.
+The main function does not call the probe. Without the option it is not generated.</li></ul>
+<h2 id="algoritmos-declarativos">Declarative algorithms<a aria-label="Link to this section" class="ancla" href="#algoritmos-declarativos">#</a></h2>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/algorithms.osir">algorithms.osir</a> gathers the following forms.
+All of them expand to Core and are verified before generating code.</p>
+<p>To choose an operation, first check what work it avoids with respect to the
+path used today. The per-operation controls
+include the OSIR program, the commands and the conditions in which there
+was no improvement. The thresholds of one CPU and one graph do not apply automatically
+to other programs.</p>
+<h3 id="prefijos">Prefixes<a aria-label="Link to this section" class="ancla" href="#prefijos">#</a></h3>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">tensor</span> total = <span class="f">scan</span>(sum,<span class="t">u64</span>)
+<span class="k">tensor</span> offsets = <span class="f">scan</span>(sum,<span class="t">u32</span>,exclusive)
+<span class="k">tensor</span> product = <span class="f">scan</span>(product,<span class="t">f32</span>)
+<span class="k">tensor</span> parity = <span class="f">scan</span>(xor,<span class="t">u8</span>)</code></pre></figure>
+<p>The function receives two disjoint slices of equal length, <code>x</code> and <code>y</code>, and
+returns the final accumulator. The inclusive prefix writes the state after
+the element. The exclusive one writes the previous one. The seed is 1 for product
+and 0 for sum and xor. An empty input returns that seed. The u8, u16, u32
+and u64 integers operate in <code>wrap</code>. Sum and product also accept f32
+and f64 in strict IEEE order. The expansion uses <code>theta_seq</code> and lets the
+backend choose its parallel prefixes when the recurrence allows it.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> one { parallel(<span class="n">1</span>) }
+<span class="k">schedule</span> two { parallel(<span class="n">2</span>) }
+<span class="k">schedule</span> pick { autotune(algorithms(one,two),rows(<span class="n">32767</span>,<span class="n">32768</span>,<span class="n">32769</span>)) }
+<span class="k">tensor</span> prefix <span class="k">using</span> pick = <span class="f">scan</span>(sum,<span class="t">u64</span>)</code></pre></figure>
+<p>In unsigned integer sums, inclusive and exclusive, the thread
+limit can be calibrated on the CPU. Each candidate contains only
+<code>parallel(T)</code>. The maximum given at compile time still applies. With one thread
+the serial recurrence is emitted. The reference uses the usual plan
+of the compiler. Here each value of <code>rows</code> is a length in elements and
+the explicit list is required. The calibrator compares all the prefixes and
+the final accumulator in its integer type, even if there is overflow.
+The output of the whole sequence, including the accumulators, must fit
+in 32 MiB. One policy is chosen for the whole sequence.</p>
+<h3 id="pesos-estables-y-dispersos">Stable and sparse weights<a aria-label="Link to this section" class="ancla" href="#pesos-estables-y-dispersos">#</a></h3>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">tensor</span> packed = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">4</span>,<span class="n">4</span>),invariant(weights,<span class="n">2</span>))
+<span class="k">schedule</span> ahead { prefetch(w,<span class="n">16</span>) }
+<span class="k">tensor</span> compact <span class="k">using</span> ahead = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">4</span>,<span class="n">2</span>),sparse&lt;ell,<span class="n">2</span>&gt;)</code></pre></figure>
+<p><code>invariant(weights,P)</code> expresses in a single option the panels of width P and
+<code>reuse(prepared)</code>. P must be a power of two and divide N, with K×N ≤ 65536.
+You call <code>packed_prepare(w,panel)</code> before consuming those panels with
+<code>packed(x,panel,y)</code>. The CPU path checks the content when preparing.
+Modifying the weights at the same address invalidates the previous result.
+The caller prepares again when the weights change.
+The cache is only associated with <code>packed_prepare</code>. The product accepts an
+explicit policy, both with <code>tensor packed using plan = ...</code> and with
+<code>optimize packed using plan</code> after declaring it. Two explicit
+assignments are rejected. If the application already keeps the panels and never
+prepares them again, the preparer cache does not avoid additional work.</p>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">workload</span> matrices { rows(<span class="n">64</span>,<span class="n">64</span>,<span class="n">64</span>,<span class="n">64</span>,<span class="n">64</span>) repetition(<span class="n">0.75</span>) }
+<span class="k">schedule</span> keep { reuse(prepared) }
+<span class="k">schedule</span> choose { autotune(algorithms(keep),<span class="k">workload</span>(matrices)) }
+<span class="k">tensor</span> layer <span class="k">using</span> choose = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">32</span>,<span class="n">64</span>),frozen prepare(tile=<span class="n">16</span>))</code></pre></figure>
+<p>To decide whether <code>invariant</code> is worthwhile, start from <code>frozen prepare</code> or
+a panel layout and compare with one or both alternatives
+<code>reuse(prepared)</code> and <code>reuse(tiles)</code>. Preparation is measured in isolation, with the same format
+and limit of 65,536 weights. Each call has N rows of K elements.
+At least two full matrices are required, and <code>selection</code>
+and <code>column_stride</code> are excluded. In the example three of the four transitions repeat.
+The first preparation starts without a cache and all matrices and outputs
+have their own storage. If the program reuses the same buffers, it is
+worth checking that case too. A direct declaration with
+<code>invariant</code> keeps the author's explicit choice.</p>
+<p><code>sparse&lt;ell,L&gt;</code> specifies exactly L stored entries for each of
+the N rows of weights, with 1 ≤ L ≤ K. The signature uses <code>x,w,idx,y</code>, plus the
+usual optional selection and bias arguments before <code>y</code>. The
+f32 <code>w</code> and u32 <code>idx</code> vectors have length N×L, in order by row. In
+row i the positions i×L up to (i+1)×L are read, the latter not included.
+Each index must be lower than K. Duplicates are allowed and each
+stored product is accumulated, even if the weight is zero. An explicit zero multiplied
+by infinity can produce NaN. For variable lengths CSR is kept.</p>
+<p><code>prefetch(slice,D)</code> in a policy inserts the same hint as
+<code>hint.prefetch</code> at the root of the function. It requires a read slice and
+a positive distance in elements that fits in u32. Duplicates on the
+same slice are rejected. On the CPU, the scalar path limits the anticipated access to
+the length of the slice. Specialized kernels may omit the hint.</p>
+<p>For a loop from zero with constant length and <code>base + i</code> loads whose
+bounds have already been proven, LLVM can group the hints. For between
+two elements and 64 contiguous bytes, <code>base + D</code> is requested once before
+entering the loop. The block can cross a cache line. Indirect
+accesses keep the per-load hint. In particular, for <code>x[idx[j]]</code>
+<code>x[idx[j] + D]</code> is anticipated if it fits in the slice. With random columns
+that address rarely predicts the next read.</p>
+<h3 id="calibrar-contracciones-y-cadenas">Calibrating contractions and chains<a aria-label="Link to this section" class="ancla" href="#calibrar-contracciones-y-cadenas">#</a></h3>
+<p><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/tune_formats.osir">The formats example</a> compares one and two
+threads with the reference policy through <code>autotune(algorithms(...),rows(...))</code>.
+The calibrator generates inputs for the signatures of <code>f32</code>, <code>f16</code>, <code>bf16</code>,
+<code>quantized&lt;i8&gt;</code>, <code>quantized&lt;i8_i8&gt;</code>, <code>quantized&lt;q4g&gt;</code> and <code>quantized&lt;q4g_a8&gt;</code>.
+It respects packing, scales and per-group sums. It checks the i32
+accumulators bit for bit. The comparison always keeps the chosen format.
+Direct contractions require one group, without demand, probe or bias.</p>
+<p>You can also measure a <code>chain(...,demand(rows))</code> of dense or
+prepared layers. The row selection, each operation, its
+temporaries and the full output are timed. The parameters keep the order of the
+program. The wrapper policy respects the fixed policies of the
+layers. A nested calibration or a layer with a <code>last</code> cache prevent isolating
+the chain and keep the reference. External preparation is not part
+of the time. <code>selection</code> is accepted for the chain and row workloads.
+The limits are 8,388,608 elements per set of samples and 67,108,864
+units of estimated work. The alternatives can set parallelism,
+affinity and <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">splitting of eligible maps</a>.</p>
+<h3 id="calibrar-distancias-para-ell">Calibrating distances for ELL<a aria-label="Link to this section" class="ancla" href="#calibrar-distancias-para-ell">#</a></h3>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> a { prefetch(w,<span class="n">128</span>) }
+<span class="k">schedule</span> b { prefetch(idx,<span class="n">1</span>) }
+<span class="k">schedule</span> c { prefetch(x,<span class="n">256</span>) }
+<span class="k">schedule</span> choose { autotune(algorithms(a,b,c),rows(<span class="n">1</span>)) }
+<span class="k">tensor</span> product <span class="k">using</span> choose = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">1024</span>,<span class="n">262144</span>),sparse&lt;ell,<span class="n">16</span>&gt;)</code></pre></figure>
+<p>In a direct ELL contraction without <code>demand</code> or <code>fuse</code>, up to
+eight policies are accepted, each with a single hint on <code>x</code>, <code>w</code> or <code>idx</code>. The
+CPU calibrator always includes the same function without hints. It chooses for the
+whole sequence of rows and the compile-time number of threads. If an
+alternative does not pass validation the reference is kept. To
+inspect the decision and the effective distance you can run
+<code>osirc plan --threads=4 examples/optim/prefetch.osir</code>.</p>
+<p>For <code>R</code> accumulated rows and <code>L</code> entries per output, each of the
+quantities <code>R*K</code>, <code>R*N</code> and <code>2*N*L</code> can reach 8,388,608 elements.
+<code>R*(K+N+N*L)</code> is limited to 67,108,864. These limits apply to
+calibration. The run-time dimensions follow the ELL contract.
+See the <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">synthetic workloads</a>
+and the measurements by distance.</p>
+<h3 id="actualización-y-selección-en-ejecución">Run-time update and selection<a aria-label="Link to this section" class="ancla" href="#actualización-y-selección-en-ejecución">#</a></h3>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">schedule</span> changes { delta(edits,<span class="n">4096</span>) reuse(scalars) }
+<span class="k">stage</span> activation(a) = add(gelu(a),a)
+<span class="k">pipeline</span> plain = <span class="k">graph</span>(<span class="n">8</span>) { y = activation(x) <span class="k">output</span>(y) }
+<span class="k">pipeline</span> cached <span class="k">using</span> changes = <span class="k">graph</span>(<span class="n">8</span>) { y = activation(x) <span class="k">output</span>(y) }
+<span class="k">pipeline</span> choose = <span class="f">dispatch</span>(rows(<span class="n">16</span>),plain,cached)</code></pre></figure>
+<p><code>delta(rows,L)</code>, <code>delta(append,L)</code> and <code>delta(edits,L)</code> choose the update
+by modified rows, common prefix or shifted prefix and suffix. They use
+respectively the <code>partial</code>, <code>prefix</code> and <code>incremental</code> cache policies
+of <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">recipes.md</a>, with the same validation by content and limit
+of L elements per input, between the row width and 65536. They only accept
+independent rows, without weights, without selection and with <code>output</code>. If the
+result cannot be reused, the full function runs.</p>
+<p><code>dispatch(axis(bound),a,b)</code> generates a <code>variant</code> per call. It uses a when
+the query is less than or equal to the bound and b otherwise. The axes are
+<code>rows</code> (input length divided by the width for full matrices),
+<code>threads</code> (<code>env.cpu_threads</code>) and <code>l2</code> (<code>env.cache_l2_bytes</code>). The branches are
+two earlier graphs without parameters, with the same width, full input <code>x</code> and
+output <code>y</code>, or dispatches with that signature. The compatibility
+of the signatures is verified. As in <code>variant</code>, the author decides the behavior of each
+branch.</p>
+<h3 id="elección-automática-del-corte-entre-ramas-equivalentes">Automatic choice of the cutoff between equivalent branches<a aria-label="Link to this section" class="ancla" href="#elección-automática-del-corte-entre-ramas-equivalentes">#</a></h3>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">workload</span> mixed { rows(<span class="n">8</span>,<span class="n">16</span>,<span class="n">24</span>,<span class="n">32</span>,<span class="n">128</span>,<span class="n">8</span>,<span class="n">16</span>,<span class="n">24</span>,<span class="n">32</span>,<span class="n">128</span>,<span class="n">8</span>,<span class="n">16</span>,<span class="n">24</span>,<span class="n">32</span>,<span class="n">128</span>) cycle(<span class="n">5</span>) }
+<span class="k">stage</span> activate(v) = gelu(v)
+<span class="k">schedule</span> keep { delta(rows,<span class="n">8192</span>) }
+<span class="k">pipeline</span> plain = <span class="k">graph</span>(<span class="n">64</span>) { a = activate(x) <span class="k">output</span>(a) }
+<span class="k">pipeline</span> cached <span class="k">using</span> keep = <span class="k">graph</span>(<span class="n">64</span>) { y = gelu(x) <span class="k">output</span>(y) }
+<span class="k">pipeline</span> run = <span class="f">dispatch</span>(autotune(rows,<span class="k">workload</span>(mixed)),plain,cached)</code></pre></figure>
+<p><code>dispatch(autotune(rows,workload(W)),a,b)</code> checks the equivalence
+before measuring or reading a saved decision. It also accepts an explicit
+list, for example <code>autotune(rows,rows(8,32,128))</code>, and the optional final
+argument <code>objective(p95)</code>. The automatic choice on the CPU accepts two earlier
+graphs with static policies. The input widths,
+output widths and row selection must match. Two full outputs
+or two <code>gather</code> with the same indices are accepted. Only the latter accept
+<code>selection</code> in the workload. Nested dispatches as branches,
+recursive calibrations, <code>relative_bias</code>, <code>column_stride</code> and a second
+policy on the dispatch are rejected.</p>
+<p>The public signature follows the order of <code>graph</code>. First comes the input <code>x</code>,
+then the <code>rows</code> indices if there is a <code>gather</code>, the f32 parameters in expansion
+order and finally the output and the two states. The parameters
+are read-only and can share storage among themselves. The output
+must be disjoint from each input. Each application of a dense or prepared
+projection, <code>bias</code> or <code>layernorm</code> receives its own arguments.
+The proof distinguishes their position, the dimensions, the format of the
+weights (including the panel width) and the fused operations.
+Changing the name of a projection with the same definition is valid.
+Swapping two different biases, even if they have the same size, can change
+the result and is rejected.</p>
+<p>The proof uses the same congruence of ordered expressions as
+<code>rewrite</code>. It expands the stages and assigns an exact identity to each
+operation with its arguments in order, starting from a common input.
+It accepts different local names, shared or duplicated expressions
+and the idempotence of ReLU. Both the original graphs and
+the results of their already verified transformations are compared. An explicit
+law applied by one branch can prove equality. It is not assumed that
+adding in another order is valid. If the proof fails the program is rejected,
+even if the outputs would match for the calibration samples.
+Dispatch with a manual bound keeps its previous rules.</p>
+<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">sequence workload</a> is accepted
+with up to 16 calls and eight different values of the chosen axis. The order
+and the repetitions are preserved when measuring. To enumerate the cutoffs, the
+unique values are sorted and the largest is excluded. Thus each distinct partition
+is represented by its minimum observed bound. The two fixed branches are also measured.
+With a single value only these compete. In the example
+8, 16, 24 and 32 are tried. The memory and work budget of graph
+calibration applies to each branch.</p>
+<p>After screening, three rounds of 31 samples interleave the finalist
+and the two fixed branches. The cutoff must reduce the median by at least 5%
+and keep the p95 within 102% with respect to <strong>each</strong> branch in each
+round. With <code>objective(p95)</code> both measures are required to drop by at least 5%.
+If the cutoff fails, the second branch is chosen only if it beats the first
+by the same criterion. Without calibration or if the benchmark fails, the
+first one is used. The caches of both branches are reset before each sequence
+of the benchmark. In production they keep their usual state.</p>
+<p>For <code>rows</code> a direct call or a comparison of the length
+with the product of the bound by the width is emitted. At the bound the first
+branch is used and above it the second, even at sizes not measured.
+The row axis does not add sites to the <code>variant</code> ABI. Verify
+the decision with <code>osirc plan --threads=1 examples/optim/dispatch_tuning.osir</code>.
+Use the same <code>OSIRC_CACHE</code> to recover the cutoff when building the
+library. See the benchmark against the manual policies.</p>
+<h4 id="presupuestos-de-hilos-y-l2-por-llamada">Thread and L2 budgets per call<a aria-label="Link to this section" class="ancla" href="#presupuestos-de-hilos-y-l2-por-llamada">#</a></h4>
+<figure class="codigo" data-lenguaje="osir"><pre tabindex="0"><code><span class="k">tensor</span> project = <span class="f">contract_tensor</span>(<span class="k">specialize</span>(<span class="n">32</span>,<span class="n">64</span>),<span class="t">f32</span>,fuse(bias))
+<span class="k">schedule</span> serial { parallel(<span class="n">1</span>) }
+<span class="k">schedule</span> pool { parallel(<span class="n">4</span>) }
+<span class="k">pipeline</span> one <span class="k">using</span> serial = <span class="k">graph</span>(<span class="n">32</span>) { y = project(x) <span class="k">output</span>(y) }
+<span class="k">pipeline</span> many <span class="k">using</span> pool = <span class="k">graph</span>(<span class="n">32</span>) { y = project(x) <span class="k">output</span>(y) }
+<span class="k">workload</span> requests { rows(<span class="n">4</span>,<span class="n">256</span>,<span class="n">7</span>,<span class="n">128</span>) }
+<span class="k">pipeline</span> by_threads = <span class="f">dispatch</span>(autotune(threads(<span class="n">1</span>,<span class="n">4</span>,<span class="n">2</span>,<span class="n">4</span>),<span class="k">workload</span>(requests)),one,many)
+<span class="k">pipeline</span> by_cache = <span class="f">dispatch</span>(autotune(l2(<span class="n">131072</span>,<span class="n">524288</span>,<span class="n">131072</span>,<span class="n">262144</span>),<span class="k">workload</span>(requests)),one,many)</code></pre></figure>
+<p>In <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/dispatch_budgets.osir">this example</a> each
+length is paired with the value the query will have in that call. The
+first axis tries the cutoffs 1 and 2 of <code>env.cpu_threads</code>. The second
+tries 131072 and 262144 bytes of <code>env.cache_l2_bytes</code>. All axes
+also accept an inline list of rows and <code>objective(p95)</code>.
+One budget per call is required, from 1 to 64 threads or from 1 to
+4294967295 bytes. If the future distribution is unknown, you can
+give the same value in all calls to compare the fixed branches.</p>
+<p>The temporary process applies each value with <code>osir_rt_env_fijar</code> both
+to the controls and to the cutoffs. If a thread budget exceeds
+the positive availability reported by the runtime, calibration
+fails and the first branch is kept. The values are queries of the
+<a href="variants.html">environment</a>. They do not resize the physical cache or replace
+<code>--threads</code>, <code>parallel</code>, affinity or the container limits.
+To extrapolate between machines you must measure on each CPU.</p>
+<p>The final binary queries the application environment in each call
+with a cutoff. A value equal to or below the bound chooses the first branch,
+including zero, which means an unknown query. The two environment
+axes reserve one <code>variant</code> site per dispatch with branch indices
+0 and 1, even with a fixed policy or without calibration. Thus the
+ABI to query and force branches does not depend on the benchmark result.
+The sequence of budgets is only injected into the temporary benchmark.</p>
+<p>On the CPU, when a fixed policy wins, the LLVM emitter requests a
+tail call to the already generated implementation and prevents the branch
+body from being copied into the dispatch. The environment axes keep
+the query and branch forcing through the <code>variant</code> ABI. The fixed
+choice does without reading <code>env</code>. Variable cutoffs keep their compile
+policy. To measure the cost added by a fixed dispatch,
+compare with its own branch in the same library and with the same
+thread pool. If there is a cache, its state must be isolated between trials.</p>
+<p>See the comparison on Kubernetes.</p>
+<h3 id="recorrido-de-filas-en-cpu">Row traversal on the CPU<a aria-label="Link to this section" class="ancla" href="#recorrido-de-filas-en-cpu">#</a></h3>
+<p>The backend can decompose the interval of a <code>par_for</code> into rows when it
+starts with a quotient or a remainder of its index with invariant width.
+It accepts the remainder computed as <code>i - (i / width) * width</code>. Each worker
+limits the first and last row to its interval. A zero divisor only
+traps if the division is executed. Direct reads by column or
+flat index keep the valid prefix before a trap.</p>
+<p>In dense <code>f32&lt;ieee754&gt;</code> sums with a constant width between 65 and 65536,
+unit strides and private or disjoint output, eight independent
+rows can be carried at a time. It is checked in advance how many complete
+groups fit in all the inputs. Each accumulator traverses its columns in the
+original order. The remaining full rows use the same bounds proof one
+at a time. The checked loop handles the first row that could not be proven. Constant widths up to 64 keep the short loop
+to allow specialization of small calls. The plan shows
+which functions adopt each traversal. <code>min</code> and <code>max</code> do not round, so
+they are split within each row instead of joining eight.</p>
+<p>A product of <code>f32</code> matrices with <code>ieee754</code> sums can also go in blocks,
+like the <code>reassoc</code> one: each element adds in the order of K and rounds
+the product and the sum separately, so it gives the same bits as the loop. On
+ARM64 it is decided on each call from the rows, the columns and K. With weights
+already prepared in panels of 16 they always go this way. On x86-64 they still go by rows.</p>
+<p>Map fusion over a private temporary accepts pure nested <code>gamma</code>
+without checked reads or arithmetic that can trap. In the
+sequence <code>alloc → par_map → freeze → par_for → escape</code>, an elementary
+floating-point operation on a shared input can be repeated in one
+or two reads of the single consumer. Equality of lengths and
+disjointness must be proven. With another consumer, an explicit policy or
+a read that cannot be substituted, the temporary is kept.</p>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="advice.html"><span>Previous<b>Advice (advise)</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#dimensiones-y-salida">Dimensions and output</a></li><li class="n2"><a href="#demanda-de-filas-en-un-grafo">Row demand in a graph</a></li><li class="n2"><a href="#sesgo-de-atención-relativa-con-consultas-seleccionadas">Relative attention bias with selected queries</a></li><li class="n2"><a href="#cadenas-y-caché-de-pesos">Chains and weight cache</a></li><li class="n2"><a href="#abi-de-las-contracciones">Contraction ABI</a></li><li class="n3"><a href="#contracciones-directas-en-cpu">Direct contractions on the CPU</a></li><li class="n2"><a href="#calibración-de-pesos-tipados-en-cpu">Calibration of typed weights on the CPU</a></li><li class="n2"><a href="#preparación">Preparation</a></li><li class="n3"><a href="#caché-de-preparación">Preparation cache</a></li><li class="n2"><a href="#margen-y-precarga">Slack and prefetch</a></li><li class="n2"><a href="#reproducción-del-microbenchmark">Reproducing the microbenchmark</a></li><li class="n2"><a href="#grupos-y-contribuciones-por-entrada">Groups and per-input contributions</a></li><li class="n2"><a href="#algoritmos-declarativos">Declarative algorithms</a></li><li class="n3"><a href="#prefijos">Prefixes</a></li><li class="n3"><a href="#pesos-estables-y-dispersos">Stable and sparse weights</a></li><li class="n3"><a href="#calibrar-contracciones-y-cadenas">Calibrating contractions and chains</a></li><li class="n3"><a href="#calibrar-distancias-para-ell">Calibrating distances for ELL</a></li><li class="n3"><a href="#actualización-y-selección-en-ejecución">Run-time update and selection</a></li><li class="n3"><a href="#elección-automática-del-corte-entre-ramas-equivalentes">Automatic choice of the cutoff between equivalent branches</a></li><li class="n3"><a href="#recorrido-de-filas-en-cpu">Row traversal on the CPU</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../index.html#p2p">Training</a> <a href="../under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

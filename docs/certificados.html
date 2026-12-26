@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Certificados · OSIR</title>
+<meta content="Cómo se demuestran contract&lt;proven&gt; y alt." name="description"/>
+<link href="certificados.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/certificates.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="certificados.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/certificates.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Lenguaje</p><h1>Certificados</h1><p class="entrada">Cómo se demuestran contract&lt;proven&gt; y alt.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a aria-current="page" href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original">Certificados de contratos y alternativas</p><p>El verificador reconstruye dos clases de prueba sobre el programa tipado.
+La cadena va en el propio módulo. Se compara completa, en ASCII, con enteros
+decimales sin ceros iniciales ni espacios. Se rechazan prefijos de confianza
+como <code>verified:</code>, versiones desconocidas, datos sobrantes y certificados de
+más de 512 bytes. Cada comprobación tiene límites fijos. No se leen ficheros
+ni se invoca un solver externo.</p>
+<h2 id="predicados-de-orden">Predicados de orden<a aria-label="Enlace a esta sección" class="ancla" href="#predicados-de-orden">#</a></h2>
+<p><code>contract&lt;proven&gt;</code> exige <code>cert = "order1:tipo:dominio:traza"</code>. La prueba
+demuestra el predicado para toda entrada válida. El verificador también
+comprueba la pureza, la firma y los efectos de ambas ramas. Un fallo del
+certificado produce E503. Un <code>claim</code> trivial promovido por el verificador
+lleva su prueba para permitir otra verificación. Los demás <code>claim</code> conservan
+la guarda y el fallback.</p>
+<p>Se admiten hasta 64 comparaciones y conectivos en total. Los operandos deben
+ser la misma pareja de variables o literales en todo el predicado, con posible
+inversión. Los tipos son <code>u8</code>, <code>u16</code>, <code>u32</code> y <code>u64</code> con <code>wrap</code>, y <code>bool</code>
+para igualdad y desigualdad. No se aceptan flotantes, lecturas ni <code>forall</code>.</p>
+<p>Los tres bits de cada máscara representan menor (1), igual (2) y mayor (4)
+respecto a la primera pareja. El dominio se obtiene de los tipos y los
+operandos. Dos variables arbitrarias admiten 7, un valor comparado consigo
+mismo admite 2 y un entero sin signo comparado con cero admite 6. Para dos
+literales se calcula el orden concreto. La traza enumera en postorden las
+máscaras verdaderas de cada subexpresión. Al invertir la pareja se permutan
+1 y 4. La negación complementa los tres bits, la conjunción los intersecta y
+la disyunción los une. El resultado debe cubrir todo el dominio.</p>
+<p>Por ejemplo, <code>(x &lt; y) | (x &gt;= y)</code> sobre dos parámetros u64 se prueba con
+<code>order1:u64:7:167</code>. La secuencia 1, 6, 7 describe ambos hijos y su unión.
+Una traza correcta de una fórmula falsa también se rechaza.</p>
+<h2 id="equivalencia-sobre-vectores-de-bits">Equivalencia sobre vectores de bits<a aria-label="Enlace a esta sección" class="ancla" href="#equivalencia-sobre-vectores-de-bits">#</a></h2>
+<p><code>smt_cert("affine1:tipo:ramas:b,a1,...,an")</code> certifica el fragmento afín
+de aritmética modular sin cuantificadores. El testigo es la forma normal
+común <code>b + a1*x1 + ... + an*xn</code> módulo 2 elevado al ancho. Se admiten entre
+dos y ocho ramas, 64 nodos en total y ocho entradas escalares distintas,
+ordenadas por primera aparición en el recorrido topológico de las ramas.
+Todas deben devolver un único entero sin signo del mismo ancho con <code>wrap</code>.
+Se conservan por separado las variables locales de cada rama.</p>
+<p>El verificador calcula los coeficientes de cada nodo. Suma y resta operan
+componente a componente. Multiplicar por un literal a la derecha escala el
+vector. Desplazar a la izquierda por un literal menor que el ancho multiplica
+por la potencia de dos correspondiente. Se reduce cada componente tras cada
+operación, incluido el término constante. Solo se permiten estas operaciones
+con <code>&lt;wrap&gt;</code> explícito, variables y literales del tipo indicado. Se comprueba
+cada productor, incluso si su salida no se usa. Se rechazan sombras de
+entradas, efectos, posibles trampas y operaciones fuera del fragmento.
+Todas las ramas deben coincidir entre sí y con el testigo, incluso las que
+<code>select</code> nunca elige. Un fallo produce E504.</p>
+<p>Por ejemplo, <code>x * 65536</code> y <code>x &lt;&lt; 16</code> se reducen a <code>affine1:u64:2:0,65536</code>.
+El certificado es reutilizable para cualquier programa que demuestre esa
+misma obligación. No autentica el origen del programa.</p>
+<p>El <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/certificates.osir">ejemplo ejecutable</a> reúne ambas pruebas.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> verify examples/certificates.osir
+<span class="f">osirc</span> plan examples/certificates.osir
+<span class="f">osirc</span> emit-llvm examples/certificates.osir</code></pre></figure>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="errores.html"><span>Anterior<b>Códigos de error</b></span></a><a class="siguiente" href="variantes.html"><span>Siguiente<b>Variantes según la máquina</b></span></a></nav></article></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

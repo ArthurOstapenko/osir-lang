@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Documentación de OSIR</title>
+<meta content="Guía de osirc, lenguaje, optimización y despliegue." name="description"/>
+<link href="index.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/index.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="listado">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="index.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/index.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><h1>Documentación</h1><p class="entrada">Para consultar. Si es tu primera vez, empieza por <a href="../tutoriales/primer-programa.html">el primer tutorial</a>.</p></div></div>
+<div class="faja"><button class="busqueda-grande" type="button">Buscar en la documentación <kbd>/</kbd></button><section class="grupo"><h2>Empezar</h2><dl><div><dt><a href="lenguaje.html">El lenguaje en una página</a></dt><dd>Tipos, memoria, bucles y contratos, con un ejemplo de cada uno.</dd></div><div><dt><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargar OSIR 1.0.0</a></dt><dd>Paquetes para macOS y Linux.</dd></div><div><dt><a href="ejecutar.html">osirc run</a></dt><dd>Ejecutar una función o un programa sin esperar a compilarlo.</dd></div></dl></section><section class="grupo"><h2>Modelos de lenguaje</h2><dl><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></dt><dd>Instalar, ejecutar y servir modelos: opciones, formatos y medidas.</dd></div></dl></section><section class="grupo"><h2>Lenguaje</h2><dl><div><dt><a href="v1.html">Qué garantiza v1</a></dt><dd>Qué es estable en la versión 1 y cómo evoluciona.</dd></div><div><dt><a href="tipos.html">Tipos, regiones y efectos</a></dt><dd>Las reglas del verificador: tokens, bucles, contratos y llamadas.</dd></div><div><dt><a href="numeros.html">Semántica numérica</a></dt><dd>Desbordamientos, IEEE 754, reassoc, conversiones y f16.</dd></div><div><dt><a href="errores.html">Códigos de error</a></dt><dd>Cada diagnóstico del verificador, su causa y cómo se arregla.</dd></div><div><dt><a href="certificados.html">Certificados</a></dt><dd>Cómo se demuestran contract&lt;proven&gt; y alt.</dd></div><div><dt><a href="variantes.html">Variantes según la máquina</a></dt><dd>Dos algoritmos y una condición para elegir.</dd></div><div><dt><a href="cantidades.html">Cantidades con unidades</a></dt><dd>Comprobar que no se suman pedidos con euros.</dd></div><div><dt><a href="gramatica.html">Gramática</a></dt><dd>La sintaxis completa en EBNF.</dd></div></dl></section><section class="grupo"><h2>Optimizar</h2><dl><div><dt><a href="consejos.html">Consejos (advise)</a></dt><dd>Qué detecta osirc advise y qué recomienda.</dd></div><div><dt><a href="tensores.html">Tensores y grafos</a></dt><dd>Contracciones, formatos de pesos y demanda de filas.</dd></div><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></dt><dd>schedule, leyes, estrategias, reutilización y calibración.</dd></div><div><dt><a href="escenarios.html">Escenarios de despliegue</a></dt><dd>Un programa compilado para varios tamaños y máquinas.</dd></div><div><dt><a href="tabla.html">Tabla de decisiones</a></dt><dd>Umbrales que se cambian al ejecutar, sin recompilar.</dd></div><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></dt><dd>Qué línea gasta el tiempo, cuántas veces pasa por ella y si otra versión gana.</dd></div><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></dt><dd>Configurar el servidor MCP del compilador.</dd></div></dl></section><section class="grupo"><h2>Programas y despliegue</h2><dl><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></dt><dd>Ficheros, consola, sockets y reloj desde OSIR.</dd></div><div><dt><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></dt><dd>El formato osir.json y osirc install.</dd></div></dl></section></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

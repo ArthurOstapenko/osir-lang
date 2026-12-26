@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>osirc run · OSIR</title>
+<meta content="Ejecutar una función o un programa sin esperar a compilarlo." name="description"/>
+<link href="ejecutar.html" hreflang="es" rel="alternate"/>
+<link href="../en/docs/run.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a href="../tutoriales/index.html">Tutoriales</a>
+<a aria-current="true" href="index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="ejecutar.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/docs/run.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentación</a> <span aria-hidden="true">/</span> Empezar</p><h1>osirc run</h1><p class="entrada">Ejecutar una función o un programa sin esperar a compilarlo.</p></div></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral" id="indice"><h2>Empezar</h2><ul><li><a href="lenguaje.html">El lenguaje en una página</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a></li><li><a aria-current="page" href="ejecutar.html">osirc run</a></li></ul><h2>Modelos de lenguaje</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Motor LLM</a></li></ul><h2>Lenguaje</h2><ul><li><a href="v1.html">Qué garantiza v1</a></li><li><a href="tipos.html">Tipos, regiones y efectos</a></li><li><a href="numeros.html">Semántica numérica</a></li><li><a href="errores.html">Códigos de error</a></li><li><a href="certificados.html">Certificados</a></li><li><a href="variantes.html">Variantes según la máquina</a></li><li><a href="cantidades.html">Cantidades con unidades</a></li><li><a href="gramatica.html">Gramática</a></li></ul><h2>Optimizar</h2><ul><li><a href="consejos.html">Consejos (advise)</a></li><li><a href="tensores.html">Tensores y grafos</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recetas</a></li><li><a href="escenarios.html">Escenarios de despliegue</a></li><li><a href="tabla.html">Tabla de decisiones</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Ver un programa en marcha</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Depurar con un agente</a></li></ul><h2>Programas y despliegue</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Entrada y salida</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Paquetes</a></li></ul></nav><article><p class="titulo-original"><code>osirc run</code>: ejecutar sin esperar a compilar</p><p><code>osirc run</code> interpreta una función de un módulo y, si el trabajo dura, pasa solo a código
+nativo. Un programa con <code>main</code> empieza interpretado y se compila mientras tanto (§5). Lo que el
+intérprete no admite se compila la primera vez y se guarda (§6). Sirve para probar un programa al momento o para ejecutarlo donde no hay compilador.
+Es una opción aparte: la forma normal de usar OSIR sigue siendo <code>build-lib</code> y <code>build-exe</code>.</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="s">'--args=x=[7,8]'</span> examples/rolling_hash.osir
+<span class="f">osirc</span> run <span class="s">'--args=query=[1,2,3],db=@db.bin,scores=zeros:2,dim=3'</span> <span class="t">--out</span>=scores=scores.bin examples/vector_search.osir
+<span class="f">osirc</span> run <span class="t">--explain</span> examples/vector_search.osir</code></pre></figure>
+<p>Las comillas hacen falta en zsh, que da otro sentido a los corchetes. Un programa con <code>main</code> se
+ejecuta entero, con su entrada, su salida y sus argumentos. Si usa una biblioteca, se le da con
+<code>--recipes</code>, sin la línea <code>module</code>:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">tail</span> <span class="t">-n</span> +2 lib/texto/texto.osir &gt; build/texto.osir
+<span class="f">printf</span> <span class="s">'1 2 3'</span> | <span class="f">osirc</span> run <span class="t">--recipes</span>=build/texto.osir examples/consola/suma.osir
+<span class="f">osirc</span> run <span class="t">--recipes</span>=build/texto.osir examples/consola/numeros.osir -- 5</code></pre></figure>
+<h2 id="1-opciones">1. Opciones<a aria-label="Enlace a esta sección" class="ancla" href="#1-opciones">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Opción</th><th>Qué hace</th></tr></thead><tbody>
+<tr><td><code>--function=NOMBRE</code></td><td>Función que se ejecuta. Sobra si el módulo solo tiene una o si es <code>main</code>.</td></tr>
+<tr><td><code>--args=NOMBRE=VALOR,...</code></td><td>Un valor por parámetro. Los tokens (<code>st</code>, <code>eff</code>) y <code>unit</code> no se dan.</td></tr>
+<tr><td><code>--out=NOMBRE=FICHERO,...</code></td><td>Guarda los slices que escribe la función.</td></tr>
+<tr><td><code>--repeat=N</code></td><td>Ejecuta N veces, cada una con los argumentos originales, y muestra la mediana y el p95.</td></tr>
+<tr><td><code>--native=auto|off|only</code></td><td>Pasa a nativo si el trabajo dura (por defecto), interpreta siempre, o compila primero y ejecuta solo en nativo.</td></tr>
+<tr><td><code>--explain</code></td><td>No ejecuta: dice cómo iría cada bucle y por qué.</td></tr>
+<tr><td><code>--recipes</code>, <code>--units</code></td><td>Como en las demás órdenes.</td></tr>
+<tr><td><code>-- ARGUMENTOS</code></td><td>Los argumentos de un programa con <code>main</code>. Van al final.</td></tr></tbody></table></div>
+<p>Un escalar se escribe como número, <code>true</code> o <code>false</code>. Un slice, como <code>[v1,v2,...]</code>, <code>zeros:N</code> o
+<code>@FICHERO</code>, con los elementos seguidos en binario y en little-endian. Un <code>bool</code> ocupa un byte,
+0 o 1. La ruta no puede llevar comas. Un fichero se lee directamente en la memoria del slice.
+También vale una tubería, como <code>@/dev/stdin</code>.</p>
+<p>Escribe en stdout los valores devueltos y el principio de cada slice que la función puede
+escribir. Sale con 1 si el programa no verifica, si no se puede ejecutar de ninguna forma o si la
+ejecución se para, y con 2 si los argumentos no son los de la función. Un programa con <code>main</code>
+sale con su propio código.</p>
+<h2 id="2-semántica">2. Semántica<a aria-label="Enlace a esta sección" class="ancla" href="#2-semántica">#</a></h2>
+<p>La de la <a href="numeros.html">semántica numérica</a>, como el código nativo y como <code>osir-eval</code>,
+el intérprete de referencia:</p>
+<ul>
+<li>Los enteros, <code>ieee754</code> y las conversiones dan los mismos bits. El contenido de un NaN no es
+observable.</li>
+<li>Solo donde el tipo dice <code>reassoc</code> o <code>approx</code>, una reducción suma en otro orden y con FMA. El
+nativo puede elegir otro orden que el intérprete, así que en esos tipos los últimos bits
+pueden cambiar según cuál acabe antes. Con <code>--native=off</code> o <code>--native=only</code> no cambian.</li>
+<li>Se para donde el código nativo atrapa: índices, desbordamientos con <code>trap</code>, divisiones entre
+cero, conversiones que no caben y <code>where len(..)</code> que no se cumplen. Al pararse, el contenido
+de los slices que escribía no significa nada.</li>
+<li>Usa un solo hilo. Las pistas y <code>schedule</code> no cambian nada.</li></ul>
+<h2 id="3-cómo-ejecuta-cada-bucle">3. Cómo ejecuta cada bucle<a aria-label="Enlace a esta sección" class="ancla" href="#3-cómo-ejecuta-cada-bucle">#</a></h2>
+<p>El módulo verificado se traduce a un bytecode de registros. Las funciones llamadas se expanden
+en el sitio. Después, cada bucle va de una de estas dos formas:</p>
+<ul>
+<li><strong>Por bloques.</strong> Cada operación del cuerpo se hace sobre 256 vueltas seguidas con una función
+ya compilada y vectorizada. Así van <code>par_for</code>, <code>par_map</code>, <code>par_map_reduce</code> y <code>fold</code>, si su
+cuerpo es una lista de operaciones y <code>gamma</code>, sin otros bucles ni escrituras. Lo que no cambia
+entre vueltas y no puede atrapar se calcula antes. Un índice <code>base + %i</code> se lee sin copiar.
+De un <code>gamma</code> se hacen las dos ramas y después se elige el valor de cada vuelta. Una rama en la
+que no entra ninguna vuelta del bloque se salta. Una lectura fuera del slice o una división entre
+cero solo paran el programa si la vuelta entra en esa rama. Con menos de 10 vueltas, un cuerpo
+con <code>gamma</code> va vuelta a vuelta, porque entrar en un bloque cuesta más que hacerlas.</li>
+<li><strong>Vuelta a vuelta.</strong> El bytecode recorre el cuerpo instrucción a instrucción. Así van
+<code>theta_seq</code>, <code>theta_while</code>, <code>par_compact</code> y los bloques de un <code>par_blocks</code>, y los bucles anteriores cuando su cuerpo no
+permite los bloques. Los bucles interiores sí pueden ir por bloques. Leer o escribir un <code>u64</code>
+byte a byte, como hace <code>lib/texto</code>, va en una sola instrucción.</li></ul>
+<p>La elección es automática y no cambia el resultado. <code>--explain</code> la enseña. Las medidas de los <code>gamma</code>
+por bloques están en
+<code>benchmarks/results/2026-12-24-run-gamma.md</code>.</p>
+<h2 id="4-paso-a-código-nativo">4. Paso a código nativo<a aria-label="Enlace a esta sección" class="ancla" href="#4-paso-a-código-nativo">#</a></h2>
+<p>A los 10 ms de trabajo, contando todas las repeticiones, un hilo aparte lanza este mismo <code>osirc</code>
+en otro proceso, que compila el programa para un hilo de CPU. El intérprete sigue mientras
+tanto. Cuando lo compilado está cargado, el nativo empieza la llamada de nuevo desde los
+argumentos originales y vale el que acabe antes. Las repeticiones siguientes van ya en nativo,
+y <code>--repeat</code> dice cuántas han sido.</p>
+<p>Se compila como en <code>build-lib</code>, con las mismas órdenes por separado:</p>
+<ul>
+<li><code>emit-llvm</code> y <code>emit-bindings</code> a la vez, y después <code>clang -c</code>, con las opciones de <code>build-lib</code>. El
+objeto es el mismo, byte a byte.</li>
+<li>Solo entran las funciones a las que llega la que se ejecuta, o el <code>main</code>. Lo que no es una función,
+como una política o una plantilla, se queda, con lo que nombra.</li>
+<li>En macOS con ARM64 el objeto no se enlaza: <code>osirc</code> lo carga en memoria <code>MAP_JIT</code>, como el JIT de
+otros lenguajes. macOS revisa cada biblioteca nueva la primera vez que se abre, y eso tarda unos
+160 ms, más que compilarla. En lo demás se enlaza y se abre con <code>dlopen</code>.</li>
+<li>El <code>runtime/osir_io.c</code> no se vuelve a compilar: se usa el que <code>osirc</code> ya lleva para el intérprete, que
+se compiló con él.</li>
+<li>Si el objeto lleva algo que no se sabe cargar (variables por hilo, inicializadores o símbolos que
+no son del sistema), se enlaza. Si necesita el runtime de hilos o falla algún paso, lo hace
+<code>build-lib</code> entero.</li></ul>
+<p>Además:</p>
+<ul>
+<li>Si el intérprete acaba antes, <code>run</code> devuelve el control y la compilación termina por su
+cuenta, para que la próxima ejecución la encuentre hecha. Suele tardar unas décimas de segundo.
+Si pasa de 60 segundos, se corta. Si la ha enlazado, la carga una vez, para que macOS la
+revise ya, con un máximo de 10 segundos. Como mucho quedan dos a la vez: las demás se paran al acabar
+<code>run</code>, y también cuando no se va a guardar la biblioteca.</li>
+<li>Con Ctrl-C se paran <code>osirc</code> y <code>clang</code>, salvo en un programa que se está interpretando (§5), y se borran sus ficheros temporales. Todos van a la
+carpeta de esa compilación, también los que crea <code>clang</code> por su cuenta.</li>
+<li>Si el código nativo atrapa, el motivo lo da el intérprete.</li>
+<li>Si no se puede compilar, <code>run</code> sigue interpretando sin decir nada. <code>--native=only</code> dice por
+qué. Pasa si no hay <code>clang</code>, si la función devuelve más de un valor o si algo del módulo solo
+lo admite el intérprete.</li>
+<li>Los slices que la función escribe se copian una vez más. Los que solo lee se comparten.</li>
+<li>La biblioteca se guarda y las ejecuciones siguientes del mismo programa la cargan al
+empezar, sin esperar a los 10 ms ni llamar a <code>clang</code>.</li>
+<li>Está hecho para macOS y Linux, con ARM64 y x86-64. En lo demás, <code>run</code> solo interpreta.
+Está probado en ARM64, en macOS y en Linux, y en x86-64 en Linux.</li></ul>
+<p>Las bibliotecas van a <code>~/Library/Caches/osirc/run</code> en macOS y a <code>~/.cache/osirc/run</code> en Linux.
+<code>OSIRC_RUN_CACHE=DIR</code> cambia la carpeta y <code>OSIRC_RUN_CACHE=0</code> no guarda nada.</p>
+<ul>
+<li>Se vuelve a compilar si cambia el programa, las recetas, <code>osirc</code>, <code>clang</code>, la CPU o una
+variable <code>OSIR*</code>. Los argumentos no cuentan. Cada función del módulo que se ejecuta se guarda aparte.</li>
+<li>Se guardan la biblioteca, su cabecera y una suma de comprobación, no el fuente. Si la suma no
+cuadra, se descarta sin cargarla.</li>
+<li>La carpeta solo se usa si es de quien ejecuta y nadie más puede escribir en ella.</li>
+<li>Al guardar una se borran las que llevan 30 días sin usarse y, si entre todas pasan de
+256 MiB, las más antiguas.</li>
+<li>Un programa que siempre acaba antes de los 10 ms no se compila. Ejecutarlo una vez con
+<code>--native=only</code> deja su biblioteca guardada.</li></ul>
+<h2 id="5-programas">5. Programas<a aria-label="Enlace a esta sección" class="ancla" href="#5-programas">#</a></h2>
+<p>Un programa es una función <code>main</code> con la firma de <code>build-exe</code> (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md"><code>io.md</code></a> §1). <code>argv[0]</code> es
+la ruta del fichero <code>.osir</code>. No admite <code>--args</code>, <code>--out</code> ni <code>--repeat</code>, y sale con el código de
+<code>main</code>.</p>
+<p><strong>La primera vez</strong> no espera a <code>clang</code>. El intérprete ejecuta <code>main</code> y hace la entrada y salida con
+el mismo <code>runtime/osir_io.c</code> que un programa compilado. Mientras, se compila aparte el programa
+entero. <code>main</code> no se puede repetir, porque ya habría leído y escrito, así que se cambian por las
+compiladas las funciones a las que llama:</p>
+<ul>
+<li>Se cambia una función si tiene algún bucle y no usa <code>io.*</code>, ni ella ni las que llama. El
+resto se interpreta hasta el final.</li>
+<li>Si lo compilado llega a mitad de una de esas funciones, los slices que puede escribir vuelven a
+como estaban y se llama a la compilada desde el principio. Para eso se copian antes, hasta
+64 MiB en total. A partir de ahí espera a lo compilado.</li>
+<li><strong>Las de <code>--recipes</code> se compilan una vez para todos.</strong> Se guardan aparte, y otro programa con las
+mismas recetas las usa ya compiladas desde el principio. El programa se compila sin las
+funciones de las recetas que nadie nombra, para acabar antes.</li>
+<li><strong>Las ya compiladas no se vuelven a comprobar.</strong> Pasaron todas las comprobaciones con el mismo
+texto y el mismo <code>osirc</code>, y comprobar una llamada solo pide la firma
+(<a href="tipos.html"><code>type-and-effect-rules.md</code></a> §5). Por eso <code>run</code> lee sus firmas y no
+sus cuerpos. El programa sí se comprueba entero, y otra vez al compilarlo. Se hace por el camino
+completo, con los mismos mensajes, si hay algún error, si el programa tiene algo más que
+funciones, si repite un nombre de las recetas, si las recetas declaran <code>type</code> o <code>foreign</code>, o con
+otras opciones que <code>--recipes</code>, <code>--native=auto</code>, <code>--explain</code> y <code>--time-passes</code>. Las funciones de
+las recetas que usan <code>io.*</code> van siempre con su cuerpo.</li>
+<li>Si <code>main</code>, o una función con <code>io.*</code>, tiene un bucle propio que no hace <code>io.*</code> en cada vuelta y da
+más de 4096, o no se sabe cuántas, el programa se compila antes de empezar: ese bucle no se
+podría cambiar. Pasarlo a una función evita la espera.</li>
+<li>También se compila antes si no se va a guardar, con <code>OSIRC_RUN_CACHE=0</code>, y con <code>--native=only</code>.
+<code>--native=off</code> lo interpreta entero, y también se interpreta entero si no se puede compilar.</li></ul>
+<p><code>--explain</code> dice cuál de los dos caminos sigue, qué funciones faltan por compilar y cuáles no se han
+vuelto a comprobar.</p>
+<p><strong>Las siguientes veces</strong> carga el programa ya compilado y llama a su <code>main</code>, sin analizar el
+fuente. La clave es el texto del programa, así que ya pasó todas las comprobaciones.</p>
+<p>Las señales, la entrada y la salida son las de un programa normal. Con Ctrl-C acaba en el acto, y lo
+que se estuviera compilando termina por su cuenta (§4). Si se para, acaba con la misma
+señal que el ejecutable de <code>build-exe</code>. Interpretado, dice además por qué. En los tipos <code>reassoc</code> y
+<code>approx</code>, los últimos bits pueden cambiar entre la primera vez y las siguientes (§2).</p>
+<h2 id="6-lo-que-el-intérprete-no-admite">6. Lo que el intérprete no admite<a aria-label="Enlace a esta sección" class="ancla" href="#6-lo-que-el-intérprete-no-admite">#</a></h2>
+<p>El intérprete no admite las funciones que usan:</p>
+<ul>
+<li><code>f16</code>, enteros de 128 bits o registros;</li>
+<li>funciones externas o los intrínsecos <code>osir.*</code>;</li>
+<li><code>variant</code>, que elige según la máquina, y las consultas <code>env.*</code>;</li>
+<li>operaciones atómicas, slices comprimidos y <code>theta_seq</code> con <code>spans</code>;</li>
+<li>recursión;</li>
+<li><code>io.*</code>, si se da por <code>--function</code>. En un programa con <code>main</code> sí las admite, salvo <code>io.stream</code> e
+<code>io.read_at</code>: con ellas se compila antes el programa entero.</li></ul>
+<p><code>run</code> las compila sin esperar a los 10 ms, guarda la biblioteca como en el §4 y las ejecuta solo
+en nativo. La primera vez se espera a <code>clang</code>. <code>--native=off</code> las rechaza con el nombre de lo que
+falta, y <code>--explain</code> también lo dice.</p>
+<ul>
+<li>La función se ejecuta una sola vez por repetición, así que su entrada y salida no se duplica.</li>
+<li>Lo que deje pendiente con <code>io.post</code> sale antes que los resultados.</li>
+<li>Si atrapa, no se sabe en qué comprobación: el intérprete no puede repetirla.</li></ul>
+<p>Límites:</p>
+<ul>
+<li>Los parámetros y lo que devuelve la función tienen que ser de los tipos que admite el
+intérprete. Tampoco puede devolver un slice. Lo que no se interpreta, además, solo puede
+devolver un valor.</li>
+<li>El <code>osirc</code> compilado donde no hay un compilador de C, o para otra máquina, no interpreta
+<code>io.*</code>: compila antes los programas.</li></ul>
+<p>Pendiente: usar varios hilos y una pista con la que el autor fije el modo de un bucle. Las medidas están en
+<code>benchmarks/results/2026-12-23-osirc-run.md</code> y, las
+de los programas, en
+<code>benchmarks/results/2026-12-23-run-biblioteca.md</code>;
+la comparación con otros lenguajes en diez programas, en
+<code>benchmarks/results/2026-12-24-run-variados.md</code>.</p>
+<h2 id="7-separación-de-la-compilación">7. Separación de la compilación<a aria-label="Enlace a esta sección" class="ancla" href="#7-separación-de-la-compilación">#</a></h2>
+<p>El intérprete está en <code>crates/osir-run</code>, que solo depende de <code>osir-core</code> y lleva dentro
+<code>runtime/osir_io.c</code>, sin cambios. Lo usa únicamente
+<code>crates/osirc/src/correr.rs</code>, y solo con la orden <code>run</code>. El paso a nativo lanza las órdenes
+normales de <code>osirc</code> en otros procesos y no usa por dentro nada que genere código. Ninguna caja que analiza,
+optimiza o genera código depende de <code>osir-run</code>. Lo comprueba <code>crates/osirc/tests/run.rs</code>.
+<code>benchmarks/run/identico.py BASE CANDIDATO</code> compara byte a byte lo que generan dos <code>osirc</code>.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#1-opciones">1. Opciones</a></li><li class="n2"><a href="#2-semántica">2. Semántica</a></li><li class="n2"><a href="#3-cómo-ejecuta-cada-bucle">3. Cómo ejecuta cada bucle</a></li><li class="n2"><a href="#4-paso-a-código-nativo">4. Paso a código nativo</a></li><li class="n2"><a href="#5-programas">5. Programas</a></li><li class="n2"><a href="#6-lo-que-el-intérprete-no-admite">6. Lo que el intérprete no admite</a></li><li class="n2"><a href="#7-separación-de-la-compilación">7. Separación de la compilación</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

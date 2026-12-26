@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Variants per machine · OSIR</title>
+<meta content="Two algorithms and a condition to choose between them." name="description"/>
+<link href="../../docs/variantes.html" hreflang="es" rel="alternate"/>
+<link href="variants.html" hreflang="en" rel="alternate"/>
+<link href="../../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../../" defer="" src="../../sitio.js"></script>
+</head>
+<body class="">
+<a class="saltar" href="#contenido">Skip to content</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menu" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Main" id="principal">
+<a href="../llm-engine.html">LLM engine</a>
+<a href="../index.html#p2p">Training</a>
+<a href="../tutorials/index.html">Tutorials</a>
+<a aria-current="true" href="index.html">Documentation</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Search" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Search</span> <kbd>/</kbd>
+</button>
+<button aria-label="Switch theme" class="tema" title="Switch theme" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Language" class="idiomas"><a href="../../docs/variantes.html" hreflang="es" lang="es" title="Español">ES</a><a aria-current="true" href="variants.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja"><div><p class="camino"><a href="index.html">Documentation</a> <span aria-hidden="true">/</span> Language</p><h1>Variants per machine</h1><p class="entrada">Two algorithms and a condition to choose between them.</p></div></div>
+<div class="marco"><nav aria-label="Sections" class="lateral" id="indice"><h2>Start here</h2><ul><li><a href="language.html">The language on one page</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a></li><li><a href="run.html">osirc run</a></li></ul><h2>Language models</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">LLM engine</a></li></ul><h2>Language</h2><ul><li><a href="v1.html">What v1 guarantees</a></li><li><a href="types.html">Types, regions and effects</a></li><li><a href="numerics.html">Numeric semantics</a></li><li><a href="errors.html">Error codes</a></li><li><a href="certificates.html">Certificates</a></li><li><a aria-current="page" href="variants.html">Variants per machine</a></li><li><a href="quantities.html">Quantities with units</a></li><li><a href="grammar.html">Grammar</a></li></ul><h2>Optimize</h2><ul><li><a href="advice.html">Advice (advise)</a></li><li><a href="tensors.html">Tensors and graphs</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/recipes.md">Recipes</a></li><li><a href="scenarios.html">Deployment scenarios</a></li><li><a href="decision-table.html">Decision table</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/observe.md">Watching a program run</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/docs/46-depurar-con-mcp.md">Debugging with an agent</a></li></ul><h2>Programs and deployment</h2><ul><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/io.md">Input and output</a></li><li><a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/spec/paquetes.md">Packages</a></li></ul></nav><article><p class="titulo-original">Author's variants by machine (<code>variant</code>)</p><p>Roadmap, item 12. With <code>variant</code> the author writes several versions of a piece of a program and says when each one is best. The condition can look at the machine it runs on (<code>env.*</code>) and, with <code>select = per_call</code>, also at the sizes of the call.</p>
+<p>Unlike <code>alt</code>, the branches <strong>do not have to give the same result</strong>. For example:</p>
+<ul>
+<li>an algorithm that loads everything into memory;</li>
+<li>another that works in blocks when little memory is left;</li>
+<li>another designed for many threads.</li></ul>
+<p>Choosing is the author's decision and the compiler does not argue with it. Whoever does not use <code>variant</code> pays nothing: without the node, the IR is the usual one, byte for byte.</p>
+<h2 id="sintaxis">Syntax<a aria-label="Link to this section" class="ancla" href="#sintaxis">#</a></h2>
+<figure class="codigo"><pre tabindex="0"><code>(%a, %b) = variant(when env.mem_available &gt;= 1000000000:u64&lt;wrap&gt; =&gt; {
+    ... all in memory ...
+    yield (%a0, %b0)
+  }, when (env.cpu_threads &gt;= 8:u64&lt;wrap&gt; &amp; %n &gt; 100000:u64&lt;wrap&gt;) =&gt; {
+    ... in blocks, work split ...
+    yield (%a1, %b1)
+  }, else =&gt; {
+    ... in blocks, one thread ...
+    yield (%a2, %b2)
+  } | select = per_call)</code></pre></figure>
+<ul>
+<li>There can be one or more <code>when &lt;condition&gt; =&gt; { ... }</code> branches. The <code>else =&gt; { ... }</code> branch is mandatory and goes last.</li>
+<li>The branches are numbered from 0 in order; <code>else</code> is the last.</li>
+<li>The branch of the <strong>first</strong> condition that holds is executed, or <code>else</code> if none holds. The conditions are evaluated in order and those after the chosen one are not evaluated.</li>
+<li><code>select = once</code>: the choice is made on the first execution of the site and that branch serves for the rest of the process, even if the machine changes.</li>
+<li><code>select = per_call</code>: the choice is made on each execution.</li></ul>
+<p>Grammar in <a href="grammar.html">grammar.ebnf</a> (<code>variant_expr</code>, <code>env_query</code>).</p>
+<h2 id="qué-puede-mirar-una-condición">What a condition can look at<a aria-label="Link to this section" class="ancla" href="#qué-puede-mirar-una-condición">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Operand</th><th style="text-align:center"><code>once</code></th><th style="text-align:center"><code>per_call</code></th></tr></thead><tbody>
+<tr><td><code>env.mem_available</code>: memory that can be used right now, in bytes</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.mem_total</code>: total memory, in bytes</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.cpu_threads</code>: available CPU threads</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.cache_l2_bytes</code>: L2 cache, in bytes</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.gpu</code> is 1 if the provider can open the device and 0 otherwise</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.gpu_memory_bytes</code> is the total GPU memory budget</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.gpu_free_bytes</code> is the budget available at the time of the query</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td><code>env.gpu_unified</code> is 1 if the provider confirms unified memory</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td>integer constants</td><td style="text-align:center">yes</td><td style="text-align:center">yes</td></tr>
+<tr><td>sizes (<code>slice.len</code> and what is computed from them) and integer parameters</td><td style="text-align:center">no (E510)</td><td style="text-align:center">yes</td></tr>
+<tr><td>memory, floats, primitive tests (<code>f64.is_finite</code>...)</td><td style="text-align:center">no (E510)</td><td style="text-align:center">no (E510)</td></tr></tbody></table></div>
+<p>Notes on these operands:</p>
+<ul>
+<li>The conditions combine comparisons with <code>&amp;</code>, <code>|</code>, <code>!</code> and parentheses.</li>
+<li>The <code>env.*</code> queries are <code>u64&lt;wrap&gt;</code>: they are compared with <code>u64</code> constants, and the verifier checks the types as in any comparison.</li>
+<li>A size with <code>once</code> is an error because it would only be looked at on the first call.</li>
+<li>If the function has a parameter or a value called <code>env</code>, <code>env.x</code> is that value and not the machine; the verifier rejects it in the condition.</li></ul>
+<h2 id="reglas-del-verificador">Verifier rules<a aria-label="Link to this section" class="ancla" href="#reglas-del-verificador">#</a></h2>
+<ul>
+<li><strong>E509.</strong> A <code>variant</code> cannot go inside a loop (<code>par_map</code>, <code>par_for</code>, <code>par_map_reduce</code>, <code>par_compact</code>, <code>fold</code>, <code>theta_seq</code>, <code>theta_while</code>): the condition would be evaluated per element. The choice is made outside the loop; the branches can contain loops.</li>
+<li><strong>E510.</strong> A condition reads something that is not in the table above.</li>
+<li><strong>E502.</strong> The branches, <code>else</code> included, have to return the same types and leave the same linear tokens, as in <code>gamma</code> and <code>alt</code>.</li></ul>
+<h2 id="de-dónde-salen-los-valores-de-env">Where the <code>env.*</code> values come from<a aria-label="Link to this section" class="ancla" href="#de-dónde-salen-los-valores-de-env">#</a></h2>
+<p>In the binary, <code>osir_rt_env(consulta)</code> of the runtime. In order of priority:</p>
+<ol>
+<li>What the application sets with <code>osir_rt_env_fijar(consulta, valor)</code>, its "budget". For example, a server that reserves half the memory for something else. <code>UINT64_MAX</code> removes the set value.</li>
+<li>The environment variable <code>OSIR_ENV_&lt;QUERY&gt;</code>: <code>OSIR_ENV_MEM_AVAILABLE</code>, <code>OSIR_ENV_MEM_TOTAL</code>, <code>OSIR_ENV_CPU_THREADS</code>, <code>OSIR_ENV_CACHE_L2_BYTES</code>, <code>OSIR_ENV_GPU</code>, <code>OSIR_ENV_GPU_MEMORY_BYTES</code>, <code>OSIR_ENV_GPU_FREE_BYTES</code> and <code>OSIR_ENV_GPU_UNIFIED</code>.</li>
+<li>The system:
+<ul>
+<li>macOS: <code>host_statistics64</code> (free, inactive and purgeable memory), <code>hw.memsize</code>, the online threads and <code>hw.perflevel0.l2cachesize</code> (or <code>hw.l2cachesize</code>).</li>
+<li>Linux: <code>MemAvailable</code> and <code>MemTotal</code> from <code>/proc/meminfo</code>, clipped by cgroup v2 (<code>memory.max</code> minus <code>memory.current</code>); the online threads, clipped by <code>cpu.max</code>; and <code>_SC_LEVEL2_CACHE_SIZE</code>.</li></ul>
+<p>Whatever cannot be read is 0.</p></li></ol>
+<p>The environment variables and the queries that do not change are read once per process. <code>mem_available</code> is requested from the system at most every 10 ms: requesting it costs on the order of a microsecond.</p>
+<p>With <code>build-lib --target=auto</code>, Metal uses the recommended working set size and subtracts the process's allocations to estimate the available memory. CUDA uses the total and the free bytes of the device and leaves unified memory at zero. The CPU path without a provider gives zero in the four queries unless they are set explicitly. The free bytes query is updated when evaluated. A <code>once</code> branch keeps the first decision even if the budget changes later.</p>
+<p>The <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/optim/gpu_variant.osir">GPU selection example</a> queries the four properties. The host selects the branch according to the <code>variant</code> contract. Each loop of the chosen branch is still subject to the dispatch and CPU repetition rules. <code>emit-gpu --target=metal</code> emits the kernels of all the branches and identifies the node of each one in <code>MetalKernel</code>.</p>
+<p>In the interpreter (<code>osir_eval::variants</code>):</p>
+<ul>
+<li>The values come from <code>set_machine_env</code> and <code>set_gpu_env</code> (codes 4 to 7 in order) or, if not set, from the same <code>OSIR_ENV_*</code> variables.</li>
+<li>If there are no variables either, <code>cpu_threads</code> is the machine's threads and the other queries are 0.</li></ul>
+<h2 id="abi">ABI<a aria-label="Link to this section" class="ancla" href="#abi">#</a></h2>
+<p>Each site has two global variables of the module:</p>
+<ul>
+<li><code>@osir_var.&lt;function&gt;.&lt;site&gt;.elegida</code>: the branch of the last execution, or −1 if there is none yet.</li>
+<li><code>@osir_var.&lt;function&gt;.&lt;site&gt;.forzada</code>: −1 if there is no forced branch.</li></ul>
+<p>The code reads and writes them with unordered atomic operations, so they can be changed while the program is running and with several threads. The sites are numbered:</p>
+<ul>
+<li>Within a function, in preorder (<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/crates/osir-core/src/facts.rs"><code>osir_core::variant_sites</code></a>).</li>
+<li>In the ABI, by functions in module order. <code>osirc plan</code> lists them.</li></ul>
+<figure class="codigo" data-lenguaje="c"><pre tabindex="0"><code><span class="k">int64_t</span> osir_variante_elegida_&lt;module&gt;(<span class="k">int64_t</span> sitio);            <span class="c">// -1 none yet, -2 no such site</span>
+<span class="k">int64_t</span> osir_variante_forzar_&lt;module&gt;(<span class="k">int64_t</span> sitio, <span class="k">int64_t</span> rama); <span class="c">// -1 removes; 0 ok, -1 wrong</span>
+<span class="c">// 0 mem_available, 1 mem_total, 2 cpu_threads, 3 cache_l2_bytes,</span>
+<span class="c">// 4 gpu, 5 gpu_memory_bytes, 6 gpu_free_bytes, 7 gpu_unified</span>
+<span class="k">uint64_t</span> <span class="f">osir_rt_env</span>(<span class="k">int32_t</span> consulta);
+<span class="k">void</span> <span class="f">osir_rt_env_fijar</span>(<span class="k">int32_t</span> consulta, <span class="k">uint64_t</span> valor);</code></pre></figure>
+<p><code>emit-bindings --lang=c</code> declares these functions if the module has any <code>variant</code>.</p>
+<p>Forcing a branch:</p>
+<ul>
+<li>overrides the condition from the next execution on;</li>
+<li>leaves that branch as chosen, so that a <code>once</code> keeps it when the forcing is removed;</li>
+<li>with a branch or a site that does not exist returns −1 and changes nothing.</li></ul>
+<h2 id="elegir-al-compilar">Choosing at compile time<a aria-label="Link to this section" class="ancla" href="#elegir-al-compilar">#</a></h2>
+<p><code>--variant=function:branch[,function:branch...]</code> (<code>plan</code>, <code>emit-llvm</code>, <code>build-lib</code>, <code>emit-bindings</code>) leaves in each <code>variant</code> of that function only the requested branch. No variables or checks remain, the code is that of a function written with only that branch and the site leaves the ABI. It is the way to pay nothing when the target machine is known at compile time.</p>
+<p>On CPU, the <code>once</code> selector includes the pending state as another case
+of the jump. The first execution resolves the conditions with the environment
+in force at that moment. Values can be set after loading the library
+and before calling the function. In <code>per_call</code>, the runtime keeps the stable
+value of <code>env.cpu_threads</code> and first checks whether an override is active.
+Budget changes and the last chosen branch remain observable.</p>
+<h2 id="coste">Cost<a aria-label="Link to this section" class="ancla" href="#coste">#</a></h2>
+<p>Measured in docs/07 §5.31:</p>
+<ul>
+<li>With <code>once</code>, once the branch is chosen, each call reads the variable of the chosen branch, compares it and jumps. That is about 0.5–1.5 fixed ns per call.</li>
+<li>With <code>per_call</code>, the forced variable plus the conditions. An <code>env.*</code> query is a call to the runtime: about 4 ns, and about 15 ns with <code>mem_available</code>, which reads a clock.</li></ul>
+<h2 id="lo-que-falta">What is missing<a aria-label="Link to this section" class="ancla" href="#lo-que-falta">#</a></h2>
+<ul>
+<li>The per-shape versions of <code>tune-cpu</code> and <code>hint.strategy(cpu = ...)</code> are for row functions, and a function with <code>variant</code> is not one (the hint gives E104). The backend always lowers a function with <code>variant</code> through the general path, so that all its sites are in the ABI.</li></ul>
+<nav aria-label="Previous and next page" class="vecinos"><a class="anterior" href="certificates.html"><span>Previous<b>Certificates</b></span></a><a class="siguiente" href="quantities.html"><span>Next<b>Quantities with units</b></span></a></nav></article><aside class="contenido"><h2>On this page</h2><ul><li class="n2"><a href="#sintaxis">Syntax</a></li><li class="n2"><a href="#qué-puede-mirar-una-condición">What a condition can look at</a></li><li class="n2"><a href="#reglas-del-verificador">Verifier rules</a></li><li class="n2"><a href="#de-dónde-salen-los-valores-de-env">Where the env. values come from</a></li><li class="n2"><a href="#abi">ABI</a></li><li class="n2"><a href="#elegir-al-compilar">Choosing at compile time</a></li><li class="n2"><a href="#coste">Cost</a></li><li class="n2"><a href="#lo-que-falta">What is missing</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>A project by</span><img alt="Ploybot" height="70" src="../../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licenses</a></p>
+<nav aria-label="Resources"><a href="../llm-engine.html">LLM engine</a> <a href="../index.html#p2p">Training</a> <a href="../under-the-hood.html">Under the hood</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Downloads</a> <a href="errors.html">Error codes</a> <a href="https://github.com/ploybot-ai/osir-lang">Code on GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Search the documentation" class="buscador">
+<input aria-label="Search" autocomplete="off" id="busca" placeholder="Search: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>

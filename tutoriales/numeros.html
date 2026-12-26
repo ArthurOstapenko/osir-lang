@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Números y precisión · OSIR</title>
+<meta content="Qué pasa al desbordar, por qué una suma estricta no va en paralelo y cómo dar permiso para reordenarla." name="description"/>
+<link href="numeros.html" hreflang="es" rel="alternate"/>
+<link href="../en/tutorials/numbers.html" hreflang="en" rel="alternate"/>
+<link href="../icono.svg" rel="icon" type="image/svg+xml"/>
+<script>try { document.documentElement.style.colorScheme = localStorage.getItem('osir-tema') || ''; } catch {}</script>
+<link href="../estilo.css" rel="stylesheet"/>
+<script data-indice="../indice.js" data-raiz="../" defer="" src="../sitio.js"></script>
+</head>
+<body class="">
+<svg aria-hidden="true" height="0" style="position:absolute" width="0"><defs>
+<lineargradient id="marfil" x2="1" y2="1"><stop offset="0" stop-color="#fffef9"></stop><stop offset="1" stop-color="#efefe6"></stop></lineargradient>
+<lineargradient id="esmalte" x2="1" y2="1"><stop offset="0" stop-color="#ff7839"></stop><stop offset="0.5" stop-color="#ff5415"></stop><stop offset="1" stop-color="#fa4309"></stop></lineargradient>
+<lineargradient id="acero" x2="1" y2="0"><stop offset="0" stop-color="#85877e"></stop><stop offset="0.2" stop-color="#fdfbf4"></stop><stop offset="0.4" stop-color="#c1c2b9"></stop><stop offset="0.6" stop-color="#e9e9df"></stop><stop offset="0.8" stop-color="#8a8b80"></stop><stop offset="1" stop-color="#cecec3"></stop></lineargradient>
+<lineargradient id="cobre" x2="1" y2="0"><stop offset="0" stop-color="#be3002"></stop><stop offset="0.25" stop-color="#ff6933"></stop><stop offset="0.5" stop-color="#fa4b0d"></stop><stop offset="0.75" stop-color="#ad2a03"></stop><stop offset="1" stop-color="#e9420a"></stop></lineargradient>
+<lineargradient id="grafito" x2="1" y2="0"><stop offset="0" stop-color="#121310"></stop><stop offset="0.25" stop-color="#545650"></stop><stop offset="0.5" stop-color="#2a2b27"></stop><stop offset="0.75" stop-color="#151611"></stop><stop offset="1" stop-color="#30302d"></stop></lineargradient>
+<g id="pieza-tornillo"><circle cx="0" cy="0" fill="#fbfaf2" r="2.8" stroke="#22231f"></circle><path d="M-1.6 1.6 1.6 -1.6" fill="none" stroke="#22231f" stroke-width="1.5"></path></g>
+<pattern height="3" id="trama" patternunits="userSpaceOnUse" width="3"><circle cx="1.5" cy="1.5" fill="#36372fb0" r="0.82" stroke="none"></circle></pattern>
+<pattern height="7" id="rayas" patternunits="userSpaceOnUse" width="7"><path d="M-1 1 1 -1M-1 8 8 -1M6 8 8 6" fill="none" stroke="#22231f" stroke-width="3"></path></pattern>
+<pattern height="9" id="reticula" patternunits="userSpaceOnUse" width="9"><path d="M0 9V0H9" fill="none" stroke="#fff9" stroke-width="0.7"></path></pattern>
+<pattern height="18" id="papel-tecnico" patternunits="userSpaceOnUse" width="36"><path d="M0 0 36 18M0 18 36 0" fill="none" stroke="#909182" stroke-width="0.55"></path></pattern>
+<radialgradient id="halo"><stop stop-color="#fff"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialgradient>
+<mask id="vineta" maskcontentunits="objectBoundingBox"><rect fill="url(#halo)" height="1" width="1"></rect></mask>
+</defs></svg>
+<a class="saltar" href="#contenido">Ir al contenido</a>
+<header class="cabecera">
+<div class="identidad">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<span class="version">v1.0.0</span>
+</div>
+<button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
+</button>
+<nav aria-label="Principal" id="principal">
+<a href="../motor.html">Motor LLM</a>
+<a href="../index.html#p2p">Entrenar</a>
+<a aria-current="true" href="index.html">Tutoriales</a>
+<a href="../docs/index.html">Documentación</a>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a>
+<a class="repositorio" href="https://github.com/ploybot-ai/osir-lang">GitHub <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</nav>
+<button aria-label="Buscar" class="abre-buscador" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="10" cy="10" r="7"></circle><path d="m15 15 6 6"></path></svg>
+<span>Buscar</span> <kbd>/</kbd>
+</button>
+<button aria-label="Cambiar tema" class="tema" title="Cambiar tema" type="button">
+<svg aria-hidden="true" viewbox="0 0 24 24"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path></svg>
+<svg aria-hidden="true" viewbox="0 0 24 24"><circle cx="12" cy="12" r="5"></circle><path d="M12 1V4M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M4 20l2-2M18 6l2-2"></path></svg>
+</button>
+<nav aria-label="Idioma" class="idiomas"><a aria-current="true" href="numeros.html" hreflang="es" lang="es" title="Español">ES</a><a href="../en/tutorials/numbers.html" hreflang="en" lang="en" title="English">EN</a></nav>
+</header>
+<main id="contenido">
+<div class="franja con-dibujo"><div><p class="camino"><a href="index.html">Tutoriales</a> <span aria-hidden="true">/</span> Tutorial 3 de 8</p><h1>Números y precisión</h1><p class="entrada">Qué pasa al desbordar, por qué una suma estricta no va en paralelo y cómo dar permiso para reordenarla.</p></div><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="translate(0 12)"><g transform="matrix(1 .5 -1 .5 196 35)"><rect fill="url(#trama)" height="125" rx="0" stroke="none" width="86" x="-2" y="-2"></rect></g><g transform="translate(196 24)"><g transform="matrix(1 .5 0 1 -120 60)"><rect fill="#171815" height="10" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 81 40.5)"><rect fill="#282925" height="10" rx="0" stroke="#22231f" width="120" x="0" y="0"></rect><g transform="translate(12 2)"><path d="M0 0v6M4 0v6M8 0v6M12 0v6M16 0v6M20 0v6M24 0v6M28 0v6M32 0v6M36 0v6M40 0v6M44 0v6M48 0v6M52 0v6M56 0v6M60 0v6M64 0v6M68 0v6M72 0v6M76 0v6" fill="none" stroke="#22231f" stroke-width="2"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="120" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect></g></g><g transform="translate(196 17)"><g transform="matrix(1 .5 0 1 -120 60)"><rect fill="#e3e3da" height="7" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 81 40.5)"><rect fill="#b6b7ab" height="7" rx="0" stroke="#22231f" width="120" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="120" rx="0" stroke="#22231f" width="81" x="0" y="0"></rect><use href="#pieza-tornillo" x="4" y="4"></use><use href="#pieza-tornillo" x="77" y="4"></use><use href="#pieza-tornillo" x="4" y="116"></use><use href="#pieza-tornillo" x="77" y="116"></use><rect fill="#22231f" height="24" rx="2" stroke="#22231f" width="63" x="9" y="8"></rect><g class="digitos"><text fill="#ff9966" font-size="15" text-anchor="middle" x="40" y="26">3.1416</text></g><rect fill="#22231f" height="77" rx="0" stroke="none" width="68" x="6" y="35"></rect></g></g><g transform="translate(168 36)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">7</text></g></g><g transform="translate(184 44)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">8</text></g></g><g transform="translate(200 52)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">9</text></g></g><g transform="translate(216 60)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">+</text></g></g><g transform="translate(149 45.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">4</text></g></g><g transform="translate(165 53.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">5</text></g></g><g transform="translate(181 61.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">6</text></g></g><g transform="translate(197 69.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">−</text></g></g><g transform="translate(130 55)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">1</text></g></g><g transform="translate(146 63)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">2</text></g></g><g transform="translate(162 71)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">3</text></g></g><g transform="translate(178 79)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">×</text></g></g><g transform="translate(111 64.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">0</text></g></g><g transform="translate(127 72.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">.</text></g></g><g transform="translate(143 80.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#e3e3da" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#b6b7ab" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">=</text></g></g><g transform="translate(159 88.5)"><g transform="matrix(1 .5 0 1 -16 8)"><rect fill="#f44107" height="5" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect></g><g transform="matrix(-1 .5 0 1 13 6.5)"><rect fill="#c03305" height="5" rx="0" stroke="#22231f" width="16" x="0" y="0"></rect></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#esmalte)" height="16" rx="0" stroke="#22231f" width="13" x="0" y="0"></rect><text fill="#22231f" font-size="9" text-anchor="middle" x="6.5" y="11">/</text></g></g></g>
+</svg></div>
+<div class="marco"><nav aria-label="Secciones" class="lateral pasos" id="indice"><h2>Tutoriales</h2><ul><li><a href="primer-programa.html">Tu primer programa</a></li><li><a href="memoria.html">Escribir en memoria</a></li><li><a aria-current="page" href="numeros.html">Números y precisión</a></li><li><a href="contratos.html">Ruta rápida y ruta segura</a></li><li><a href="consola.html">Un programa de consola</a></li><li><a href="afinar.html">Ver qué hace el compilador y ajustarlo</a></li><li><a href="tensores.html">Capas y grafos de tensores</a></li><li><a href="paquete.html">Un paquete para C, Java y Rust</a></li></ul></nav><article><p>En OSIR, el tipo dice qué puede hacer el compilador con cada operación. Con <code>ieee754</code> no puede cambiar ni un bit. Con <code>reassoc</code> le permites sumar en otro orden, y ese permiso es lo que hace rápida una reducción.</p>
+<h2 id="enteros-qué-pasa-al-desbordar">Enteros: qué pasa al desbordar<a aria-label="Enlace a esta sección" class="ancla" href="#enteros-qué-pasa-al-desbordar">#</a></h2>
+<p>Un <code>u8</code> llega hasta 255. ¿Cuánto es 200 + 100? Depende de lo que pidas:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>enteros.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.enteros v1
+
+<span class="k">fn</span> da_la_vuelta(a: <span class="t">u8&lt;wrap&gt;</span>, b: <span class="t">u8&lt;wrap&gt;</span>) -&gt; (r: <span class="t">u8&lt;wrap&gt;</span>)
+{
+  <span class="v">%r</span> = <span class="f">u8.add</span>&lt;<span class="t">wrap</span>&gt;(a, b)
+  <span class="k">return</span> (<span class="v">%r</span>)
+}
+
+<span class="k">fn</span> se_queda_en_el_tope(a: <span class="t">u8&lt;sat&gt;</span>, b: <span class="t">u8&lt;sat&gt;</span>) -&gt; (r: <span class="t">u8&lt;sat&gt;</span>)
+{
+  <span class="v">%r</span> = <span class="f">u8.add</span>&lt;<span class="t">sat</span>&gt;(a, b)
+  <span class="k">return</span> (<span class="v">%r</span>)
+}
+
+<span class="k">fn</span> se_para(a: <span class="t">u8&lt;trap&gt;</span>, b: <span class="t">u8&lt;trap&gt;</span>) -&gt; (r: <span class="t">u8&lt;trap&gt;</span>)
+{
+  <span class="v">%r</span> = <span class="f">u8.add</span>&lt;<span class="t">trap</span>&gt;(a, b)
+  <span class="k">return</span> (<span class="v">%r</span>)
+}</code></pre></figure>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> run <span class="t">--function</span>=da_la_vuelta <span class="t">--args</span>=a=200,b=100 enteros.osir
+<span class="f">osirc</span> run <span class="t">--function</span>=se_queda_en_el_tope <span class="t">--args</span>=a=200,b=100 enteros.osir
+<span class="f">osirc</span> run <span class="t">--function</span>=se_para <span class="t">--args</span>=a=200,b=100 enteros.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>r = 44
+r = 255
+`se_para` se ha parado: desbordamiento, división entre cero o conversión que no cabe</code></pre></figure>
+<p><code>wrap</code> da la vuelta, <code>sat</code> se queda en el límite y <code>trap</code> detiene el programa. Ninguno es comportamiento indefinido, como lo es en C desbordar un entero con signo.</p>
+<h2 id="decimales-el-orden-cambia-el-resultado">Decimales: el orden cambia el resultado<a aria-label="Enlace a esta sección" class="ancla" href="#decimales-el-orden-cambia-el-resultado">#</a></h2>
+<p>Sumar <code>f32</code> redondea en cada paso, así que el orden importa. Aquí tienes la misma suma con dos permisos distintos:</p>
+<figure class="codigo" data-lenguaje="osir"><figcaption>suma.osir</figcaption><pre tabindex="0"><code><span class="k">module</span> tutorial.suma v1
+
+<span class="k">fn</span> estricta&lt;R&gt;(x: <span class="t">slice</span>&lt;R, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;) -&gt; (s: <span class="t">f32&lt;ieee754&gt;</span>)
+{
+  <span class="v">%n</span> = <span class="f">slice.len</span>(x)
+<mark>  <span class="v">%s</span> = <span class="f">fold</span>&lt;+, <span class="t">f32&lt;ieee754&gt;</span>&gt;(<span class="n">0</span>..<span class="v">%n</span>, <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f32&lt;ieee754&gt;</span>) |<span class="v">%i</span>| {</mark>
+    <span class="k">yield</span> x[<span class="v">%i</span>]
+  }
+  <span class="k">return</span> (<span class="v">%s</span>)
+}
+
+<span class="k">fn</span> reordenable&lt;R&gt;(x: <span class="t">slice</span>&lt;R, <span class="r">shr</span>, <span class="t">f32&lt;ieee754&gt;</span>&gt;) -&gt; (s: <span class="t">f32&lt;ieee754&gt;</span>)
+{
+  <span class="v">%n</span> = <span class="f">slice.len</span>(x)
+<mark>  <span class="v">%acc</span> = <span class="f">fold</span>&lt;+, <span class="t">f32&lt;reassoc(ulp=4)&gt;</span>&gt;(<span class="n">0</span>..<span class="v">%n</span>, <span class="k">init</span> = <span class="n">0.0</span>:<span class="t">f32&lt;reassoc(ulp=4)&gt;</span>) |<span class="v">%i</span>| {</mark>
+    <span class="v">%v</span> = <span class="f">cast</span>&lt;<span class="t">f32&lt;reassoc(ulp=4)&gt;</span>&gt;(x[<span class="v">%i</span>])
+    <span class="k">yield</span> <span class="v">%v</span>
+  }
+  <span class="v">%s</span> = <span class="f">cast</span>&lt;<span class="t">f32&lt;ieee754&gt;</span>&gt;(<span class="v">%acc</span>)
+  <span class="k">return</span> (<span class="v">%s</span>)
+}</code></pre></figure>
+<p>El tipo del acumulador es distinto, y por eso hacen falta los dos <code>cast</code>: dar ese permiso siempre queda a la vista.</p>
+<p>Prepara 100.000 medidas que alternan 1000 y 0,1. La suma exacta es 50.005.000:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">python3</span> <span class="t">-c</span> <span class="s">"import struct; open('datos.bin','wb').write(struct.pack('&lt;100000f', *[1000, 0.1] * 50000))"</span>
+<span class="f">osirc</span> run <span class="t">--function</span>=estricta <span class="t">--args</span>=x=@datos.bin suma.osir
+<span class="f">osirc</span> run <span class="t">--function</span>=reordenable <span class="t">--args</span>=x=@datos.bin suma.osir</code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>s = 50000250
+s = 50005000</code></pre></figure>
+<p>La versión estricta se queda corta en unos 4.750. Cuando el acumulador pasa de unos 16 millones, un <code>f32</code> ya no distingue unidades, y sumar 0,1 no lo mueve. La reordenable reparte la suma entre varios acumuladores más pequeños y pierde menos.</p>
+<blockquote><p><strong>No siempre sale mejor.</strong> <code>reassoc</code> no promete más precisión, solo permite otro orden. En esta entrada ayuda; en otra puede dar un último dígito distinto. Úsalo donde ese margen te valga, y deja <code>ieee754</code> donde necesites los mismos bits en todas las máquinas.</p>
+</blockquote>
+<h2 id="qué-gana-el-compilador">Qué gana el compilador<a aria-label="Enlace a esta sección" class="ancla" href="#qué-gana-el-compilador">#</a></h2>
+<p><code>osirc plan</code> dice cómo se hará cada reducción:</p>
+<figure class="codigo" data-lenguaje="sh"><pre tabindex="0"><code><span class="f">osirc</span> plan suma.osir | grep <span class="t">-E</span> <span class="s">'name:|reduction:'</span></code></pre></figure>
+<figure class="codigo salida" data-lenguaje="salida"><figcaption>Salida</figcaption><pre tabindex="0"><code>  - name: estricta
+    reduction: SequentialStrict
+  - name: reordenable
+    reduction: TreeSimdReassoc { ways: 4 }</code></pre></figure>
+<p>La estricta suma los números de uno en uno, porque cada suma espera a la anterior. La reordenable usa vectores y, con <code>--threads</code>, varios hilos. En el informe de resultados, el producto escalar por filas en un M4 fue unas 8 veces más rápido que el C++ en IEEE estricto, y casi todo ese margen venía de este permiso (rendimiento).</p>
+<h2 id="cuál-elegir">Cuál elegir<a aria-label="Enlace a esta sección" class="ancla" href="#cuál-elegir">#</a></h2>
+<div class="tabla"><table><thead><tr><th>Necesitas</th><th>Tipo</th></tr></thead><tbody>
+<tr><td>Los mismos bits siempre: dinero, pruebas, comparar resultados</td><td><code>ieee754</code></td></tr>
+<tr><td>Sumas y productos escalares rápidos con el redondeo acotado</td><td><code>reassoc(ulp=k)</code></td></tr>
+<tr><td><code>exp</code>, <code>log</code> o <code>pow</code> con un error relativo máximo</td><td><code>approx(eps=e)</code></td></tr>
+<tr><td>Índices, tamaños y tablas hash</td><td>enteros <code>wrap</code></td></tr>
+<tr><td>Contadores que no pueden desbordar en silencio</td><td>enteros <code>trap</code></td></tr>
+<tr><td>Píxeles y audio</td><td>enteros <code>sat</code></td></tr></tbody></table></div>
+<p>La <a href="../docs/numeros.html">semántica numérica</a> detalla cada caso, con <code>NaN</code>, infinitos y ceros con signo.</p>
+<p>Un <code>NaN</code> en los datos contamina cualquier suma. En <a href="contratos.html">el siguiente tutorial</a> usarás una ruta rápida solo cuando los datos estén limpios.</p>
+<nav aria-label="Página anterior y siguiente" class="vecinos"><a class="anterior" href="memoria.html"><span>Anterior<b>Escribir en memoria</b></span></a><a class="siguiente" href="contratos.html"><svg aria-hidden="true" class="dibujo" fill="none" stroke-linejoin="round" viewbox="0 0 360 204">
+<g mask="url(#vineta)" opacity=".55"><rect fill="url(#papel-tecnico)" height="204" rx="0" stroke="none" width="360" x="0" y="0"></rect></g>
+<path d="M16 20h8m-4 -4v8M336 184h8m-4 -4v8" fill="none" stroke="#92938a" stroke-width="1"></path>
+<g transform="matrix(1 .5 -1 .5 180 84)"><rect fill="url(#trama)" height="104" rx="0" stroke="none" width="104" x="-2" y="-2"></rect></g><g transform="translate(180 68)"><g transform="matrix(1 .5 0 1 -99 49.5)"><rect fill="#171815" height="12" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6M75 0v6M80 0v6M85 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(-1 .5 0 1 99 49.5)"><rect fill="#282925" height="12" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(5 2)"><path d="M0 0v6M5 0v6M10 0v6M15 0v6M20 0v6M25 0v6M30 0v6M35 0v6M40 0v6M45 0v6M50 0v6M55 0v6M60 0v6M65 0v6M70 0v6M75 0v6M80 0v6M85 0v6" fill="none" stroke="#ebe9dc" stroke-width="2.5"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="#393a35" height="99" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect></g></g><g transform="translate(180 52)"><g transform="matrix(1 .5 0 1 -99 49.5)"><rect fill="#e3e3da" height="16" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(10 8)"><circle cx="0" cy="0" fill="#ff5415" r="2" stroke="#22231f"></circle><circle cx="7" cy="0" fill="#aaa99e" r="2" stroke="#22231f"></circle></g></g><g transform="matrix(-1 .5 0 1 99 49.5)"><rect fill="#b6b7ab" height="16" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><g transform="translate(15 5)"><path d="M0 0v6M4 0v6M8 0v6M12 0v6M16 0v6M20 0v6M24 0v6M28 0v6M32 0v6M36 0v6M40 0v6M44 0v6M48 0v6M52 0v6M56 0v6M60 0v6M64 0v6M68 0v6" fill="none" stroke="#22231f" stroke-width="2"></path></g></g><g transform="matrix(1 .5 -1 .5 0 0)"><rect fill="url(#marfil)" height="99" rx="0" stroke="#22231f" width="99" x="0" y="0"></rect><use href="#pieza-tornillo" x="7" y="7"></use><use href="#pieza-tornillo" x="92" y="7"></use><use href="#pieza-tornillo" x="7" y="92"></use><use href="#pieza-tornillo" x="92" y="92"></use><text fill="#22231f" font-size="12" text-anchor="middle" x="49" y="16">1</text><text fill="#22231f" font-size="12" text-anchor="middle" x="49" y="90">0</text><rect fill="#22231f" height="59" rx="12" stroke="#22231f" width="29" x="35" y="20"></rect></g></g><g transform="translate(180 93)"><path d="M-30 0v8a30 15 0 0 0 60 0V0" fill="url(#acero)" stroke="#22231f" stroke-width="1"></path><path d="M29.6 2.5v8M28.4 4.9v8M26.4 7.1v8M23.7 9.2v8M20.3 11.0v8M16.4 12.6v8M12.1 13.7v8M7.4 14.5v8M2.5 14.9v8M-2.5 14.9v8M-7.4 14.5v8M-12.1 13.7v8M-16.4 12.6v8M-20.3 11.0v8M-23.7 9.2v8M-26.4 7.1v8M-28.4 4.9v8M-29.6 2.5v8" fill="none" stroke="#16171399" stroke-width="0.85"></path><g transform="scale(1 .5)"><circle cx="0" cy="0" fill="url(#marfil)" r="30" stroke="#22231f"></circle><circle cx="0" cy="0" fill="#22231f" r="21" stroke="none"></circle></g></g><g transform="translate(180 93)"><g class="conmuta"><path d="M0 0 34 -49" fill="none" stroke="#22231f" stroke-width="15"></path><path d="M0 0 34 -49" fill="none" stroke="#aaa99e" stroke-width="12"></path><path d="M-3 -1 31 -50" fill="none" stroke="#fbfaf2" stroke-width="3"></path><circle cx="34" cy="-49" fill="url(#cobre)" r="17" stroke="#22231f"></circle><circle cx="28" cy="-56" fill="#ffae79" r="4" stroke="none"></circle></g></g>
+</svg><span>Siguiente<b>Ruta rápida y ruta segura</b></span></a></nav></article><aside class="contenido"><h2>En esta página</h2><ul><li class="n2"><a href="#enteros-qué-pasa-al-desbordar">Enteros: qué pasa al desbordar</a></li><li class="n2"><a href="#decimales-el-orden-cambia-el-resultado">Decimales: el orden cambia el resultado</a></li><li class="n2"><a href="#qué-gana-el-compilador">Qué gana el compilador</a></li><li class="n2"><a href="#cuál-elegir">Cuál elegir</a></li></ul></aside></div>
+</main>
+<footer class="pie" id="pie">
+<div class="autoria">
+<a class="marca" href="../index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
+<svg aria-hidden="true" class="pistas" fill="none" stroke="currentColor" viewbox="0 0 640 52">
+<path d="M24 7h102l12 12h289l12 -12h134M67 45h129l12 -12h226l12 12h170"></path>
+<circle cx="21" cy="7" r="3"></circle><circle cx="576" cy="7" r="3"></circle>
+<circle cx="64" cy="45" r="3"></circle><circle cx="619" cy="45" r="3"></circle>
+<path d="M8 16h106l10 10h324l10 10h174" stroke="var(--acento)"></path>
+<circle cx="5" cy="16" fill="var(--acento)" r="3" stroke="none"></circle><circle cx="635" cy="36" fill="var(--acento)" r="3" stroke="none"></circle>
+</svg>
+<a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="../ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
+</div>
+<div class="enlaces-pie">
+<p><span class="version">v1.0.0</span> <a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<nav aria-label="Recursos"><a href="../motor.html">Motor LLM</a> <a href="../index.html#p2p">Entrenar</a> <a href="../por-dentro.html">Por dentro</a> <a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargas</a> <a href="../docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
+</div>
+</footer>
+<dialog aria-label="Buscar en la documentación" class="buscador">
+<input aria-label="Buscar" autocomplete="off" id="busca" placeholder="Buscar: E203, par_map, tune-cpu…" type="search"/>
+<ol></ol>
+</dialog>
+</body>
+</html>
