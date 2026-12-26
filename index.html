@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1" name="viewport"/>
-<title>OSIR 1.0.0 · Compilador y entrenamiento distribuido</title>
+<title>OSIR 1.0.1 · Compilador y entrenamiento distribuido</title>
 <meta content="OSIR es un lenguaje para las partes de un programa que más calculan. Comprueba lo que escribes y genera código rápido para CPU y GPU. Con tutoriales y documentación." name="description"/>
 <link href="index.html" hreflang="es" rel="alternate"/>
 <link href="en/index.html" hreflang="en" rel="alternate"/>
@@ -31,7 +31,7 @@
 <header class="cabecera">
 <div class="identidad">
 <a class="marca" href="index.html"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg>OSIR</a>
-<span class="version">v1.0.0</span>
+<span class="version">v1.0.1</span>
 </div>
 <button aria-controls="principal" aria-expanded="false" aria-label="Menú" class="menu" type="button">
 <svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"></path></svg>
@@ -63,7 +63,7 @@
 <div class="acciones">
 <a class="boton" href="tutoriales/primer-programa.html">Empezar <svg aria-hidden="true" viewbox="0 0 20 20"><path d="M2 10H17M10 3L17 10 10 17"></path></svg></a>
 <a href="#ejemplo"><svg aria-hidden="true" viewbox="0 0 20 20"><path d="M3 4 9 10 3 16M10 16h8"></path></svg>Ver ejemplo</a>
-<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.0">Descargar 1.0.0 ↓</a></div>
+<a href="https://github.com/ploybot-ai/osir-lang/releases/tag/v1.0.1">Descargar 1.0.1 ↓</a></div>
 </div>
 <a aria-label="Ver cómo funciona OSIR por dentro" class="despiece" href="por-dentro.html"><svg aria-hidden="true" class="placa" fill="none" viewbox="0 0 620 510">
 <defs>
@@ -114,7 +114,7 @@
 </ul>
 <div class="acciones">
 <a class="boton" href="motor.html">Conocer el motor <svg aria-hidden="true" viewbox="0 0 20 20"><path d="M2 10H17M10 3L17 10 10 17"></path></svg></a>
-<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/engine/README.md">Guía técnica</a>
+<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/engine/README.md">Guía técnica</a>
 </div>
 </div>
 <div class="panel comparacion"><div class="archivo"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg> osir-llm <span>NVIDIA L4</span></div><div class="cuerpo"><p class="frase">Un chat con 8 personas a la vez</p>
@@ -145,7 +145,7 @@
 <ul><li>Un equipo coordina la sesión. Los demás pueden entrar y salir.</li>
 <li>Cada equipo debe poder ejecutar el modelo base y disponer de los mismos datos.</li>
 <li>Usa una red privada o VPN. El protocolo es experimental.</li></ul>
-<div class="acciones"><a class="boton" href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/examples/entrena/P2P.md">Probar el entrenamiento ↗</a></div></div>
+<div class="acciones"><a class="boton" href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/examples/entrena/P2P.md">Probar el entrenamiento ↗</a></div></div>
 <div class="panel public-code"><div class="archivo">LoRA <span>Simulación local</span></div><div class="cuerpo">
 <p>Recuperación tras dos desconexiones</p>
 <div class="steps"><b>01</b> Inicio del ajuste<b>03</b> Se incorpora un equipo<b>05</b> Se recalcula el trabajo interrumpido<b>06</b> Estado recuperado</div>
@@ -166,7 +166,7 @@
 <div class="acciones">
 <a class="boton" href="tutoriales/lz4.html">Usarlo paso a paso <svg aria-hidden="true" viewbox="0 0 20 20"><path d="M2 10H17M10 3L17 10 10 17"></path></svg></a>
 <a href="rendimiento.html">Ver las mediciones</a>
-</div><p class="nota-publica">Se instala con <code>osirc install ploybot-ai/osir-lang/lib/compress</code>.</p>
+</div><p class="nota-publica">Se instala con <code>osirc install osir-lz4</code>.</p>
 </div>
 <div class="panel comparacion"><div class="archivo"><svg aria-hidden="true" color="#fc500f" viewbox="0 0 40 42" xmlns="http://www.w3.org/2000/svg"><path d="M20 1 40 11 20 21 0 11ZM20 7 12 11 20 15 28 11ZM0 15 20 25 40 15V21L20 31 0 21ZM0 25 20 35 40 25V31L20 41 0 31Z" fill="currentColor" fill-rule="evenodd"></path></svg> lz4-osir <span>Apple M4</span></div><div class="cuerpo"><p class="frase">Un fichero de 450 MB</p>
 <figure><figcaption>Comprimirlo <em>menos es mejor</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:50.8%"></i><b>51,6 ms</b><span>lz4</span><i class="" style="width:100.0%"></i><b>101,6 ms</b></div></figure><figure><figcaption>Descomprimirlo <em>menos es mejor</em></figcaption><div class="barras"><span>OSIR</span><i class="osir" style="width:28.8%"></i><b>41,3 ms</b><span>lz4</span><i class="" style="width:100.0%"></i><b>143,2 ms</b></div></figure><p class="pie-panel">Frente a lz4 1.11.1, cada uno con sus opciones de serie y los dos con varios hilos.</p></div></div>
@@ -408,7 +408,7 @@
 <a class="ploybot" href="https://www.ploybot.com"><span>Un proyecto de</span><img alt="Ploybot" height="70" src="ploybot.svg" width="300"/><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M5 19 19 5M6 5H19V18"></path></svg></a>
 </div>
 <div class="enlaces-pie">
-<p><span class="version">v1.0.0</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.0/LICENSING.md">Licencias</a></p>
+<p><span class="version">v1.0.1</span> Lenguaje y compilador de código abierto.<a href="https://github.com/ploybot-ai/osir-lang/blob/v1.0.1/LICENSING.md">Licencias</a></p>
 <nav aria-label="Recursos"><a href="motor.html">Motor LLM</a> <a href="studio.html">Studio</a> <a href="por-dentro.html">Por dentro</a> <a href="docs/guia.html">Guía de osirc</a> <a href="docs/errores.html">Códigos de error</a> <a href="https://github.com/ploybot-ai/osir-lang">Código en GitHub</a></nav>
 </div>
 </footer>
