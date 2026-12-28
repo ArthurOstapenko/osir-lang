@@ -1162,6 +1162,11 @@ entonces no se avisa de los módulos que no tienen la función.
 `OSIR_GPU_COOP` sustituye la política al compilar, para medir: `0`, `auto` o una lista como `1:16x8-1x4,17:64x8-2x4`. Detrás de cada
 forma se puede añadir `+aparte`, `+8b`, `+l2`, `+l2x4`, `+copia` o `+copial1`.
 
+Con `+juntas` al final (`+juntas`, `auto+juntas`), los `par_for` por filas que llevan productos de f16 dentro de un `theta_while` tienen otra función, para
+cuando se lanzan 256 warps o más. En ella, los cuatro warps de cada bloque (ocho con `+juntas8`) traen una sola vez a la memoria del bloque las filas de
+las tablas que leen todos en esa vuelta, aunque unos vayan corridos alguna fila respecto a otros. Si los de un bloque no leen lo mismo, va como sin la
+opción. Los bits son los mismos: lo fija `engine/test_juntas.py`. En una L4 pierde entre un 7 y un 10 % con Glimmer, y por eso hay que pedirlo.
+
 ##### `mma` en una GPU de Apple
 
 Con Metal vale para un `par_for` que calcula `y[t·n + o]` con un solo `fold`, una suma `f32<reassoc>` o `f32<approx>` de productos de un factor que solo depende de `o`

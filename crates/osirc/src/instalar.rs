@@ -848,27 +848,84 @@ pub(crate) fn join_modules(root: &Path, sources: &[PathBuf]) -> Result<String, S
     Ok(format!("{}\n{body}", header.unwrap_or_default()))
 }
 
-/// `module` con las funciones de `files` en lugar de las suyas del mismo nombre. La que había pasa a llamarse
-/// `antes_NOMBRE`, y la nueva puede llamarla. Así un programa cambia unas pocas de otro sin copiar el resto y sin que el
-/// otro se entere.
+/// `module` con las funciones de `files` en lugar de las suyas del mismo nombre, aplicadas en orden.
+/// Cada capa que redefine `NOMBRE` renombra la definición vigente a `antes_NOMBRE` (desplazando cualquier
+/// `antes_NOMBRE` previo a `antes_<capa>_NOMBRE` y actualizando sus llamadas en capas anteriores), de modo
+/// que varias capas de `overrides` (p. ej. neural + clúster + trazas) se componen en un único binario
+/// sin colisiones `E106` ni cambios en el código de cada capa.
 pub(crate) fn override_functions(module: String, root: &Path, files: &[PathBuf]) -> Result<String, String> {
-    fn name(line: &str) -> Option<&str> {
+    fn fn_name(line: &str) -> Option<&str> {
         let rest = line.strip_prefix("fn ")?;
         rest.find(['<', '(']).map(|end| &rest[..end])
     }
-    let (header, body) = module.split_once('\n').unwrap_or((&module, ""));
-    let joined = join_modules(root, files)?;
-    let changes = joined.split_once('\n').map_or("", |(_, rest)| rest);
-    let new: std::collections::HashSet<&str> = changes.lines().filter_map(name).collect();
-    let mut out = format!("{header}\n");
-    for line in body.lines() {
-        match name(line).filter(|n| new.contains(n)) {
-            Some(_) => out.push_str(&format!("fn antes_{}", &line[3..])),
-            None => out.push_str(line),
+    fn replace_ident_code(line: &str, from: &str, to: &str) -> String {
+        let (code, comment) = match line.find(';') {
+            Some(i) => (&line[..i], &line[i..]),
+            None => (line, ""),
+        };
+        let is_id = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let bytes = code.as_bytes();
+        let fb = from.as_bytes();
+        let mut out = String::with_capacity(line.len() + 16);
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i..].starts_with(fb)
+                && (i == 0 || !is_id(bytes[i - 1]))
+                && (i + fb.len() == bytes.len() || !is_id(bytes[i + fb.len()]))
+            {
+                out.push_str(to);
+                i += fb.len();
+            } else {
+                let ch = code[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
         }
-        out.push('\n');
+        out.push_str(comment);
+        out
     }
-    Ok(out + changes)
+
+    let (header, init_body) = module.split_once('\n').unwrap_or((&module, ""));
+    let mut body = init_body.to_string();
+    for (layer, file) in files.iter().enumerate() {
+        let joined = join_modules(root, std::slice::from_ref(file))?;
+        let changes = joined.split_once('\n').map_or("", |(_, rest)| rest);
+        let new_fns: std::collections::HashSet<&str> = changes.lines().filter_map(fn_name).collect();
+        if new_fns.is_empty() {
+            body.push_str(changes);
+            continue;
+        }
+        // Si una capa anterior ya había creado `antes_NOMBRE`, la desplazamos a `antes_<layer>_NOMBRE`
+        // y reescribimos las llamadas `antes_NOMBRE` de esa capa antes de renombrar `NOMBRE -> antes_NOMBRE`.
+        let existing_fns: std::collections::HashSet<&str> = body.lines().filter_map(fn_name).collect();
+        let shifted: Vec<(String, String)> = new_fns
+            .iter()
+            .filter_map(|&n| {
+                let old_prev = format!("antes_{n}");
+                existing_fns
+                    .contains(old_prev.as_str())
+                    .then(|| (old_prev, format!("antes_{layer}_{n}")))
+            })
+            .collect();
+
+        let mut next = String::with_capacity(body.len() + changes.len() + 64);
+        for line in body.lines() {
+            let mut cur = line.to_string();
+            for (from, to) in &shifted {
+                if cur.contains(from.as_str()) {
+                    cur = replace_ident_code(&cur, from, to);
+                }
+            }
+            if fn_name(&cur).is_some_and(|n| new_fns.contains(n)) {
+                cur = format!("fn antes_{}", &cur[3..]);
+            }
+            next.push_str(&cur);
+            next.push('\n');
+        }
+        next.push_str(changes);
+        body = next;
+    }
+    Ok(format!("{header}\n{body}"))
 }
 
 /// Ruta del ejecutable `name` en la salida JSON de `cargo build`.

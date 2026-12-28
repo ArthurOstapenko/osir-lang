@@ -11,7 +11,7 @@ module osir.llm.servidor v1
 ;                        con Qwen3.5, además: [--edicion F.npz] [--parche F.npz]
 ;                        [--conserva N]
 ;                        con Glimmer, además: [--sin-releer] [--atras N] [--borrador DIR [--huecos 3]]
-;                        y con una GPU de NVIDIA: [--tensor productos,atencion[,doce]] [--ram MIB]
+;                        y con una GPU de NVIDIA: [--tensor productos,atencion[,doce][,unidas][,ocho]] [--ram MIB]
 ;   osir-llm MODELO "pregunta" [--tokens 64] [--crudo] [--piensa] [--esfuerzo xhigh] [--temperatura 0] [--top-p 1] [--top-k 0] [--presencia 0] [--semilla N]
 ;                                           contesta en la terminal y acaba, sin abrir ningún puerto. --crudo: sin la plantilla de chat.
 ;                                           Con Glimmer, lo que piensa sale por la salida de errores, y --esfuerzo (low, medium, high o xhigh) dice cuánto
@@ -43,7 +43,8 @@ module osir.llm.servidor v1
 ; cabe una conversación: las mismas respuestas, y antes.
 ;
 ; `--tensor`: los productos de 4 bits o la atención, o los dos, con los núcleos tensor de una GPU de NVIDIA (docs/44). Redondean distinto que los de siempre, y por eso hay
-; que pedirlos: es el OSIR_TENSOR de sirve.py, con sus mismas respuestas. `doce`: la entrada de los productos en 12 bits en vez de en 16. Con `productos`,
+; que pedirlos: es el OSIR_TENSOR de sirve.py, con sus mismas respuestas. `doce`: la entrada de los productos en 12 bits en vez de en 16. `ocho`: en 8, en las vueltas
+; de 32 filas o más. `unidas`: las cuentas de entre los productos, unidas a ellos, en las de 128 o más; los mismos bits. Con `productos`,
 ; los pesos se recolocan en paneles en la tarjeta al arrancar: los mismos bits, y antes. OSIR_PANELES=0 los deja como vienen.
 ;
 ; `--calculadora`: cuando el modelo escribe un «=» tras una cuenta de solo números, el resultado lo pone calculadora.osir, exacto, y el modelo sigue desde ahí. Cambia
@@ -112,10 +113,10 @@ foreign "C" fn pow(x: f64<ieee754>, y: f64<ieee754>, w: st<world>) -> (f64<ieee7
 ; Y la de Glimmer 1.5.
 
 ; --- Los núcleos tensor de una GPU de NVIDIA (docs/44)
-; Los núcleos tensor que se piden, entre comas: los bits de `gl_sitio`. -1 si alguno no existe, o si falta `productos` con `doce`.
+; Los núcleos tensor que se piden, entre comas: los bits de `gl_sitio`. -1 si alguno no existe, o si falta `productos` con `doce`, `unidas` u `ocho`.
 fn sv_tensor<V>(v: slice<V, shr, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, w: st<world>) -> (que: u64<wrap>, w': st<world>)
 {
-  (%pal, %tpal) = region.bytes<PAL>("productosdoceatencion")
+  (%pal, %tpal) = region.bytes<PAL>("productosdoceatencionunidasocho")
   %w0 = region.escape(PAL -> world, %tpal, w)
   %max = u64.sub<wrap>(z, a)
   %max_2 = u64.add<wrap>(%max, 1:u64<wrap>)
@@ -140,7 +141,13 @@ fn sv_tensor<V>(v: slice<V, shr, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, w: st<wo
           %bit = gamma(%si_3, then = {
             yield 64:u64<wrap>
           }, else = {
-            yield 0:u64<wrap>
+            %pal_5 = slice.sub(%pal, 21:u64<wrap>, 6:u64<wrap>)
+            %si_4 = call ht_es<V, PAL>(v, %p, %q, %pal_5)
+            %pal_6 = slice.sub(%pal, 27:u64<wrap>, 4:u64<wrap>)
+            %si_5 = call ht_es<V, PAL>(v, %p, %q, %pal_6)
+            %b256 = select(%si_4, 256:u64<wrap>, 0:u64<wrap>)
+            %b512 = select(%si_5, 512:u64<wrap>, %b256)
+            yield %b512
           })
           yield %bit
         })
@@ -157,8 +164,12 @@ fn sv_tensor<V>(v: slice<V, shr, u8<wrap>>, a: u64<wrap>, z: u64<wrap>, w: st<wo
     yield (continue = %sigue_3, next_que = %que_5, next_p = %p_3)
   }
   %que_7 = u64.eq(%que_6, 0:u64<wrap>)
-  %que_8 = u64.and(%que_6, 48:u64<wrap>)
-  %que_9 = u64.eq(%que_8, 32:u64<wrap>)
+  ; `doce`, `unidas` y `ocho` son para los `productos`.
+  %que_8 = u64.and(%que_6, 800:u64<wrap>)
+  %que_12 = u64.ne(%que_8, 0:u64<wrap>)
+  %que_13 = u64.and(%que_6, 16:u64<wrap>)
+  %que_14 = u64.eq(%que_13, 0:u64<wrap>)
+  %que_9 = bool.and(%que_12, %que_14)
   %que_10 = bool.or(%que_7, %que_9)
   %que_11 = select(%que_10, 18446744073709551615:u64<wrap>, %que_6)
   return (%que_11, %w0)

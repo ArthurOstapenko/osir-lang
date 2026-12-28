@@ -17,6 +17,15 @@ osir-llm /path/to/model.gguf "What is 2 + 3?" --tokens 32
 osir-llm /path/to/model.gguf --host 127.0.0.1 --port 8000
 ```
 
+A Qwen3.5 in ONNX also works if its weights are 4-bit `MatMulNBits` with blocks of 32, with `config.json` and `tokenizer.json` next to it or one directory up. Prepare it once and then use it like any other model. The runner reads the weights and does not execute the graph.
+
+```sh
+osir-llm model_q4.onnx --prepara
+osir-llm model_q4.onnx "What is 2 + 3?" --tokens 32
+```
+
+For any other ONNX graph, use the [importer](../spec/onnx.md).
+
 Alternatively, `osir-llm qwen3.5 "Hola" --tokens 64` downloads and prepares the named model on first use. Check model terms before proceeding. Use a chat model with a supported template to try this request from a second terminal.
 
 ```sh

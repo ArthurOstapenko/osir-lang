@@ -7,6 +7,7 @@ module osir.llm.modelos v1
 ;   osir-llm qwen3.5 --prepara                solo eso
 ;   osir-llm qwen3.5 --port 8000              sin pregunta, el servidor. Lo demás, como dice servidor.osir
 ;   osir-llm DIRECTORIO|MODELO.gguf …         un modelo propio: no se baja nada
+;   osir-llm DIRECTORIO|MODELO.onnx --prepara un Qwen3.5 en ONNX, de 4 bits: se prepara una vez y después se usa sin --prepara, igual que los demás
 ;
 ; Los modelos van a --modelos, a $OSIR_MODELOS o a ~/.osir/modelos, en una carpeta por modelo. Se bajan de Hugging Face con el `curl` del sistema, que ya sabe de
 ; certificados, de seguir lo que se quedó a medias y de proxys. Todos los ficheros son del mismo commit, el que había al empezar, que se apunta en `descarga.json`.
@@ -1750,7 +1751,7 @@ where disjoint(D, COM, C)
 ; Convierte lo bajado, si no lo está ya. 0: hecho.
 fn mo_convierte<D>(i: u64<wrap>, d: slice<D, shr, u8<wrap>>, w: st<world>) -> (mal: u64<wrap>, w': st<world>)
 {
-  (%pal, %tpal) = region.bytes<PAL>("/osir/preparado.pesos/osir.tmp/descargano se pueden leer los pesos bajadoslos pesos bajados no son los que se esperaban: matrices de 4 bits por bloques de 32 columnasno se ha podido escribir en la carpeta del modelo.npy/descarga/preparado.pesos")
+  (%pal, %tpal) = region.bytes<PAL>("/osir/preparado.pesos/osir.tmp/descargano se ha podido escribir en la carpeta del modelo.npy/descarga/preparado.pesos")
   %w0 = region.escape(PAL -> world, %tpal, w)
   (%y, %sry) = region.alloc<RY>(4096:u64<wrap>, u8<wrap>)
   (%r, %srr) = region.alloc<RR>(4096:u64<wrap>, u8<wrap>)
@@ -1784,29 +1785,16 @@ fn mo_convierte<D>(i: u64<wrap>, d: slice<D, shr, u8<wrap>>, w: st<world>) -> (m
         %z = slice.sub(%r, 0:u64<wrap>, %b)
         %z_2 = slice.sub(%y, 0:u64<wrap>, %q)
         (%que, %n, %w_6, %srr_3, %sry_3) = call on_extrae<RR, RY>(%z, %z_2, %w_5) lend(%srr_2, %sry_2)
-        %si_8 = u64.eq(%que, 1:u64<wrap>)
+        ; Si no se puede leer o no tiene la forma que se espera, ya está dicho qué lo impide.
+        %si_8 = u64.eq(%que, 3:u64<wrap>)
         (%mal_7, %w_12) = gamma(%si_8, then = {
-          %pal_10 = slice.sub(%pal, 39:u64<wrap>, 35:u64<wrap>)
+          %pal_10 = slice.sub(%pal, 39:u64<wrap>, 49:u64<wrap>)
           (%mal_2, %w_7) = call sv_falla<PAL>(%pal_10, %w_6)
           yield (%mal_2, %w_7)
         }, else = {
-          %si_9 = u64.eq(%que, 2:u64<wrap>)
-          (%mal_6, %w_11) = gamma(%si_9, then = {
-            %pal_11 = slice.sub(%pal, 74:u64<wrap>, 92:u64<wrap>)
-            (%mal_3, %w_8) = call sv_falla<PAL>(%pal_11, %w_6)
-            yield (%mal_3, %w_8)
-          }, else = {
-            %si_10 = u64.eq(%que, 3:u64<wrap>)
-            (%mal_5, %w_10) = gamma(%si_10, then = {
-              %pal_12 = slice.sub(%pal, 166:u64<wrap>, 49:u64<wrap>)
-              (%mal_4, %w_9) = call sv_falla<PAL>(%pal_12, %w_6)
-              yield (%mal_4, %w_9)
-            }, else = {
-              yield (%mal, %w_6)
-            })
-            yield (%mal_5, %w_10)
-          })
-          yield (%mal_6, %w_11)
+          %si_9 = u64.eq(%que, 0:u64<wrap>)
+          %mal_3 = select(%si_9, 0:u64<wrap>, 2:u64<wrap>)
+          yield (%mal_3, %w_6)
         })
         yield (%mal_7, %w_12, %sry_3, %srr_3)
       }, else = {
@@ -1849,7 +1837,7 @@ fn mo_convierte<D>(i: u64<wrap>, d: slice<D, shr, u8<wrap>>, w: st<world>) -> (m
       %si_17 = u64.eq(%mal_15, 0:u64<wrap>)
       (%mal_17, %w_25, %sry_13) = gamma(%si_17, then = {
         %z_10 = slice.sub(%y, 0:u64<wrap>, %q)
-        %pal_13 = slice.sub(%pal, 215:u64<wrap>, 4:u64<wrap>)
+        %pal_13 = slice.sub(%pal, 88:u64<wrap>, 4:u64<wrap>)
         (%w_23, %sry_12) = call mo_limpia<RY, PAL>(%z_10, %pal_13, %w_22) lend(%sry_11)
         %pal_14 = slice.sub(%pal, 21:u64<wrap>, 9:u64<wrap>)
         %pal_15 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
@@ -1877,7 +1865,7 @@ fn mo_convierte<D>(i: u64<wrap>, d: slice<D, shr, u8<wrap>>, w: st<world>) -> (m
     })
     yield (%mal_20, %w_29, %sry_17, %srr_12)
   }, else = {
-    %pal_19 = slice.sub(%pal, 219:u64<wrap>, 25:u64<wrap>)
+    %pal_19 = slice.sub(%pal, 92:u64<wrap>, 25:u64<wrap>)
     (%si_20, %w_30) = call mo_mide<D, PAL>(d, %pal_19, %w0)
     %si_21 = u64.eq(%si_20, 18446744073709551615:u64<wrap>)
     (%mal_25, %w_33, %sry_22) = gamma(%si_21, then = {
@@ -3280,6 +3268,347 @@ where disjoint(V, D), disjoint(VI, D)
   return (%cod, %w_8)
 }
 
+; Cuántas matrices tiene el Qwen3.5 que describe el config.json de `d`, contando los embeddings y la salida, o -1.
+fn mo_matrices<D>(d: slice<D, shr, u8<wrap>>, w: st<world>) -> (n: u64<wrap>, w': st<world>)
+{
+  (%cfg, %srcfg) = region.alloc<RCFG>(4128:u64<wrap>, u64<wrap>)
+  (%r, %srr) = region.alloc<RR>(4:u64<wrap>, f64<ieee754>)
+  (%tipos, %srtipos) = region.alloc<RTIPOS>(256:u64<wrap>, u64<wrap>)
+  (%mal, %srcfg_2, %srr_2, %srtipos_2, %w_2) = call sv_config<D, RCFG, RR, RTIPOS>(d, %cfg, %r, %tipos, %srcfg, %srr, %srtipos, w)
+  (%capas, %srcfg_3) = load<RCFG>(%cfg, 0:u64<wrap>, %srcfg_2)
+  %bien = u64.eq(%mal, 0:u64<wrap>)
+  %capas_2 = u64.min(%capas, 256:u64<wrap>)
+  %max = select(%bien, %capas_2, 0:u64<wrap>)
+  ; Cinco de la DeltaNet o cuatro de la atención, y las tres de después.
+  (%n_3, %srtipos_5) = theta_while(max = %max, init = (2:u64<wrap>, %srtipos_2)) |%i, (%n, %srtipos_3)| {
+    (%t, %srtipos_4) = load<RTIPOS>(%tipos, %i, %srtipos_3)
+    %delta = u64.eq(%t, 0:u64<wrap>)
+    %van = select(%delta, 8:u64<wrap>, 7:u64<wrap>)
+    %n_2 = u64.add<wrap>(%n, %van)
+    yield (continue = true, next_n = %n_2, next_srtipos_3 = %srtipos_4)
+  }
+  %n_4 = select(%bien, %n_3, 18446744073709551615:u64<wrap>)
+  %w_3 = region.escape(RTIPOS -> world, %srtipos_5, %w_2)
+  %w_4 = region.escape(RR -> world, %srr_2, %w_3)
+  %w_5 = region.escape(RCFG -> world, %srcfg_3, %w_4)
+  return (%n_4, %w_5)
+}
+
+; El ONNX que hay en `r`, que es una carpeta o el propio fichero. En `y`, que mide 4096, su ruta: `b`, dónde acaba la carpeta del modelo, `q`, la del ONNX, y `l`,
+; lo que mide, o 0 si no hay.
+fn mo_onnx_de<R, Y>(r: slice<R, shr, u8<wrap>>, y: slice<Y, mut, u8<wrap>>, sy: st<Y>, w: st<world>) -> (b: u64<wrap>, q: u64<wrap>, l: u64<wrap>, suelto: bool, sy': st<Y>, w': st<world>)
+where disjoint(R, Y)
+{
+  (%pal, %tpal) = region.bytes<PAL>(".onnx.//config.json/onnx")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  %n = slice.len(r)
+  %suelto = u64.gt(%n, 5:u64<wrap>)
+  %suelto_3 = gamma(%suelto, then = {
+    %suelto_2 = u64.lt(%n, 3000:u64<wrap>)
+    yield %suelto_2
+  }, else = {
+    yield false
+  })
+  %suelto_5 = gamma(%suelto_3, then = {
+    %a = u64.sub<wrap>(%n, 5:u64<wrap>)
+    %pal_2 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
+    %suelto_4 = call ht_es<R, PAL>(r, %a, %n, %pal_2)
+    yield %suelto_4
+  }, else = {
+    yield false
+  })
+  (%b_3, %q_6, %l_5, %sy_12, %w_4) = gamma(%suelto_5, then = {
+    %si = cast<u64<wrap>>(r[0:u64<wrap>])
+    %si_2 = u64.ne(%si, 47:u64<wrap>)
+    (%l_2, %sy_2) = gamma(%si_2, then = {
+      %pal_3 = slice.sub(%pal, 5:u64<wrap>, 2:u64<wrap>)
+      (%l, %sy) = call ht_pon<Y, PAL>(y, 0:u64<wrap>, %pal_3, sy)
+      yield (%l, %sy)
+    }, else = {
+      yield (0:u64<wrap>, sy)
+    })
+    (%l_3, %sy_3) = call ht_pon<Y, R>(y, %l_2, r, %sy_2)
+    (%q_4, %sy_7) = theta_while(max = %l_3, init = (%l_3, %sy_3)) |%i, (%q, %sy_4)| {
+      %sigue = u64.gt(%q, 0:u64<wrap>)
+      (%sigue_5, %sy_6) = gamma(%sigue, then = {
+        (%sigue_2, %sy_5) = load<Y>(y, %q, %sy_4)
+        %sigue_3 = cast<u64<wrap>>(%sigue_2)
+        %sigue_4 = u64.ne(%sigue_3, 47:u64<wrap>)
+        yield (%sigue_4, %sy_5)
+      }, else = {
+        yield (false, %sy_4)
+      })
+      %q_3 = gamma(%sigue_5, then = {
+        %q_2 = u64.sub<wrap>(%q, 1:u64<wrap>)
+        yield %q_2
+      }, else = {
+        yield %q
+      })
+      yield (continue = %sigue_5, next_q = %q_3, next_sy_4 = %sy_6)
+    }
+    ; Lo suyo está al lado o, como en Hugging Face, el ONNX va en la carpeta `onnx`.
+    %z = slice.sub(y, 0:u64<wrap>, %q_4)
+    %pal_4 = slice.sub(%pal, 7:u64<wrap>, 12:u64<wrap>)
+    (%si_3, %w_2, %sy_8) = call mo_mide<Y, PAL>(%z, %pal_4, %w0) lend(%sy_7)
+    %si_4 = u64.eq(%si_3, 18446744073709551615:u64<wrap>)
+    %si_6 = gamma(%si_4, then = {
+      %si_5 = u64.gt(%q_4, 5:u64<wrap>)
+      yield %si_5
+    }, else = {
+      yield false
+    })
+    (%si_8, %sy_10) = gamma(%si_6, then = {
+      %a_2 = u64.sub<wrap>(%q_4, 5:u64<wrap>)
+      %pal_5 = slice.sub(%pal, 19:u64<wrap>, 5:u64<wrap>)
+      (%si_7, %sy_9) = call ht_es<Y, PAL>(y, %a_2, %q_4, %pal_5) lend(%sy_8)
+      yield (%si_7, %sy_9)
+    }, else = {
+      yield (false, %sy_8)
+    })
+    %b_2 = gamma(%si_8, then = {
+      %b = u64.sub<wrap>(%q_4, 5:u64<wrap>)
+      yield %b
+    }, else = {
+      yield %q_4
+    })
+    yield (%b_2, %q_4, %l_3, %sy_10, %w_2)
+  }, else = {
+    (%q_5, %l_4, %sy_11, %w_3) = call on_elige<R, Y>(r, y, sy, %w0)
+    yield (%n, %q_5, %l_4, %sy_11, %w_3)
+  })
+  return (%b_3, %q_6, %l_5, %suelto_5, %sy_12, %w_4)
+}
+
+; Los pesos del ONNX `nom` de la carpeta `c`, a d/preparado.pesos. Pasa por d/osir.tmp, que se quita al acabar.
+fn mo_prepara_onnx<D, C, NOM>(d: slice<D, shr, u8<wrap>>, c: slice<C, shr, u8<wrap>>, nom: slice<NOM, shr, u8<wrap>>, w: st<world>) -> (mal: u64<wrap>, w': st<world>)
+{
+  (%pal, %tpal) = region.bytes<PAL>("/osir.tmpconfig.json no es de Qwen3.5, o no se puede leer en la carpeta del modelono se ha podido escribir en la carpeta del modelono se ha podido escribir en la carpeta del modelo: puede que no quepa en el discoese ONNX no tiene las mismas matrices que el modelo que describe config.json/osir.tmp/preparado.pesos")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  (%y, %sy) = region.alloc<RY>(4096:u64<wrap>, u8<wrap>)
+  (%f, %sf) = region.alloc<RF>(1024:u64<wrap>, u8<wrap>)
+  (%hacen, %w_2) = call mo_matrices<D>(d, %w0)
+  %pal_2 = slice.sub(%pal, 0:u64<wrap>, 9:u64<wrap>)
+  %w_3 = call mo_limpia_todo<D, PAL>(d, %pal_2, %w_2)
+  %pal_3 = slice.sub(%pal, 0:u64<wrap>, 9:u64<wrap>)
+  %pal_4 = slice.sub(%pal, 0:u64<wrap>, 0:u64<wrap>)
+  (%q, %sy_2) = call mo_une<D, PAL, PAL, RY>(d, %pal_3, %pal_4, %y, %sy)
+  %si = u64.eq(%hacen, 18446744073709551615:u64<wrap>)
+  (%mal_15, %w_27, %sy_12, %sf_11) = gamma(%si, then = {
+    %pal_5 = slice.sub(%pal, 9:u64<wrap>, 73:u64<wrap>)
+    (%cod, %w_4) = call sv_falla<PAL>(%pal_5, %w_3)
+    yield (2:u64<wrap>, %w_4, %sy_2, %sf)
+  }, else = {
+    %si_2 = u64.eq(%q, 0:u64<wrap>)
+    (%si_5, %w_6) = gamma(%si_2, then = {
+      yield (true, %w_3)
+    }, else = {
+      %pal_6 = slice.sub(%pal, 0:u64<wrap>, 9:u64<wrap>)
+      (%si_3, %w_5) = call mo_crea<D, PAL>(d, %pal_6, %w_3)
+      %si_4 = u64.ne(%si_3, 0:u64<wrap>)
+      yield (%si_4, %w_5)
+    })
+    (%mal_14, %w_26, %sy_11, %sf_10) = gamma(%si_5, then = {
+      %pal_7 = slice.sub(%pal, 82:u64<wrap>, 49:u64<wrap>)
+      (%cod_2, %w_7) = call sv_falla<PAL>(%pal_7, %w_6)
+      yield (2:u64<wrap>, %w_7, %sy_2, %sf)
+    }, else = {
+      %z = slice.sub(%y, 0:u64<wrap>, %q)
+      (%que, %n, %w_8, %sy_3) = call on_pareja<C, NOM, RY>(c, nom, %z, %w_6) lend(%sy_2)
+      %mal = u64.eq(%que, 0:u64<wrap>)
+      %mal_2 = select(%mal, 0:u64<wrap>, 2:u64<wrap>)
+      %si_6 = u64.eq(%que, 3:u64<wrap>)
+      %w_10 = gamma(%si_6, then = {
+        %pal_8 = slice.sub(%pal, 131:u64<wrap>, 81:u64<wrap>)
+        (%cod_3, %w_9) = call sv_falla<PAL>(%pal_8, %w_8)
+        yield %w_9
+      }, else = {
+        yield %w_8
+      })
+      %si_7 = u64.eq(%que, 0:u64<wrap>)
+      %si_9 = gamma(%si_7, then = {
+        %si_8 = u64.ne(%n, %hacen)
+        yield %si_8
+      }, else = {
+        yield false
+      })
+      (%mal_4, %w_12) = gamma(%si_9, then = {
+        %pal_9 = slice.sub(%pal, 212:u64<wrap>, 76:u64<wrap>)
+        (%mal_3, %w_11) = call sv_falla<PAL>(%pal_9, %w_10)
+        yield (%mal_3, %w_11)
+      }, else = {
+        yield (%mal_2, %w_10)
+      })
+      (%mal_9, %k_4, %w_20, %sy_8, %sf_9) = theta_while(max = 5:u64<wrap>, init = (%mal_4, 0:u64<wrap>, %w_12, %sy_3, %sf)) |%i, (%mal_5, %k, %w_13, %sy_4, %sf_2)| {
+        %sigue = u64.lt(%k, 5:u64<wrap>)
+        (%mal_8, %k_3, %w_19, %sy_7, %sf_8) = gamma(%sigue, then = {
+          (%l, %sf_3, %w_14) = call mo_acompana<RF>(%k, %f, %sf_2, %w_13)
+          %si_10 = u64.eq(%mal_5, 0:u64<wrap>)
+          (%si_13, %w_16, %sf_5) = gamma(%si_10, then = {
+            %z_2 = slice.sub(%f, 0:u64<wrap>, %l)
+            (%si_11, %w_15, %sf_4) = call mo_mide<D, RF>(d, %z_2, %w_14) lend(%sf_3)
+            %si_12 = u64.ne(%si_11, 18446744073709551615:u64<wrap>)
+            yield (%si_12, %w_15, %sf_4)
+          }, else = {
+            yield (false, %w_14, %sf_3)
+          })
+          (%mal_7, %w_18, %sy_6, %sf_7) = gamma(%si_13, then = {
+            %z_3 = slice.sub(%y, 0:u64<wrap>, %q)
+            %z_4 = slice.sub(%f, 0:u64<wrap>, %l)
+            (%mal_6, %w_17, %sy_5, %sf_6) = call mo_copia<D, RY, RF>(d, %z_3, %z_4, %w_16) lend(%sy_4, %sf_5)
+            yield (%mal_6, %w_17, %sy_5, %sf_6)
+          }, else = {
+            yield (%mal_5, %w_16, %sy_4, %sf_5)
+          })
+          %k_2 = u64.add<wrap>(%k, 1:u64<wrap>)
+          yield (%mal_7, %k_2, %w_18, %sy_6, %sf_7)
+        }, else = {
+          yield (%mal_5, %k, %w_13, %sy_4, %sf_2)
+        })
+        yield (continue = %sigue, next_mal_5 = %mal_8, next_k = %k_3, next_w_13 = %w_19, next_sy_4 = %sy_7, next_sf_2 = %sf_8)
+      }
+      %si_14 = u64.eq(%mal_9, 0:u64<wrap>)
+      (%mal_11, %w_22, %sy_10) = gamma(%si_14, then = {
+        %z_5 = slice.sub(%y, 0:u64<wrap>, %q)
+        (%mal_10, %w_21, %sy_9) = call sv_prepara<RY>(%z_5, %w_20) lend(%sy_8)
+        yield (%mal_10, %w_21, %sy_9)
+      }, else = {
+        yield (%mal_9, %w_20, %sy_8)
+      })
+      %si_15 = u64.eq(%mal_11, 0:u64<wrap>)
+      (%mal_13, %w_24) = gamma(%si_15, then = {
+        %pal_10 = slice.sub(%pal, 288:u64<wrap>, 25:u64<wrap>)
+        %pal_11 = slice.sub(%pal, 297:u64<wrap>, 16:u64<wrap>)
+        (%mal_12, %w_23) = call mo_cambia<D, PAL, PAL>(d, %pal_10, %pal_11, %w_22)
+        yield (%mal_12, %w_23)
+      }, else = {
+        yield (%mal_11, %w_22)
+      })
+      %pal_12 = slice.sub(%pal, 0:u64<wrap>, 9:u64<wrap>)
+      %w_25 = call mo_limpia_todo<D, PAL>(d, %pal_12, %w_24)
+      yield (%mal_13, %w_25, %sy_10, %sf_9)
+    })
+    yield (%mal_14, %w_26, %sy_11, %sf_10)
+  })
+  %sale = u64.eq(%mal_15, 0:u64<wrap>)
+  %sale_2 = select(%sale, 0:u64<wrap>, 2:u64<wrap>)
+  %w_28 = region.escape(RF -> world, %sf_11, %w_27)
+  %w_29 = region.escape(RY -> world, %sy_12, %w_28)
+  return (%sale_2, %w_29)
+}
+
+; Si el modelo que se pide está en ONNX y hay que prepararlo, lo hace: 1 hecho y 2 ha fallado. Si no, 0, y en `y`, si se dijo el fichero, la carpeta que se ejecuta.
+fn mo_onnx<R, Y>(r: slice<R, shr, u8<wrap>>, y: slice<Y, mut, u8<wrap>>, prepara: bool, sy: st<Y>, w: st<world>) -> (que: u64<wrap>, b: u64<wrap>, sy': st<Y>, w': st<world>)
+where disjoint(R, Y)
+{
+  (%pal, %tpal) = region.bytes<PAL>(".onnx/preparado.pesos/model.safetensors/model.safetensors.index.json/embed_tokens.qs.npy")
+  %w0 = region.escape(PAL -> world, %tpal, w)
+  ; Para lo demás no se busca nada: arranca como siempre.
+  %si_5 = gamma(prepara, then = {
+    yield true
+  }, else = {
+    %si = slice.len(r)
+    %si_2 = u64.gt(%si, 5:u64<wrap>)
+    %si_4 = gamma(%si_2, then = {
+      %a = slice.len(r)
+      %a_2 = u64.sub<wrap>(%a, 5:u64<wrap>)
+      %z = slice.len(r)
+      %pal_2 = slice.sub(%pal, 0:u64<wrap>, 5:u64<wrap>)
+      %si_3 = call ht_es<R, PAL>(r, %a_2, %z, %pal_2)
+      yield %si_3
+    }, else = {
+      yield false
+    })
+    yield %si_4
+  })
+  (%b_2, %q_2, %l_2, %suelto_2, %sy_2, %w_3) = gamma(%si_5, then = {
+    (%b, %q, %l, %suelto, %sy, %w_2) = call mo_onnx_de<R, Y>(r, y, sy, %w0)
+    yield (%b, %q, %l, %suelto, %sy, %w_2)
+  }, else = {
+    yield (0:u64<wrap>, 0:u64<wrap>, 0:u64<wrap>, false, sy, %w0)
+  })
+  %va_2 = gamma(prepara, then = {
+    %va = u64.gt(%l_2, %q_2)
+    yield %va
+  }, else = {
+    yield false
+  })
+  %va_4 = gamma(%va_2, then = {
+    %va_3 = u64.gt(%b_2, 0:u64<wrap>)
+    yield %va_3
+  }, else = {
+    yield false
+  })
+  (%si_8, %sy_4, %w_5) = gamma(%va_4, then = {
+    %z_2 = slice.sub(y, 0:u64<wrap>, %b_2)
+    %pal_3 = slice.sub(%pal, 5:u64<wrap>, 16:u64<wrap>)
+    (%si_6, %w_4, %sy_3) = call mo_mide<Y, PAL>(%z_2, %pal_3, %w_3) lend(%sy_2)
+    %si_7 = u64.ne(%si_6, 18446744073709551615:u64<wrap>)
+    yield (%si_7, %sy_3, %w_4)
+  }, else = {
+    yield (false, %sy_2, %w_3)
+  })
+  %va_5 = gamma(%si_8, then = {
+    yield false
+  }, else = {
+    yield %va_4
+  })
+  ; Si están los Safetensors o los .npy, son los que se han usado siempre.
+  %si_10 = gamma(%va_5, then = {
+    %si_9 = bool.not(%suelto_2)
+    yield %si_9
+  }, else = {
+    yield false
+  })
+  (%va_7, %sy_10, %w_11) = gamma(%si_10, then = {
+    %z_3 = slice.sub(y, 0:u64<wrap>, %b_2)
+    %pal_4 = slice.sub(%pal, 21:u64<wrap>, 18:u64<wrap>)
+    (%si_11, %w_6, %sy_5) = call mo_mide<Y, PAL>(%z_3, %pal_4, %w_5) lend(%sy_4)
+    %si_12 = u64.ne(%si_11, 18446744073709551615:u64<wrap>)
+    (%si_15, %sy_7, %w_8) = gamma(%si_12, then = {
+      yield (true, %sy_5, %w_6)
+    }, else = {
+      %z_4 = slice.sub(y, 0:u64<wrap>, %b_2)
+      %pal_5 = slice.sub(%pal, 39:u64<wrap>, 29:u64<wrap>)
+      (%si_13, %w_7, %sy_6) = call mo_mide<Y, PAL>(%z_4, %pal_5, %w_6) lend(%sy_5)
+      %si_14 = u64.ne(%si_13, 18446744073709551615:u64<wrap>)
+      yield (%si_14, %sy_6, %w_7)
+    })
+    (%si_18, %sy_9, %w_10) = gamma(%si_15, then = {
+      yield (true, %sy_7, %w_8)
+    }, else = {
+      %z_5 = slice.sub(y, 0:u64<wrap>, %b_2)
+      %pal_6 = slice.sub(%pal, 68:u64<wrap>, 20:u64<wrap>)
+      (%si_16, %w_9, %sy_8) = call mo_mide<Y, PAL>(%z_5, %pal_6, %w_8) lend(%sy_7)
+      %si_17 = u64.ne(%si_16, 18446744073709551615:u64<wrap>)
+      yield (%si_17, %sy_8, %w_9)
+    })
+    %va_6 = gamma(%si_18, then = {
+      yield false
+    }, else = {
+      yield %va_5
+    })
+    yield (%va_6, %sy_9, %w_10)
+  }, else = {
+    yield (%va_5, %sy_4, %w_5)
+  })
+  (%que_4, %sy_12, %w_13) = gamma(%va_7, then = {
+    %z_6 = slice.sub(y, 0:u64<wrap>, %b_2)
+    %z_7 = slice.sub(y, 0:u64<wrap>, %q_2)
+    %de = u64.add<wrap>(%q_2, 1:u64<wrap>)
+    %n = u64.sub<wrap>(%l_2, %q_2)
+    %n_2 = u64.sub<wrap>(%n, 1:u64<wrap>)
+    %z_8 = slice.sub(y, %de, %n_2)
+    (%que, %w_12, %sy_11) = call mo_prepara_onnx<Y, Y, Y>(%z_6, %z_7, %z_8, %w_11) lend(%sy_10)
+    %que_2 = u64.eq(%que, 0:u64<wrap>)
+    %que_3 = select(%que_2, 1:u64<wrap>, 2:u64<wrap>)
+    yield (%que_3, %sy_11, %w_12)
+  }, else = {
+    yield (0:u64<wrap>, %sy_10, %w_11)
+  })
+  %sale = select(%suelto_2, %b_2, 0:u64<wrap>)
+  return (%que_4, %sale, %sy_12, %w_13)
+}
+
 ; Los argumentos: el modelo, con su nombre o con su carpeta, y las opciones.
 fn mo_empieza<V, VI>(v: slice<V, shr, u8<wrap>>, vi: slice<VI, shr, u64<wrap>>, w: st<world>) -> (cod: u64<wrap>, w': st<world>)
 {
@@ -3341,9 +3670,34 @@ fn mo_empieza<V, VI>(v: slice<V, shr, u8<wrap>>, vi: slice<VI, shr, u64<wrap>>, 
           yield (%propio, %w_8)
         })
         (%cod_10, %w_21, %sre_11, %srbase_14) = gamma(%propio_4, then = {
-          %pal_6 = slice.sub(%pal, 0:u64<wrap>, 0:u64<wrap>)
-          (%cod_4, %w_11) = call mo_arranca<V, VI, PAL>(v, vi, %k, %pal_6, %w_10)
-          yield (%cod_4, %w_11, %sre_8, %srbase_2)
+          %n_4 = u64.sub<wrap>(%n_2, 1:u64<wrap>)
+          %prep = theta_while(max = %n_4, init = false) |%h_3, %prep_2| {
+            %h_4 = u64.add<wrap>(1:u64<wrap>, %h_3)
+            %a_7 = cast<u64<wrap>>(vi[%h_4])
+            %a_8 = u64.add<wrap>(%h_4, 1:u64<wrap>)
+            %a_9 = cast<u64<wrap>>(vi[%a_8])
+            %pal_6 = slice.sub(%pal, 123:u64<wrap>, 9:u64<wrap>)
+            %prep_3 = call ht_es<V, PAL>(v, %a_7, %a_9, %pal_6)
+            %prep_4 = bool.or(%prep_2, %prep_3)
+            yield (continue = true, next_acc = %prep_4)
+          }
+          (%y, %sry) = region.alloc<RY>(4096:u64<wrap>, u8<wrap>)
+          %v_10 = u64.sub<wrap>(%z_4, %a)
+          %z_12 = slice.sub(v, %a, %v_10)
+          (%que, %b_6, %sry_2, %w_27) = call mo_onnx<V, RY>(%z_12, %y, %prep, %sry, %w_10)
+          %si_12 = u64.eq(%que, 0:u64<wrap>)
+          (%cod_4, %w_11, %sry_4) = gamma(%si_12, then = {
+            ; Con el nombre de un .onnx, lo que se ejecuta es su carpeta. Si no, lo que se dijo, tal cual.
+            %z_13 = slice.sub(%y, 0:u64<wrap>, %b_6)
+            (%cod_14, %w_28, %sry_3) = call mo_arranca<V, VI, RY>(v, vi, %k, %z_13, %w_27) lend(%sry_2)
+            yield (%cod_14, %w_28, %sry_3)
+          }, else = {
+            %si_13 = u64.eq(%que, 1:u64<wrap>)
+            %cod_15 = select(%si_13, 0:u64<wrap>, 2:u64<wrap>)
+            yield (%cod_15, %w_27, %sry_2)
+          })
+          %w_29 = region.escape(RY -> world, %sry_4, %w_11)
+          yield (%cod_4, %w_29, %sre_8, %srbase_2)
         }, else = {
           %si_9 = u64.eq(%i, 3:u64<wrap>)
           (%cod_9, %w_20, %sre_10, %srbase_13) = gamma(%si_9, then = {

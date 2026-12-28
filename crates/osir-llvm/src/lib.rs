@@ -15,6 +15,7 @@ mod dependencies;
 mod cpu;
 mod graph_shapes;
 mod half;
+pub mod layout;
 pub mod lines;
 pub mod cuda;
 pub mod generic;

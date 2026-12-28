@@ -204,7 +204,9 @@ pub(super) fn signature(kind: &str, threads: u32) -> Result<String> {
         .ok_or_else(|| Error::other("cannot identify clang native CPU"))?;
     let mut hash = DefaultHasher::new();
     fs::read(env::current_exe()?)?.hash(&mut hash);
-    for line in text.lines().take(2) {
+    // xcrun puede anteponer avisos con hora y PID al cambiar TMPDIR.
+    // La identidad es la versión de clang y su destino, nunca esos avisos.
+    for line in text.lines().filter(|l| l.contains("clang version ") || l.starts_with("Target:")).take(2) {
         line.hash(&mut hash);
     }
     for feature in text.split("\"-target-feature\" \"").skip(1) {

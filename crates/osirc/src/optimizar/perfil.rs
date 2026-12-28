@@ -2,6 +2,7 @@
 //! Compilar con él equivale a escribir esas decisiones a mano; sin él no cambia nada.
 
 use super::Objetivo;
+use osir_opt::graph_space::Resources;
 use crate::tune::signature;
 use crate::tune_constants::Choices;
 use sha2::{Digest, Sha256};
@@ -16,6 +17,8 @@ const MAX_BYTES: usize = 1 << 20;
 pub struct Decisiones {
     pub threads: Option<u32>,
     pub auto_target: bool,
+    pub fuse_loops: Option<String>,
+    pub resources: Resources,
     pub constants: Choices,
     /// Grafo → cuál de sus `algorithms`, o `default`. Van todos, también los que se quedan como
     /// salieron del concurso de la compilación: así no se repite.
@@ -73,6 +76,9 @@ impl Decisiones {
             };
             m.memoized.insert(f.clone(), [k,n,limit]);
         }
+        if self.resources != Resources::Original && (self.auto_target || !Resources::candidates(m).contains(&self.resources)) {
+            return Err("el perfil de recursos no se aplica a este programa en este destino".into());
+        }
         Ok(())
     }
 
@@ -84,6 +90,12 @@ impl Decisiones {
         }
         if self.auto_target {
             out.push("--target=auto".into());
+        }
+        if let Some(f) = &self.fuse_loops {
+            out.push(format!("--fuse-loops={f}"));
+        }
+        if self.resources != Resources::Original {
+            out.push(format!("graph-space: {}", self.resources.name()));
         }
         out.extend(self.constants.iter().map(|(n, v)| format!("{n} = {v}")));
         out.extend(self.graphs.iter().map(|(g, v)| format!("{g}: algoritmo {v}")));
@@ -128,6 +140,8 @@ impl Decisiones {
         };
         if hit(usize::from(d.threads.is_some())).is_some() { d.threads = None; }
         if hit(usize::from(d.auto_target)).is_some() { d.auto_target = false; }
+        if hit(usize::from(d.fuse_loops.is_some())).is_some() { d.fuse_loops = None; }
+        if hit(usize::from(d.resources != Resources::Original)).is_some() { d.resources = Resources::Original; }
         macro_rules! quitar { ($($m:ident),*) => { $(
             if let Some(j) = hit(d.$m.len()) && let Some(key) = d.$m.keys().nth(j).cloned() { d.$m.remove(&key); }
         )* } }
@@ -174,7 +188,13 @@ pub fn source_key(src: &str, recipes: &str) -> String {
 }
 
 fn full_key(threads: u32, source: &str) -> Result<String> {
-    Ok(format!("{} source={source}", signature(MAGIC.trim_end(), threads)?))
+    let mut key = format!("{} source={source}", signature(MAGIC.trim_end(), threads)?);
+    for flag in ["OSIR_METAL_CORTAS", "OSIR_METAL_ACUMULA"] {
+        if std::env::var(flag).as_deref() == Ok("0") {
+            key.push_str(&format!(" {flag}=0"));
+        }
+    }
+    Ok(key)
 }
 
 fn encode(args: &[String]) -> String {
@@ -206,6 +226,8 @@ impl Perfil {
         }
         if let Some(t) = d.threads { out.push_str(&format!("threads {t}\n")); }
         if d.auto_target { out.push_str("target auto\n"); }
+        if let Some(f) = &d.fuse_loops { out.push_str(&format!("fuse-loops {f}\n")); }
+        if d.resources != Resources::Original { out.push_str(&format!("graph-resources {}\n", d.resources.name())); }
         for (n, v) in &d.constants { out.push_str(&format!("constant {n} {v}\n")); }
         for (g, v) in &d.graphs { out.push_str(&format!("graph {g} {v}\n")); }
         for (f, k) in &d.prefix { out.push_str(&format!("prefix {f} {k}\n")); }
@@ -264,6 +286,12 @@ impl Perfil {
                 }
                 ["threads", t] => d.threads.replace(t.parse().ok().filter(|t| (1..=threads).contains(t)).ok_or_else(|| bad(line))?).is_none(),
                 ["target", "auto"] => !std::mem::replace(&mut d.auto_target, true),
+                ["fuse-loops", m @ ("1to1" | "safe" | "auto")] => d.fuse_loops.replace((*m).into()).is_none(),
+                ["graph-resources", name] if d.resources == Resources::Original => {
+                    d.resources = [Resources::Buffers, Resources::Tile, Resources::Both]
+                        .into_iter().find(|r| r.name() == name).ok_or_else(|| bad(line))?;
+                    true
+                }
                 ["constant", n, v] => d.constants.insert(n.into(), v.parse::<u64>().map_err(|_| bad(line))?.to_string()).is_none(),
                 ["graph", g, v] => d.graphs.insert(g.into(), v.into()).is_none(),
                 ["prefix", f, k] => d.prefix.insert(f.into(), k.parse().ok().filter(|k| (1..=65536).contains(k)).ok_or_else(|| bad(line))?).is_none(),
@@ -318,6 +346,8 @@ mod tests {
             decisions: Decisiones {
                 threads: Some(4),
                 auto_target: true,
+                fuse_loops: None,
+                resources: Resources::Original,
                 constants: BTreeMap::from([("main.B".into(), "7".into())]),
                 graphs: BTreeMap::from([("p".into(), "default".into())]),
                 prefix: BTreeMap::new(),
@@ -341,6 +371,20 @@ mod tests {
             let mut names = p.decisions.names();
             names.remove(i);
             assert_eq!(less.names(), names);
+        }
+    }
+
+    #[test]
+    fn graph_resources_round_trip_and_reject_unknown_or_duplicate_values() {
+        for r in [Resources::Tile, Resources::Buffers, Resources::Both] {
+            let mut p = sample();
+            p.decisions.resources = r;
+            let text = p.text();
+            assert_eq!(Perfil::parse(&text).unwrap(), p);
+            assert!(Perfil::parse(&format!("{text}graph-resources buffers\n")).is_err());
+            assert!(Perfil::parse(&text.replace("graph-resources ", "graph-resources not-")).is_err());
+            assert_eq!(p.decisions.without(2), sample().decisions);
+            assert!(p.explain(&p.decisions).contains(r.name()));
         }
     }
 

@@ -61,6 +61,9 @@ impl Em<'_> {
     /// los demás o un búfer de la función, y ninguna lectura usa el mismo puntero: un grafo
     /// con `reuse(buffers)` puede escribir donde lee.
     pub(super) fn writes_apart(&self, b: &Body, lp: &LoopParts, out: &SliceV) -> bool {
+        if self.slice_private_to_loop(b, lp, &out.name) {
+            return true;
+        }
         if !out.attrs.noalias && !self.local_allocs.contains(&out.name) {
             return false;
         }

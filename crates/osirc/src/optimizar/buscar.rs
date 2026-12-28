@@ -58,6 +58,7 @@ enum Eje {
     Opcion(usize),
     Hilos,
     Destino,
+    Fusion,
     Constante(usize),
     Grafo(String),
     Cache(String, u64, u64),
@@ -73,6 +74,7 @@ impl Eje {
             Eje::Opcion(_) => "options",
             Eje::Hilos | Eje::HilosFuncion(_) => "threads",
             Eje::Destino => "target",
+            Eje::Fusion => "fusion",
             Eje::Constante(_) => "constants",
             Eje::Grafo(_) => "graphs",
             Eje::Cache(..) => "cache",
@@ -321,6 +323,9 @@ impl Taller<'_> {
             if modo == "search" {
                 return ["classic", "memory", "stages", "full"].map(String::from).to_vec();
             }
+            if modo == "fusion" {
+                return vec!["full".into()];
+            }
             return vec![modo.into()];
         }
         vec![String::new()]
@@ -359,6 +364,7 @@ impl Taller<'_> {
             Eje::Opcion(i) => format!("opción {}", self.carga.options[*i].name),
             Eje::Hilos => "hilos del programa".into(),
             Eje::Destino => "CPU o GPU".into(),
+            Eje::Fusion => "fusión de bucles y memoria (graph-space)".into(),
             Eje::Constante(i) => format!("constante {}", self.m.tuned_constants[*i].name),
             Eje::Cache(f, ..) => format!("caché de {f}"),
             Eje::Grafo(g) => format!("algoritmo de {g}"),
@@ -397,7 +403,56 @@ impl Taller<'_> {
             },
             Eje::Destino => {
                 add("CPU".into(), &|d| if d.auto_target { d.auto_target = false; d.graphs = self.o.graphs.clone(); });
-                add("según convenga".into(), &|d| { d.auto_target = true; d.kernels.clear(); d.graphs.clear(); d.cache.clear(); d.prefix.clear(); });
+                add("según convenga".into(), &|d| { d.auto_target = true; d.resources = Default::default(); d.kernels.clear(); d.graphs.clear(); d.cache.clear(); d.prefix.clear(); });
+            }
+            Eje::Fusion => {
+                use osir_opt::graph_space::Resources;
+                use osir_opt::par_for_fusion::{FusionMode, fuse_module};
+                let mut modes = vec![None];
+                let mut exact = self.m.clone();
+                let mut safe = self.m.clone();
+                let mut general = self.m.clone();
+                let mut seen_src = vec![osir_core::print_module(self.m)];
+                if fuse_module(&mut exact, FusionMode::Exact1to1).par_fors_fused > 0 {
+                    let s = osir_core::print_module(&exact);
+                    if !seen_src.contains(&s) {
+                        seen_src.push(s);
+                        modes.push(Some("1to1"));
+                    }
+                }
+                if fuse_module(&mut safe, FusionMode::safe_rematerialize()).par_fors_fused > 0 {
+                    let s = osir_core::print_module(&safe);
+                    if !seen_src.contains(&s) {
+                        seen_src.push(s);
+                        modes.push(Some("safe"));
+                    }
+                }
+                if fuse_module(&mut general, FusionMode::default()).par_fors_fused > 0 {
+                    let s = osir_core::print_module(&general);
+                    if !seen_src.contains(&s) {
+                        seen_src.push(s);
+                        modes.push(Some("auto"));
+                    }
+                }
+                let joint = !best.auto_target && matches!(self.o.graph_space, Some("fusion" | "search"));
+                let base = if joint { Resources::candidates(self.m) } else { vec![Resources::Original] };
+                for mode in modes {
+                    // Una fusión puede eliminar todos los temporales. No medir
+                    // ni atribuirle una ganancia a una decisión ya vacía.
+                    let available = match mode {
+                        Some("1to1") if joint => Resources::candidates(&exact),
+                        Some("safe") if joint => Resources::candidates(&safe),
+                        Some(_) if joint => Resources::candidates(&general),
+                        _ => base.clone(),
+                    };
+                    for &r in base.iter().filter(|r| available.contains(r)) {
+                        let label = format!("{} · {}", mode.unwrap_or("sin fusión"), r.name());
+                        add(label, &|d| {
+                            d.fuse_loops = mode.map(String::from);
+                            d.resources = r;
+                        });
+                    }
+                }
             }
             Eje::Constante(i) => {
                 let c = &self.m.tuned_constants[*i];
@@ -502,6 +557,18 @@ impl Taller<'_> {
                 apart.push("no se prueba la GPU: el programa ya elige su reparto con autotune al compilar".to_string());
             } else {
                 all.push(Axis { kind: Eje::Destino, share: None });
+            }
+        }
+        if self.searches("fusion") {
+            let mut probe = self.m.clone();
+            let r = osir_opt::par_for_fusion::fuse_module(
+                &mut probe,
+                osir_opt::par_for_fusion::FusionMode::default(),
+            );
+            let resources = !self.always_auto() && matches!(self.o.graph_space, Some("fusion" | "search"))
+                && osir_opt::graph_space::Resources::candidates(self.m).len() > 1;
+            if resources || r.par_fors_fused > 0 {
+                all.push(Axis { kind: Eje::Fusion, share: None });
             }
         }
         for (i, c) in self.m.tuned_constants.iter().enumerate() {

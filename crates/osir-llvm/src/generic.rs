@@ -65,6 +65,7 @@ mod stream_blocks;
 mod stream_ring;
 mod tiles;
 mod ways;
+mod wide_bytes;
 mod wide_stores;
 
 /// En x86-64 los bucles de datos empiezan en una línea de 64 bytes: a 16, el mismo bucle corto va
@@ -226,6 +227,8 @@ pub enum Strategy {
     Counts,
     /// Producto escalar de bytes ([`byte_dots`]).
     ByteDot,
+    /// Bytes a `f32` de 16 en 16 con una tabla, en ARM64 ([`wide_bytes`]).
+    WideBytes,
     /// Las sumas de dentro de un `fold` corto, en un bucle aparte ([`staged`]).
     Staged,
     /// Cocientes de 64 bits en una GPU que no los tiene, hechos en 32 si caben (`metal::soft_div`).
@@ -268,6 +271,7 @@ impl Strategy {
             Strategy::Compact => "compactación por bloques",
             Strategy::Counts => "conteo con cuatro tablas",
             Strategy::ByteDot => "producto escalar de bytes",
+            Strategy::WideBytes => "bytes a f32 de 16 en 16 con una tabla",
             Strategy::Staged => "sumas por grupos en un bucle aparte",
             Strategy::NarrowDivision => "división de 64 bits, que esta GPU hace por software, en 32 cuando los números caben",
             Strategy::ShortFolds => "un hilo de la GPU por elemento si sus sumas dan pocas vueltas",
@@ -427,6 +431,8 @@ impl GenericLlvmEmitter {
             whole: module.schedules.get(&func.name).and_then(|s| s.graph_rows)
                 .is_some_and(|rows| rows.single_row),
             local_allocs: HashSet::new(),
+            alloc_roots: HashMap::new(),
+            param_roots: HashMap::new(),
             table_sites: Vec::new(),
             variant_sites: Vec::new(),
             strategies: Vec::new(),
@@ -710,8 +716,12 @@ struct Body {
     /// (Slice, variable índice) ya anticipados en el preámbulo del bucle.
     prefetched: Vec<(String, String)>,
     needs_trap: bool,
-    /// Profundidad de anidamiento de bucles (0 = nivel superior de la función).
+    /// Profundidad de anidamiento de bucles sobre elementos (`par_*`, `fold`, `theta_seq`,
+    /// `par_blocks`; 0 = fuera de bucles de elementos, incluidos bucles `theta_while` de
+    /// nivel superior).
     depth: u32,
+    /// Profundidad de anidamiento de bucles secuenciales `theta_while`.
+    while_depth: u32,
     /// `%n = slice.len(s)` registra `%n -> s`.
     len_of: HashMap<String, String>,
     /// Definición de los registros `u64` y `bool` que sirven para acotar índices
@@ -746,6 +756,8 @@ struct Body {
     gates: HashMap<(String, String), (String, String)>,
     /// Bucles cuya copia de siempre se está generando.
     ungated: HashSet<RegionId>,
+    /// `fold` de bytes a `f32` que ya van por el bucle de siempre ([`wide_bytes`]).
+    plain_folds: HashSet<RegionId>,
     /// Celda de relleno para las lecturas especuladas cuya comprobación falla.
     spec_dummy: Option<String>,
     /// `hint.likely(%c, p)` de las regiones que se están generando: la probabilidad de
@@ -784,7 +796,10 @@ fn may_be_fma(b: &Body, x: &str) -> bool {
     };
     let line = b.out[at + def.len()..].lines().next().unwrap_or_default();
     let plain = ["load ", "fadd ", "fsub ", "fmul ", "fdiv ", "fneg ", "sitofp ", "uitofp ", "fpext ", "fptrunc "];
-    !plain.iter().any(|p| line.starts_with(p)) || line.contains("contract")
+    // Tampoco las demás funciones de LLVM: `fneg(fabs(fma))` no se funde.
+    let other = ["fabs", "sqrt", "floor", "ceil", "minimum", "maximum"];
+    let call = line.starts_with("call ") && other.iter().any(|f| line.contains(&format!(" @llvm.{f}.")));
+    !(call || plain.iter().any(|p| line.starts_with(p))) || line.contains("contract")
 }
 
 fn finish_body(b: &Body, header: &str) -> String {
@@ -1150,6 +1165,12 @@ struct Em<'a> {
     /// Buffers de `region.alloc` de la función y sus alias de `region.freeze`: memoria
     /// nueva, disjunta de los parámetros y de los demás buffers locales.
     local_allocs: HashSet<String>,
+    /// Punteros base de asignación de cada buffer local y sus derivados (`region.freeze`,
+    /// `region.view`, `slice.sub`, `region.split`), para comprobar disjunción real incluso
+    /// con `slice.sub` y `reuse(buffers)`.
+    alloc_roots: HashMap<String, Vec<String>>,
+    /// Parámetro slice original del que procede un slice (él mismo o un derivado).
+    param_roots: HashMap<String, String>,
 }
 
 /// Marca, en la lista de buffers que se sueltan al final de una región, de una proyección
@@ -1292,6 +1313,7 @@ impl<'a> Em<'a> {
             }
             match pty {
                 TypeExpr::Slice { elem, .. } if let Some(codec) = osir_core::param_codec(func, pname) => {
+                    self.param_roots.insert(pname.clone(), pname.clone());
                     let parts = osir_core::codec_parts(codec)
                         .ok_or_else(|| self.err(format!("unknown codec `{codec}`")))?;
                     let a = attr_str(self.plan.param_attrs.get(pname).copied().unwrap_or_default());
@@ -1321,6 +1343,7 @@ impl<'a> Em<'a> {
                     compressed.push((pname.clone(), lens));
                 }
                 TypeExpr::Slice { elem, cap, .. } => {
+                    self.param_roots.insert(pname.clone(), pname.clone());
                     let attrs = self
                         .plan
                         .param_attrs
@@ -1669,6 +1692,40 @@ impl<'a> Em<'a> {
         let m = self.module;
         let Some((rid, at)) = owner(m, m.functions_body_of(&self.fname), name) else { return false };
         let user = m.region(rid).nodes[at + 1..].iter().map(|&n| &m.node(n).kind).find(|k| !matches!(k, NodeKind::SliceLen { .. }) && mentions(m, k, name) > 0);
+        let lit = |e: &Expr| if let Expr::Lit(Literal::UInt(n), _) = e { Some(*n) } else { None };
+        if let Some(kind @ NodeKind::ParBlocks { count, outs, body, .. }) = user {
+            // Por bloques: cada uno se escribe entero, de una vez o por tramos seguidos.
+            let Some(o) = outs.iter().find(|o| matches!(&o.slice, Expr::Var(x) if x == name)) else { return false };
+            let (Some(count), Some(size), Some(len)) = (lit(count), lit(&o.size), lit(len)) else { return false };
+            if mentions(m, kind, name) != 1 || count.checked_mul(size) != Some(len) {
+                return false;
+            }
+            let nodes = &m.region(*body).nodes;
+            let whole = |x: &str| {
+                let mut u = nodes.iter().map(|&n| &m.node(n).kind).filter(|k| mentions(m, k, x) > 0);
+                match (u.next(), u.next()) {
+                    (Some(k @ NodeKind::ParFor { .. }), None) => mentions(m, k, x) == 1 && loop_parts(k).is_some_and(|lp| matches!(&lp.out_slice, Expr::Var(o) if o == x) && lp.segment.is_none() && lp.spans.is_none()),
+                    _ => false,
+                }
+            };
+            if whole(&o.slice_var) {
+                return true;
+            }
+            let mut parts = Vec::new();
+            for &n in nodes {
+                let node = m.node(n);
+                match &node.kind {
+                    NodeKind::SliceSub { slice: Expr::Var(x), at, len } if *x == o.slice_var => match (lit(at), lit(len), node.bindings.first()) {
+                        (Some(at), Some(len), Some(part)) if whole(part) => parts.push((at, len)),
+                        _ => return false,
+                    },
+                    k if mentions(m, k, &o.slice_var) > 0 => return false,
+                    _ => {}
+                }
+            }
+            parts.sort_unstable();
+            return parts.iter().try_fold(0u64, |end, &(at, len)| if at <= end { Some(end.max(at.saturating_add(len))) } else { None }).is_some_and(|end| end >= size);
+        }
         let Some(kind @ (NodeKind::ParMap { .. } | NodeKind::ParFor { .. })) = user else { return false };
         let Some(lp) = loop_parts(kind) else { return false };
         if mentions(m, kind, name) != 1 || !matches!(&lp.out_slice, Expr::Var(o) if o == name) || lp.segment.is_some() || lp.spans.is_some() {
@@ -1847,7 +1904,7 @@ impl<'a> Em<'a> {
         let mut deferred: HashSet<NodeId> = HashSet::new();
         let mut skip: HashSet<NodeId> = HashSet::new();
         let mut occupied: HashSet<NodeId> = HashSet::new();
-        if !self.plan.materialize_full && self.plan.auto_gemm && b.depth == 0 && b.spec.is_none() {
+        if !self.plan.materialize_full && self.plan.auto_gemm && b.depth == 0 && b.while_depth == 0 && b.spec.is_none() {
             for ch in auto_chain::find_chains(self.module, rid) {
                 occupied.extend(ch.loops.iter().copied());
                 occupied.extend(ch.between.iter().copied());
@@ -1858,7 +1915,7 @@ impl<'a> Em<'a> {
                 chain_at.insert(ch.loops[0], ch);
             }
         }
-        if !self.plan.materialize_full && b.depth == 0 && b.spec.is_none() {
+        if !self.plan.materialize_full && b.depth == 0 && b.while_depth == 0 && b.spec.is_none() {
             for rc in auto_chain::find_row_chains(self.module, self.func, rid, &occupied) {
                 deferred.extend(rc.per_row_allocs.iter().copied());
                 skip.extend(rc.loops.iter().skip(1).copied());
@@ -1982,7 +2039,7 @@ impl<'a> Em<'a> {
                 })), V::Tok]
             } else if deferred.contains(&nid) {
                 self.chain_placeholder(b, &node)?
-            } else if self.can_pack() && b.depth == 0 && b.spec.is_none()
+            } else if self.can_pack() && b.depth == 0 && b.while_depth == 0 && b.spec.is_none()
                 && matches!(node.kind, NodeKind::RegionAlloc { .. })
                 && let [work, outer, ..] = nodes.as_slice()
                 && let Some((args, written)) = self.pack_blocks(b, rid, &node, *work, *outer)
@@ -2046,19 +2103,51 @@ impl<'a> Em<'a> {
     /// Liga los valores de un nodo ya generado (y apunta sus buffers de `region.alloc`
     /// para liberarlos al salir de la región).
     fn bind_node(&mut self, b: &mut Body, rid: RegionId, node: &Node, produced: Vec<V>, to_free: &mut Vec<(String, String)>) -> LResult<()> {
-        if let NodeKind::RegionFreeze { slice: Expr::Var(src), .. } | NodeKind::RegionView { slice: Expr::Var(src), .. } = &node.kind
-            && self.local_allocs.contains(src)
-        {
-            self.local_allocs.insert(node.bindings[0].clone());
+        if let NodeKind::RegionFreeze { slice: Expr::Var(src), .. } | NodeKind::RegionView { slice: Expr::Var(src), .. } = &node.kind {
+            if self.local_allocs.contains(src) {
+                self.local_allocs.insert(node.bindings[0].clone());
+            }
+            if let Some(root) = self.alloc_roots.get(src).cloned() {
+                self.alloc_roots.insert(node.bindings[0].clone(), root);
+            }
+            if let Some(proot) = self.param_roots.get(src).cloned() {
+                self.param_roots.insert(node.bindings[0].clone(), proot);
+            }
+        }
+        if let NodeKind::SliceSub { slice: Expr::Var(src), .. } = &node.kind {
+            if let Some(root) = self.alloc_roots.get(src).cloned() {
+                self.alloc_roots.insert(node.bindings[0].clone(), root);
+            }
+            if let Some(proot) = self.param_roots.get(src).cloned() {
+                self.param_roots.insert(node.bindings[0].clone(), proot);
+            }
+        }
+        if let NodeKind::RegionSplit { slice: Expr::Var(src), .. } = &node.kind {
+            let root = self.alloc_roots.get(src).cloned();
+            let proot = self.param_roots.get(src).cloned();
+            for dst in node.bindings.iter().take(2) {
+                if let Some(r) = &root {
+                    self.alloc_roots.insert(dst.clone(), r.clone());
+                }
+                if let Some(p) = &proot {
+                    self.param_roots.insert(dst.clone(), p.clone());
+                }
+            }
         }
         if let NodeKind::Io { op: IoOp::Map | IoOp::MapOut, .. } = node.kind
             && let Some((ptr, len)) = self.last_map.take()
         {
             self.local_allocs.insert(node.bindings[0].clone());
+            if let Some(V::Slice(sv)) = produced.first() {
+                self.alloc_roots.insert(node.bindings[0].clone(), sv.mem.ptrs());
+            }
             to_free.push((node.bindings[0].clone(), format!("{UNMAP}{ptr} {len}")));
         }
         if matches!(node.kind, NodeKind::RegionAlloc { .. }) {
             self.local_allocs.insert(node.bindings[0].clone());
+            if let Some(V::Slice(sv)) = produced.first() {
+                self.alloc_roots.insert(node.bindings[0].clone(), sv.mem.ptrs());
+            }
             let bufs = std::mem::take(&mut self.last_alloc);
             if !self.foreign_args.contains(&node.bindings[0]) {
                 for (ptr, heap) in bufs {
@@ -2347,7 +2436,7 @@ impl<'a> Em<'a> {
                     let mut v: Vec<V> = first.into_iter().collect();
                     v.append(&mut self.loop_extra);
                     v
-                } else if self.plan.auto_scan && b.depth == 0 && (toks == [true, false] || toks == [true])
+                } else if self.plan.auto_scan && b.depth == 0 && b.while_depth == 0 && (toks == [true, false] || toks == [true])
                     && let Some(table) = self.prove_table(b, &lp, &node.kind)
                 {
                     let total = self.slice_of(b, lp.in_slice.as_ref().unwrap())?.len.clone();
@@ -2364,7 +2453,7 @@ impl<'a> Em<'a> {
                         }
                         None => self.gen_slice_loop(b, &lp, None, None, None)?.into_iter().collect(),
                     }
-                } else if self.plan.auto_scan && b.depth == 0 && toks == [false]
+                } else if self.plan.auto_scan && b.depth == 0 && b.while_depth == 0 && toks == [false]
                     && let NodeKind::ThetaSeq { in_region, out_region, .. } = &node.kind
                     && let Some(v) = self.try_auto_scan(b, &lp, in_region, out_region)?
                 {
@@ -6065,7 +6154,7 @@ impl<'a> Em<'a> {
     /// comprobación se hace una vez por llamada).
     /// Cada decisión queda anotada en [`Em::size_versions`] para `osirc plan`.
     fn size_spec_candidate(&mut self, b: &Body, lp: &LoopParts) -> Option<(String, Vec<u64>, Vec<u64>)> {
-        if b.depth > 0 {
+        if b.depth > 0 || b.while_depth > 0 {
             return None;
         }
         let module = self.module;
@@ -6274,6 +6363,47 @@ impl<'a> Em<'a> {
             }
         }
         self.gen_slice_loop(b, lp, None, None, None)
+    }
+
+    /// ¿Pertenece el slice de salida `out` a un almacenamiento propio que el cuerpo del
+    /// bucle `lp` no referencia a través de ningún alias (otro `slice.sub` del mismo
+    /// `region.alloc`, mismo parámetro `noalias`, o un búfer reutilizado por `reuse(buffers)`)?
+    pub(super) fn slice_private_to_loop(&self, b: &Body, lp: &LoopParts, out: &str) -> bool {
+        let mut used: HashSet<String> = count_var_uses(self.module, lp.body).into_keys().collect();
+        if let Some(Expr::Var(v)) = &lp.in_slice {
+            used.insert(v.clone());
+        }
+        let mut bound = HashSet::new();
+        collect_bound_names(self.module, lp.body, &mut bound);
+        bound.insert(lp.idx_var.clone());
+        if let Some(v) = &lp.elem_var {
+            bound.insert(v.clone());
+        }
+        if let Some(v) = &lp.acc_var {
+            bound.insert(v.clone());
+        }
+        used.retain(|v| !bound.contains(v));
+        if let Some(out_ptrs) = self.alloc_roots.get(out) {
+            return used.iter().all(|v| {
+                if let Some(vp) = self.alloc_roots.get(v)
+                    && vp.iter().any(|p| out_ptrs.contains(p))
+                {
+                    return false;
+                }
+                if let Some(V::Slice(sv)) = b.vals.get(v)
+                    && sv.mem.ptrs().iter().any(|p| out_ptrs.contains(p))
+                {
+                    return false;
+                }
+                true
+            });
+        }
+        if let Some(p) = self.param_roots.get(out)
+            && self.plan.param_attrs.get(p).is_some_and(|a| a.noalias)
+        {
+            return used.iter().all(|v| self.param_roots.get(v) != Some(p) && v != p && v != out);
+        }
+        false
     }
 
     fn parallel_ok(&self, b: &Body, lp: &LoopParts) -> bool {
@@ -7834,6 +7964,11 @@ impl<'a> Em<'a> {
             let r = self.gen_byte_float(b, &d, acc_ty, &hoists, body)?;
             return Ok(V::S(r, acc_ty.clone()));
         }
+        if !signed && width == IntWidth::W64 && s == "0" && !b.plain_folds.contains(&body)
+            && let Some(w) = self.wide_bytes_of(b, (op, acc_ty), &e, body, idx_var, &hoists)
+        {
+            return self.gen_wide_bytes(b, &w, (op, acc_ty), (start, end, init), (&e, &init_r), idx_var, &hoists, body);
+        }
         if b.gates.is_empty()
             && !b.ungated.contains(&body)
             && b.spec.is_none()
@@ -8580,9 +8715,9 @@ done:
                 }
             }
         }
-        b.depth += 1;
+        b.while_depth += 1;
         let ys = self.gen_region(b, body)?;
-        b.depth -= 1;
+        b.while_depth -= 1;
         let (Some(V::S(c, _)), true) = (ys.first(), ys.len() == 1 + init_v.len()) else {
             return Err(self.err("`theta_while` body must yield `continue` and one value per accumulator"));
         };
@@ -9082,7 +9217,7 @@ done:
             // sobre el bloque aún en L1. Si algún bloque falla, marca `abort` y, al
             // terminar todos, se ejecuta el *fallback* completo, que reescribe `out`.
             let abort = self.tmp("abort");
-            emit(b, format!("{abort} = alloca i8"));
+            let _ = writeln!(b.entry_allocas, "  {abort} = alloca i8");
             emit(b, format!("store i8 0, ptr {abort}"));
             let pinit = match (&init, &cp.fast.lp.kind, &acc_ty) {
                 (Some(i), LoopKind::Reduce(op), Some(t)) => Some((i.clone(), t.clone(), *op)),
@@ -9786,7 +9921,7 @@ done:
         let pool = if self.plan.dynamic_devices { "osir_rt_auto_parts" } else { "osir_rt_par_for_parts" };
         self.decl(format!("declare i64 @{pool}(i64, i64, i64, ptr, ptr)"));
         let ctx = self.tmp("ctx");
-        emit(b, format!("{ctx} = alloca {cty}"));
+        let _ = writeln!(b.entry_allocas, "  {ctx} = alloca {cty}");
         for (j, (lt, v)) in fields.iter().zip(&field_vals).enumerate() {
             let p = self.tmp("cf");
             emit(b, format!("{p} = getelementptr inbounds {cty}, ptr {ctx}, i32 0, i32 {j}"));
@@ -9801,7 +9936,7 @@ done:
             let parts = self.tmp("parts");
             // En modo automático cada acelerador puede añadir un parcial.
             let slots = MAX_PARTS + if self.plan.dynamic_devices { 2 } else { 0 };
-            emit(b, format!("{parts} = alloca [{slots} x {plt}]"));
+            let _ = writeln!(b.entry_allocas, "  {parts} = alloca [{slots} x {plt}]");
             let p = self.tmp("cf");
             emit(b, format!("{p} = getelementptr inbounds {cty}, ptr {ctx}, i32 0, i32 {parts_field}"));
             emit(b, format!("store ptr {parts}, ptr {p}"));

@@ -246,6 +246,9 @@ class Qwen35:
         for i in range(0, len(tokens), lote):
             self._prefill([int(t) for t in tokens[i:i + lote]])
 
+    def entrada_cabeza(self, h):
+        return rms(h) * self.norm
+
     def cabeza(self, h):
         return self.lin(h, self.lm_head)
 
@@ -265,7 +268,7 @@ class Qwen35:
         h = self._prefill(tokens, {c: ocultos[:, j] for j, c in enumerate(capas)})
         if not logits:
             return None, ocultos
-        return self.cabeza(rms(h[-1:] if logits == "ultimo" else h) * self.norm), ocultos
+        return self.cabeza(self.entrada_cabeza(h[-1:] if logits == "ultimo" else h)), ocultos
 
     def recorta(self, pos):
         """Olvida los tokens desde `pos`, hasta donde empezó el último `bloque` reversible. Repite
@@ -291,7 +294,7 @@ class Qwen35:
             x = rms(h) * L["n2"]
             gu = self.lin(x, L["gu"])
             f = gu.shape[1] // 2
-            h = h + self.lin(silu(gu[:, :f]) * gu[:, f:], L["down"])
+            h = h + self.salida_mlp(h, silu(gu[:, :f]) * gu[:, f:], L["down"])
             if i in guarda:
                 guarda[i][...] = h
         self.pos += T
@@ -348,6 +351,9 @@ class Qwen35:
     def norma_bloque(self, x, peso):
         return rms(x) * peso
 
+    def salida_mlp(self, residual, x, peso):
+        return self.lin(x, peso)
+
     def activa_mlp(self, i, gate):
         return silu(gate)
 
@@ -363,9 +369,9 @@ class Qwen35:
             x = self.norma_bloque(h, L["n2"])
             gu = self.lin(x, L["gu"])
             f = gu.shape[0] // 2
-            h = h + self.lin(self.activa_mlp(i, gu[:f]) * gu[f:], L["down"])
+            h = h + self.salida_mlp(h, self.activa_mlp(i, gu[:f]) * gu[f:], L["down"])
         self.pos += 1
-        return self.lin(rms(h) * self.norm, self.lm_head) if logits else None
+        return self.lin(self.entrada_cabeza(h), self.lm_head) if logits else None
 
 
 def abre(modelo, gemv, decode, lote, modo="auto", remide=False, contexto=4096):

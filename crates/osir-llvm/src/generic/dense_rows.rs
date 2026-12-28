@@ -239,8 +239,7 @@ impl Em<'_> {
             || out.atomic.is_some()
             // Eight reads precede the first store. Never use a potentially
             // aliased output or a kernel already specialized for one row.
-            || !matches!(&lp.out_slice, Expr::Var(v) if self.local_allocs.contains(v)
-                || self.plan.param_attrs.get(v).is_some_and(|a| a.noalias))
+            || !matches!(&lp.out_slice, Expr::Var(v) if self.slice_private_to_loop(b, lp, v))
             || self.module.schedules.get(&self.fname)
                 .and_then(|s| s.graph_rows).is_some_and(|r| r.single_row)
             || !matches!(out.mem, Mem::Scalar(_))

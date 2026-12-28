@@ -48,6 +48,11 @@ const DIRECT_GRAIN: u64 = 500_000;
 /// gana siempre hasta 10 MiB (1,7× con K = 16) y desde 12 depende de la forma: seis filas
 /// separadas que faltan en la caché frenan al núcleo, y con 16 MiB llega a perder un 25 %.
 const PLACED_BYTES: u64 = 8 << 20;
+/// Salida que se llena antes de aplicarle el resto del cuerpo ([`Em::gemm_sums_fit`]): cabe con
+/// holgura en la L2 de los M, de 16 MiB para cuatro núcleos.
+const LATE_BYTES: u64 = 1 << 20;
+/// Y de cuántas en cuántas filas. Divide a `SR`.
+const LATE_ROWS: u64 = 8;
 /// ¿Van por bloques las sumas en orden (`ieee754`)? Medido en ARM64; en x86-64 siguen con
 /// [`super::row_folds`] hasta medirlo.
 #[inline]
@@ -1079,7 +1084,8 @@ fn converted(id: NodeId, node: &Node, pure: &HashMap<String, Converted>, bound: 
 /// Franja de una unidad de bloques: `mc` filas desde `mlo` (`span` válidas) de los
 /// paneles `p0..p1`; `obase` es el desplazamiento del lote en la salida.
 struct Strip<'a> {
-    strip: &'a str,
+    /// `None`: las sumas ya están en la salida y se transforman en su sitio.
+    strip: Option<&'a str>,
     mc: u64,
     mlo: &'a str,
     span: &'a str,
@@ -1103,7 +1109,7 @@ struct Placed {
 }
 
 struct Epilogue<'a> {
-    strip: &'a str,
+    strip: Option<&'a str>,
     /// Primera fila de la franja que falta por copiar.
     from: &'a str,
     plm: &'a str,
@@ -1112,6 +1118,12 @@ struct Epilogue<'a> {
     n0: &'a str,
     cols: &'a str,
     obase: &'a str,
+}
+
+/// Sufijo de LLVM del vector escalable `vt`.
+fn p_suffix(vt: &str) -> String {
+    let (n, t) = vt.trim_start_matches("<vscale x ").trim_end_matches('>').split_once(" x ").expect("scalable vector");
+    format!("nxv{n}{}", match t { "float" => "f32", "half" => "f16", t => t })
 }
 
 /// Resultado de [`Em::gemm_guard`].
@@ -1456,11 +1468,11 @@ impl Em<'_> {
     }
 
     /// Los bloques leen A y B mientras ya se han escrito otros elementos: la salida tiene
-    /// que ser un parámetro `noalias` (disjunto de los demás en el plan) o un buffer de
-    /// `region.alloc` (memoria nueva).
+    /// que ser un parámetro `noalias` (o un `slice.sub` suyo) o un buffer de `region.alloc`
+    /// (o un `slice.sub` suyo) sin solapamiento con ninguna lectura del cuerpo.
     fn gemm_out_private(&self, b: &Body, lp: &LoopParts) -> bool {
         let Expr::Var(out) = &lp.out_slice else { return false };
-        (self.plan.param_attrs.get(out).is_some_and(|a| a.noalias) || self.local_allocs.contains(out))
+        self.slice_private_to_loop(b, lp, out)
             && matches!(b.vals.get(out), Some(V::Slice(s)) if s.atomic.is_none() && matches!(s.mem, Mem::Scalar(_)))
     }
 
@@ -1468,6 +1480,9 @@ impl Em<'_> {
     pub(super) fn try_gemm(&mut self, b: &mut Body, lp: &LoopParts) -> LResult<bool> {
         let ordered = || classify_as(self.module, lp, true).filter(|g| ordered_gemm() && g.kind == GemmKind::F32);
         let Some(mut g) = classify(self.module, lp).or_else(ordered) else { return Ok(false) };
+        if crate::layout::civic::verify_cpu_gemm_tile(mr(), NR, g.kind.wide(), g.ordered).is_none() {
+            return Ok(false);
+        }
         // Los pliegues de más irían elemento a elemento en el epílogo; por filas, a la vez.
         let folds = self.module.region(lp.body).nodes.iter().filter(|&&n| matches!(self.module.node(n).kind, NodeKind::Fold { .. })).count();
         if g.ordered && folds > 1 {
@@ -2135,7 +2150,7 @@ impl Em<'_> {
         emit(kb, format!("{p1x} = add i64 {p0}, {pg}"));
         let p1 = self.umin(kb, &p1x, &sz.npan.clone());
         let placed = if self.gemm_stores_sum(g, lp, &out_sv)? {
-            Some(self.gemm_place(kb, g, &sz, &out_sv, (&p0, &p1), (&mlo, &obase), 4, None, None)?)
+            Some(self.gemm_place(kb, g, &sz, &out_sv, (&p0, &p1), (&mlo, &obase), 4, None, None, false)?)
         } else {
             None
         };
@@ -2195,7 +2210,7 @@ impl Em<'_> {
             self.loop_end(kb, fr, &[]);
             self.loop_end(kb, fp, &[]);
         }
-        let st = Strip { strip: &strip, mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
+        let st = Strip { strip: Some(&strip), mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
         self.gemm_strip_epilogue(kb, lp, g, &sz, &mut v, &st, &out_sv)?;
         self.loop_end(kb, f, &[]);
         Ok(())
@@ -2554,9 +2569,82 @@ impl Em<'_> {
         emit(kb, format!("{bz} = mul i64 {by}, {}", sz.k));
         emit(kb, format!("{bzn} = mul i64 {bz}, {NR}"));
         emit(kb, format!("{bpp} = getelementptr inbounds float, ptr {bp}, i64 {bzn}"));
-        emit(kb, format!("call void @{mk}(ptr {ap_unit}, i64 {ngr}, ptr {bpp}, i64 {npl}, i64 {}, ptr {strip}, i64 {mc})", sz.k));
-        let st = Strip { strip, mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: None };
+        let whole_out = self.gemm_stores_sum(g, lp, &out_sv)?;
+        let placed = self.gemm_sme_tiles(kb, g, sz, &out_sv, &mk, [ap_unit, &bpp, strip], &sz.k, [&ngr, &npl, &span], (&p0, &p1), (&mlo, &obase), whole_out)?;
+        let st = Strip { strip: Some(strip), mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
         self.gemm_strip_epilogue(kb, lp, g, sz, &mut v, &st, &out_sv)
+    }
+
+    /// ¿Caben las sumas en la salida, seguidas por columnas? Entonces el núcleo de SME las deja
+    /// allí y el resto del cuerpo se aplica después, en su sitio: una franja por bloque obliga a
+    /// pasar de la unidad de SME al núcleo cada 32 KiB, y en el M4 eso cuesta más que el producto
+    /// si K es pequeña (0,131 ms frente a 0,056 con K = 64, M = 256 y N = 1.024;
+    /// benchmarks/results/2026-12-28-onnx-velocidad.md).
+    fn gemm_sums_fit(&self, g: &Gemm, out: &SliceV) -> LResult<bool> {
+        let same = matches!(out.mem, Mem::Scalar(_)) && !matches!(out.elem, TypeExpr::Named(_)) && ["float", "i32"].contains(&self.lty(&out.elem)?);
+        Ok(same && g.cuts[g.n].vars.is_empty() && g.cuts[g.n].lit == 1)
+    }
+
+    /// Los productos de una unidad de SME: `ngr` grupos de `SR` filas de `a` por `npl` paneles de
+    /// `b`. Con `whole_out`, los grupos y los pares de paneles enteros van directos a la salida, y
+    /// a la franja, solo lo que sobra.
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_sme_tiles(
+        &mut self,
+        kb: &mut Body,
+        g: &Gemm,
+        sz: &Sizes,
+        out: &SliceV,
+        mk: &str,
+        [a, b, strip]: [&str; 3],
+        k: &str,
+        [ngr, npl, span]: [&str; 3],
+        (p0, p1): (&str, &str),
+        (mlo, obase): (&str, &str),
+        whole_out: bool,
+    ) -> LResult<Option<Placed>> {
+        let mc = self.gemm_tune(true).0;
+        let acc = g.kind.acc_ty();
+        if !whole_out {
+            emit(kb, format!("call void @{mk}(ptr {a}, i64 {ngr}, ptr {b}, i64 {npl}, i64 {k}, ptr {strip}, i64 {}, i64 {NR})", mc * NR));
+            return Ok(None);
+        }
+        let [rows, whole] = ["gwr", "gwg"].map(|n| self.tmp(n));
+        emit(kb, format!("{rows} = and i64 {span}, {}", -(SR as i64)));
+        emit(kb, format!("{whole} = udiv i64 {span}, {SR}"));
+        let w = self.gemm_place(kb, g, sz, out, (p0, p1), (mlo, obase), NR, None, Some((&rows, span)), true)?;
+        let [n, n0, c, left, ka, a1, c1, over, kb1, b1, c2, at] = ["gwn", "gwn", "gwc", "gwg", "gwk", "gwa", "gwc", "gwn", "gwk", "gwb", "gwc", "gwt"].map(|n| self.tmp(n));
+        emit(kb, format!("{n} = sub i64 {}, {p0}", w.to));
+        emit(kb, format!("{n0} = mul i64 {p0}, {NR}"));
+        emit(kb, format!("{c} = getelementptr {acc}, ptr {}, i64 {n0}", w.out));
+        // Filas que sobran, de esos paneles.
+        emit(kb, format!("{left} = sub i64 {ngr}, {whole}"));
+        emit(kb, format!("{ka} = mul i64 {k}, {rows}"));
+        emit(kb, format!("{a1} = getelementptr inbounds i32, ptr {a}, i64 {ka}"));
+        emit(kb, format!("{at} = mul i64 {rows}, {NR}"));
+        emit(kb, format!("{c1} = getelementptr inbounds {acc}, ptr {strip}, i64 {at}"));
+        // Paneles que sobran, con todas las filas.
+        emit(kb, format!("{over} = sub i64 {npl}, {n}"));
+        let nk = self.gemm_mul(kb, &n, k, &mut None);
+        emit(kb, format!("{kb1} = mul i64 {nk}, {NR}"));
+        emit(kb, format!("{b1} = getelementptr inbounds i32, ptr {b}, i64 {kb1}"));
+        let past = self.gemm_mul(kb, &n, &(mc * NR).to_string(), &mut None);
+        emit(kb, format!("{c2} = getelementptr inbounds {acc}, ptr {strip}, i64 {past}"));
+        let (pan, nr) = ((mc * NR).to_string(), NR.to_string());
+        let calls = [(a, whole.as_str(), b, n.as_str(), c.as_str(), nr.as_str(), w.stride.as_str()), (&a1, &left, b, &n, &c1, &pan, &nr), (a, ngr, &b1, &over, &c2, &pan, &nr)];
+        for (a, groups, b, panels, c, pan, rs) in calls {
+            // Entrar en modo streaming para nada cuesta.
+            let (l_do, l_next) = (self.lbl("gwdo"), self.lbl("gwskip"));
+            let [some, x] = ["gwx", "gwx"].map(|n| self.tmp(n));
+            emit(kb, format!("{x} = call i64 @llvm.umin.i64(i64 {groups}, i64 {panels})"));
+            emit(kb, format!("{some} = icmp ne i64 {x}, 0"));
+            emit(kb, format!("br i1 {some}, label %{l_do}, label %{l_next}"));
+            block(kb, &l_do);
+            emit(kb, format!("call void @{mk}(ptr {a}, i64 {groups}, ptr {b}, i64 {panels}, i64 {k}, ptr {c}, i64 {pan}, i64 {rs})"));
+            emit(kb, format!("br label %{l_next}"));
+            block(kb, &l_next);
+        }
+        Ok(Some(w))
     }
 
     /// ¿El cuerpo solo guarda la suma, seguida por columnas? Entonces la franja no hace falta:
@@ -2596,8 +2684,9 @@ impl Em<'_> {
     /// Los paneles enteros de `p0..p1` van a la salida, si `when` (un `i1`, o siempre); de las
     /// `span` filas, las primeras `rows`, o todas si no se dan. El último panel también cuenta
     /// como entero si sus columnas son un múltiplo de `lanes`, lo que escribe el núcleo de una vez.
+    /// Con `pairs`, un número par de paneles.
     #[allow(clippy::too_many_arguments)]
-    fn gemm_place(&mut self, kb: &mut Body, g: &Gemm, sz: &Sizes, out: &SliceV, (p0, p1): (&str, &str), (mlo, obase): (&str, &str), lanes: u64, when: Option<&str>, rows: Option<(&str, &str)>) -> LResult<Placed> {
+    fn gemm_place(&mut self, kb: &mut Body, g: &Gemm, sz: &Sizes, out: &SliceV, (p0, p1): (&str, &str), (mlo, obase): (&str, &str), lanes: u64, when: Option<&str>, rows: Option<(&str, &str)>, pairs: bool) -> LResult<Placed> {
         let Mem::Scalar(mem) = &out.mem else { return Err(self.err("gemm: output is not a scalar slice")) };
         self.decl("declare i64 @llvm.umax.i64(i64, i64)".into());
         let mut full = self.tmp("gwp");
@@ -2615,8 +2704,15 @@ impl Em<'_> {
             full = some;
         }
         let end = self.umin(kb, &full, p1);
-        let to = self.tmp("gwt");
+        let mut to = self.tmp("gwt");
         emit(kb, format!("{to} = call i64 @llvm.umax.i64(i64 {end}, i64 {p0})"));
+        if pairs {
+            let [n, even, last] = ["gwt", "gwt", "gwt"].map(|n| self.tmp(n));
+            emit(kb, format!("{n} = sub i64 {to}, {p0}"));
+            emit(kb, format!("{even} = and i64 {n}, -2"));
+            emit(kb, format!("{last} = add i64 {p0}, {even}"));
+            to = last;
+        }
         let mut left = to.clone();
         if let Some((rows, span)) = rows {
             let all = self.tmp("gwa");
@@ -2690,7 +2786,7 @@ impl Em<'_> {
             emit(kb, format!("{once} = icmp ult i64 {km}, {kc}"));
             emit(kb, format!("{near} = icmp ule i64 {}, {}", out_sv.len, PLACED_BYTES / 4));
             emit(kb, format!("{when} = and i1 {once}, {near}"));
-            Some(self.gemm_place(kb, g, sz, &out_sv, (&p0, &p1), (&mlo, &obase), NR, Some(&when), Some((&first, &span)))?)
+            Some(self.gemm_place(kb, g, sz, &out_sv, (&p0, &p1), (&mlo, &obase), NR, Some(&when), Some((&first, &span)), false)?)
         } else {
             None
         };
@@ -2894,7 +2990,7 @@ impl Em<'_> {
         self.loop_end(kb, fg, &[]);
         self.loop_end(kb, fp, &[]);
         self.loop_end(kb, fk, &[]);
-        let strip = Strip { strip, mc, mlo: &mlo, span: &span, p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
+        let strip = Strip { strip: Some(strip), mc, mlo: &mlo, span: &span, p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
         self.gemm_strip_epilogue(kb, lp, g, sz, &mut v, &strip, &out_sv)
     }
 
@@ -3551,48 +3647,91 @@ impl Em<'_> {
         let strip = self.tmp("gstrip");
         let _ = writeln!(kb.entry_allocas, "  {strip} = alloca [{} x {acc_ty}], align 64", mc * NR * pge);
         let out_sv = self.slice_of(kb, &lp.out_slice)?;
-        let f = self.loop_begin(kb, "%lo", "%hi", "i64", false, &[], &[], lp.body);
-        let u = f.iv.clone();
-        let [mb, pgi, beta] = self.gemm_unit_digits(kb, &sz, &u, true);
-        let mut v = self.gemm_batch_digits(kb, g, &sz, &beta);
-        let mut obase = "0".to_string();
-        for t in g.batch() {
-            let x = v[t].clone().expect("batch digit");
-            let p = self.gemm_mul(kb, &sz.c[t].clone(), &x, &mut None);
-            obase = self.gemm_add(kb, &obase, &p, &mut None);
+        let whole_out = self.gemm_sums_fit(g, &out_sv)?;
+        // Con más cuerpo que la suma, se aplica cada `LATE_BYTES` de salida.
+        let late = whole_out && !self.gemm_stores_sum(g, lp, &out_sv)?;
+        let fg = late.then(|| {
+            let [n, up, end, base, top] = ["gwu", "gwu", "gwu", "gwu", "gwu"].map(|n| self.tmp(n));
+            let units = (LATE_BYTES / (mc * NR * pg * 4)).max(1);
+            emit(kb, format!("{n} = sub i64 %hi, %lo"));
+            let groups = self.ceil_div(kb, &n, units);
+            let f = self.loop_begin(kb, "0", &groups, "i64", false, &[], &[], lp.body);
+            emit(kb, format!("{up} = mul i64 {}, {units}", f.iv));
+            emit(kb, format!("{base} = add i64 %lo, {up}"));
+            emit(kb, format!("{top} = add i64 {base}, {units}"));
+            emit(kb, format!("{end} = call i64 @llvm.umin.i64(i64 {top}, i64 %hi)"));
+            (f, base, end)
+        });
+        let (lo, hi) = fg.as_ref().map_or(("%lo", "%hi"), |(_, a, b)| (a, b));
+        for after in [false, true] {
+            if after && !late {
+                break;
+            }
+            let f = self.loop_begin(kb, lo, hi, "i64", false, &[], &[], lp.body);
+            let u = f.iv.clone();
+            let [mb, pgi, beta] = self.gemm_unit_digits(kb, &sz, &u, true);
+            let mut v = self.gemm_batch_digits(kb, g, &sz, &beta);
+            let mut obase = "0".to_string();
+            for t in g.batch() {
+                let x = v[t].clone().expect("batch digit");
+                let p = self.gemm_mul(kb, &sz.c[t].clone(), &x, &mut None);
+                obase = self.gemm_add(kb, &obase, &p, &mut None);
+            }
+            let (mlo, mhi0) = (self.tmp("gmlo"), self.tmp("gmhi"));
+            emit(kb, format!("{mlo} = mul i64 {mb}, {mc}"));
+            emit(kb, format!("{mhi0} = add i64 {mlo}, {mc}"));
+            let mhi = self.umin(kb, &mhi0, &sz.r[g.m].clone());
+            let span = self.tmp("gspan");
+            emit(kb, format!("{span} = sub i64 {mhi}, {mlo}"));
+            let (p0, p1x) = (self.tmp("gp0"), self.tmp("gp1"));
+            emit(kb, format!("{p0} = mul i64 {pgi}, {pg}"));
+            emit(kb, format!("{p1x} = add i64 {p0}, {pg}"));
+            let p1 = self.umin(kb, &p1x, &sz.npan.clone());
+            if after {
+                let rows = self.tmp("gwr");
+                emit(kb, format!("{rows} = and i64 {span}, {}", -(SR as i64)));
+                let w = self.gemm_place(kb, g, &sz, &out_sv, (&p0, &p1), (&mlo, &obase), NR, None, None, true)?;
+                // De pocas en pocas filas: todas las de la unidad, con una zancada múltiplo de
+                // 4 KiB, caen en los mismos conjuntos de la L1 y se echan unas a otras.
+                let [nb, at, from] = ["gwr", "gwr", "gwr"].map(|n| self.tmp(n));
+                emit(kb, format!("{nb} = udiv i64 {rows}, {LATE_ROWS}"));
+                let fb = self.loop_begin(kb, "0", &nb, "i64", false, &[], &[], lp.body);
+                emit(kb, format!("{at} = mul i64 {}, {LATE_ROWS}", fb.iv));
+                emit(kb, format!("{from} = add i64 {mlo}, {at}"));
+                let span = LATE_ROWS.to_string();
+                let st = Strip { strip: None, mc, mlo: &from, span: &span, p0: &p0, p1: &w.to, obase: &obase, placed: None };
+                self.gemm_strip_epilogue(kb, lp, g, &sz, &mut v, &st, &out_sv)?;
+                self.loop_end(kb, fb, &[]);
+                self.loop_end(kb, f, &[]);
+                continue;
+            }
+            let ngr = self.ceil_div(kb, &span, SR);
+            let npl = self.tmp("gnpl");
+            emit(kb, format!("{npl} = sub i64 {p1}, {p0}"));
+            // Paneles de B del grupo: bp + ((beta·npan + p0)·k_grp)·NR palabras de 32 bits.
+            let (bx, by, bz, bpp) = (self.tmp("gbb"), self.tmp("gbb"), self.tmp("gbb"), self.tmp("gbpp"));
+            emit(kb, format!("{bx} = mul i64 {beta}, {}", sz.npan));
+            emit(kb, format!("{by} = add i64 {bx}, {p0}"));
+            emit(kb, format!("{bz} = mul i64 {by}, {k_grp}"));
+            let bzn = self.tmp("gbzn");
+            emit(kb, format!("{bzn} = mul i64 {bz}, {NR}"));
+            emit(kb, format!("{bpp} = getelementptr inbounds i32, ptr %bp, i64 {bzn}"));
+            // Paneles de A del bloque: ap + ((beta·nap + mlo/SR)·k_grp)·SR palabras de 32 bits.
+            let (ax, aq, ay, az, azn, app) = (self.tmp("gab"), self.tmp("gaq"), self.tmp("gab"), self.tmp("gab"), self.tmp("gazn"), self.tmp("gapp"));
+            emit(kb, format!("{ax} = mul i64 {beta}, {nap}"));
+            emit(kb, format!("{aq} = udiv i64 {mlo}, {SR}"));
+            emit(kb, format!("{ay} = add i64 {ax}, {aq}"));
+            emit(kb, format!("{az} = mul i64 {ay}, {k_grp}"));
+            emit(kb, format!("{azn} = mul i64 {az}, {SR}"));
+            emit(kb, format!("{app} = getelementptr inbounds i32, ptr %ap, i64 {azn}"));
+            let placed = self.gemm_sme_tiles(kb, g, &sz, &out_sv, &mk, [&app, &bpp, &strip], &k_grp, [&ngr, &npl, &span], (&p0, &p1), (&mlo, &obase), whole_out)?;
+            let st = Strip { strip: Some(&strip), mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: placed.as_ref() };
+            self.gemm_strip_epilogue(kb, lp, g, &sz, &mut v, &st, &out_sv)?;
+            self.loop_end(kb, f, &[]);
         }
-        let (mlo, mhi0) = (self.tmp("gmlo"), self.tmp("gmhi"));
-        emit(kb, format!("{mlo} = mul i64 {mb}, {mc}"));
-        emit(kb, format!("{mhi0} = add i64 {mlo}, {mc}"));
-        let mhi = self.umin(kb, &mhi0, &sz.r[g.m].clone());
-        let span = self.tmp("gspan");
-        emit(kb, format!("{span} = sub i64 {mhi}, {mlo}"));
-        let ngr = self.ceil_div(kb, &span, SR);
-        let (p0, p1x, npl) = (self.tmp("gp0"), self.tmp("gp1"), self.tmp("gnpl"));
-        emit(kb, format!("{p0} = mul i64 {pgi}, {pg}"));
-        emit(kb, format!("{p1x} = add i64 {p0}, {pg}"));
-        let p1 = self.umin(kb, &p1x, &sz.npan.clone());
-        emit(kb, format!("{npl} = sub i64 {p1}, {p0}"));
-        // Paneles de B del grupo: bp + ((beta·npan + p0)·k_grp)·NR palabras de 32 bits.
-        let (bx, by, bz, bpp) = (self.tmp("gbb"), self.tmp("gbb"), self.tmp("gbb"), self.tmp("gbpp"));
-        emit(kb, format!("{bx} = mul i64 {beta}, {}", sz.npan));
-        emit(kb, format!("{by} = add i64 {bx}, {p0}"));
-        emit(kb, format!("{bz} = mul i64 {by}, {k_grp}"));
-        let bzn = self.tmp("gbzn");
-        emit(kb, format!("{bzn} = mul i64 {bz}, {NR}"));
-        emit(kb, format!("{bpp} = getelementptr inbounds i32, ptr %bp, i64 {bzn}"));
-        // Paneles de A del bloque: ap + ((beta·nap + mlo/SR)·k_grp)·SR palabras de 32 bits.
-        let (ax, aq, ay, az, azn, app) = (self.tmp("gab"), self.tmp("gaq"), self.tmp("gab"), self.tmp("gab"), self.tmp("gazn"), self.tmp("gapp"));
-        emit(kb, format!("{ax} = mul i64 {beta}, {nap}"));
-        emit(kb, format!("{aq} = udiv i64 {mlo}, {SR}"));
-        emit(kb, format!("{ay} = add i64 {ax}, {aq}"));
-        emit(kb, format!("{az} = mul i64 {ay}, {k_grp}"));
-        emit(kb, format!("{azn} = mul i64 {az}, {SR}"));
-        emit(kb, format!("{app} = getelementptr inbounds i32, ptr %ap, i64 {azn}"));
-        emit(kb, format!("call void @{mk}(ptr {app}, i64 {ngr}, ptr {bpp}, i64 {npl}, i64 {k_grp}, ptr {strip}, i64 {mc})"));
-        let st = Strip { strip: &strip, mc, mlo: &mlo, span: &span, p0: &p0, p1: &p1, obase: &obase, placed: None };
-        self.gemm_strip_epilogue(kb, lp, g, &sz, &mut v, &st, &out_sv)?;
-        self.loop_end(kb, f, &[]);
+        if let Some((f, ..)) = fg {
+            self.loop_end(kb, f, &[]);
+        }
         Ok(())
     }
 
@@ -3816,13 +3955,14 @@ impl Em<'_> {
         let wide = 4 / align;
         let pt4 = "<vscale x 4 x i1>";
         let mut s = String::new();
-        let _ = writeln!(s, "define internal void @{name}(ptr noalias readonly %a, i64 %ngr, ptr noalias readonly %bp, i64 %npl, i64 %kg, ptr noalias %c, i64 %mc) #405 {{");
+        let _ = writeln!(s, "define internal void @{name}(ptr noalias readonly %a, i64 %ngr, ptr noalias readonly %bp, i64 %npl, i64 %kg, ptr noalias %c, i64 %pan, i64 %rs) #405 {{");
         let _ = writeln!(s, "entry:");
         let _ = writeln!(s, "  %p4 = call {pt4} @llvm.aarch64.sve.ptrue.nxv4i1(i32 31)");
         let _ = writeln!(s, "  %pw = call {pt} @llvm.aarch64.sve.ptrue.{pt_suf}(i32 31)");
         let _ = writeln!(s, "  %kb = mul i64 %kg, {}", NR * wide);
         let _ = writeln!(s, "  %ka = mul i64 %kg, {}", SR * wide);
-        let _ = writeln!(s, "  %pan = mul i64 %mc, {NR}");
+        let _ = writeln!(s, "  %rs16 = shl i64 %rs, 4");
+        let _ = writeln!(s, "  %rs32 = shl i64 %rs, 5");
         let _ = writeln!(s, "  %np1 = add i64 %npl, 1");
         let _ = writeln!(s, "  %npp = lshr i64 %np1, 1");
         let _ = writeln!(s, "  %e0 = icmp eq i64 %npp, 0");
@@ -3847,38 +3987,20 @@ impl Em<'_> {
         let _ = writeln!(s, "  %ao = mul i64 %gi, %ka");
         let _ = writeln!(s, "  %ag = getelementptr inbounds {elem}, ptr %a, i64 %ao");
         let _ = writeln!(s, "  call void @llvm.aarch64.sme.zero(i32 255)");
-        let _ = writeln!(s, "  br label %kl");
-        let _ = writeln!(s, "kl:");
-        let _ = writeln!(s, "  %d = phi i64 [ 0, %gr ], [ %dn, %kl ]");
-        let _ = writeln!(s, "  %da = mul i64 %d, {}", SR * wide);
-        let _ = writeln!(s, "  %db = mul i64 %d, {}", NR * wide);
-        let _ = writeln!(s, "  %pa0 = getelementptr inbounds {elem}, ptr %ag, i64 %da");
-        let _ = writeln!(s, "  %pa1 = getelementptr inbounds {elem}, ptr %pa0, i64 {}", 16 * wide);
-        let _ = writeln!(s, "  %pb0 = getelementptr inbounds {elem}, ptr %b0, i64 %db");
-        let _ = writeln!(s, "  %pb1 = getelementptr inbounds {elem}, ptr %b1, i64 %db");
-        let _ = writeln!(s, "  %a0 = load {vt}, ptr %pa0, align {align}");
-        let _ = writeln!(s, "  %a1 = load {vt}, ptr %pa1, align {align}");
-        let _ = writeln!(s, "  %v0 = load {vt}, ptr %pb0, align {align}");
-        let _ = writeln!(s, "  %v1 = load {vt}, ptr %pb1, align {align}");
-        for (t, x, y) in [(0, "a0", "v0"), (1, "a0", "v1"), (2, "a1", "v0"), (3, "a1", "v1")] {
-            let _ = writeln!(s, "  call void {mopa}(i32 {t}, {pt} %pw, {pt} %pw, {vt} %{x}, {vt} %{y})");
-        }
-        let _ = writeln!(s, "  %dn = add nuw i64 %d, 1");
-        let _ = writeln!(s, "  %dd = icmp eq i64 %dn, %kg");
-        let _ = writeln!(s, "  br i1 %dd, label %st, label %kl");
+        self.gemm_sme_k_loop(&mut s, "%kg", vt, pt, "%pw", elem, wide, align, mopa);
         let _ = writeln!(s, "st:");
-        let _ = writeln!(s, "  %r0 = mul i64 %gi, 512");
+        let _ = writeln!(s, "  %r0 = mul i64 %gi, %rs32");
         let _ = writeln!(s, "  %t0 = getelementptr inbounds {out_ty}, ptr %s0, i64 %r0");
         let _ = writeln!(s, "  %t1 = getelementptr inbounds {out_ty}, ptr %s1, i64 %r0");
         let _ = writeln!(s, "  br label %sl");
         let _ = writeln!(s, "sl:");
         let _ = writeln!(s, "  %x = phi i32 [ 0, %st ], [ %xn, %sl ]");
         let _ = writeln!(s, "  %x64 = zext i32 %x to i64");
-        let _ = writeln!(s, "  %xo = mul i64 %x64, 16");
+        let _ = writeln!(s, "  %xo = mul i64 %x64, %rs");
         let _ = writeln!(s, "  %y0 = getelementptr inbounds {out_ty}, ptr %t0, i64 %xo");
-        let _ = writeln!(s, "  %y2 = getelementptr inbounds {out_ty}, ptr %y0, i64 256");
+        let _ = writeln!(s, "  %y2 = getelementptr inbounds {out_ty}, ptr %y0, i64 %rs16");
         let _ = writeln!(s, "  %y1 = getelementptr inbounds {out_ty}, ptr %t1, i64 %xo");
-        let _ = writeln!(s, "  %y3 = getelementptr inbounds {out_ty}, ptr %y1, i64 256");
+        let _ = writeln!(s, "  %y3 = getelementptr inbounds {out_ty}, ptr %y1, i64 %rs16");
         let _ = writeln!(s, "  call void @llvm.aarch64.sme.st1w.horiz({pt4} %p4, ptr %y0, i32 0, i32 %x)");
         let _ = writeln!(s, "  call void @llvm.aarch64.sme.st1w.horiz({pt4} %p4, ptr %y1, i32 1, i32 %x)");
         let _ = writeln!(s, "  call void @llvm.aarch64.sme.st1w.horiz({pt4} %p4, ptr %y2, i32 2, i32 %x)");
@@ -3904,22 +4026,72 @@ impl Em<'_> {
         name.to_string()
     }
 
+    /// El bucle de K de los núcleos de SME, desde `gr` hasta `st`: en cada paso, dos vectores
+    /// de A, dos de B y cuatro teselas. Con SME2 se cargan cuatro vectores por instrucción: con
+    /// K = 128 el M4 pasa de 1.785 a 1.985 GFLOP/s, y con K = 512, de 1.954 a 1.997
+    /// (benchmarks/results/2026-12-28-onnx-velocidad.md). El orden de las sumas es el mismo.
+    #[allow(clippy::too_many_arguments)]
+    fn gemm_sme_k_loop(&mut self, s: &mut String, k: &str, vt: &str, pt: &str, p: &str, elem: &str, wide: u64, align: u64, mopa: &str) {
+        let (sr, nr, one) = (SR * wide, NR * wide, 16 * wide);
+        let tiles = |s: &mut String, [a0, a1, v0, v1]: [&str; 4]| {
+            for (t, x, y) in [(0, a0, v0), (1, a0, v1), (2, a1, v0), (3, a1, v1)] {
+                let _ = writeln!(s, "  call void {mopa}(i32 {t}, {pt} {p}, {pt} {p}, {vt} {x}, {vt} {y})");
+            }
+        };
+        let (mut from, mut pred) = ("0", "gr");
+        if self.plan.gemm_sme2 {
+            (from, pred) = ("%k4", "kr");
+            let (c, v4) = ("target(\"aarch64.svcount\")", format!("{{ {vt}, {vt}, {vt}, {vt} }}"));
+            let sfx = &p_suffix(vt);
+            let _ = writeln!(s, "  %pc = call {c} @llvm.aarch64.sve.ptrue.c{}()\n  %k4 = and i64 {k}, -4\n  %e4 = icmp eq i64 %k4, 0\n  br i1 %e4, label %kr, label %kq", 8 * align);
+            let _ = writeln!(s, "kq:\n  %f = phi i64 [ 0, %gr ], [ %fn, %kq ]\n  %fa = mul i64 %f, {sr}\n  %fb = mul i64 %f, {nr}");
+            let _ = writeln!(s, "  %qa0 = getelementptr inbounds {elem}, ptr %ag, i64 %fa\n  %qa1 = getelementptr inbounds {elem}, ptr %qa0, i64 {}", 4 * one);
+            let _ = writeln!(s, "  %qb0 = getelementptr inbounds {elem}, ptr %b0, i64 %fb\n  %qb1 = getelementptr inbounds {elem}, ptr %b1, i64 %fb");
+            for v in ["a0", "a1", "b0", "b1"] {
+                let _ = writeln!(s, "  %w{v} = call {v4} @llvm.aarch64.sve.ld1.pn.x4.{sfx}({c} %pc, ptr %q{v})");
+                for i in 0..4 {
+                    let _ = writeln!(s, "  %w{v}{i} = extractvalue {v4} %w{v}, {i}");
+                }
+            }
+            for i in 0..4 {
+                let (h, j) = (i / 2, 2 * (i % 2));
+                tiles(s, [&format!("%wa{h}{j}"), &format!("%wa{h}{}", j + 1), &format!("%wb0{i}"), &format!("%wb1{i}")]);
+            }
+            let _ = writeln!(s, "  %fn = add nuw i64 %f, 4\n  %fd = icmp eq i64 %fn, %k4\n  br i1 %fd, label %kr, label %kq");
+            let _ = writeln!(s, "kr:\n  %er = icmp eq i64 %k4, {k}\n  br i1 %er, label %st, label %kl");
+            self.decl(format!("declare {c} @llvm.aarch64.sve.ptrue.c{}()", 8 * align));
+            self.decl(format!("declare {v4} @llvm.aarch64.sve.ld1.pn.x4.{sfx}({c}, ptr)"));
+        } else {
+            let _ = writeln!(s, "  br label %kl");
+        }
+        let _ = writeln!(s, "kl:\n  %d = phi i64 [ {from}, %{pred} ], [ %dn, %kl ]\n  %da = mul i64 %d, {sr}\n  %db = mul i64 %d, {nr}");
+        let _ = writeln!(s, "  %pa0 = getelementptr inbounds {elem}, ptr %ag, i64 %da\n  %pa1 = getelementptr inbounds {elem}, ptr %pa0, i64 {one}");
+        let _ = writeln!(s, "  %pb0 = getelementptr inbounds {elem}, ptr %b0, i64 %db\n  %pb1 = getelementptr inbounds {elem}, ptr %b1, i64 %db");
+        for (v, q) in [("a0", "pa0"), ("a1", "pa1"), ("v0", "pb0"), ("v1", "pb1")] {
+            let _ = writeln!(s, "  %{v} = load {vt}, ptr %{q}, align {align}");
+        }
+        tiles(s, ["%a0", "%a1", "%v0", "%v1"]);
+        let _ = writeln!(s, "  %dn = add nuw i64 %d, 1\n  %dd = icmp eq i64 %dn, {k}\n  br i1 %dd, label %st, label %kl");
+    }
+
     /// Núcleo de SME, en modo streaming y con ZA propio: para cada par de paneles de B
     /// (`npl` paneles de `K × NR`) y cada grupo de `SR` filas de A (`ngr` paneles de
-    /// `K × SR`), `c[panel][fila][s] = Σ_d a[d][fila] · b[d][s]` con cuatro teselas de
-    /// 16×16 y `FMOPA` en el orden de `d`, desde cero: un redondeo por paso, como la FMA
-    /// del micronúcleo de NEON. Cada panel de la franja tiene `mc` filas.
+    /// `K × SR`), `c[panel · pan + fila · rs + s] = Σ_d a[d][fila] · b[d][s]` con cuatro teselas
+    /// de 16×16 y `FMOPA` en el orden de `d`, desde cero: un redondeo por paso, como la FMA
+    /// del micronúcleo de NEON. `c` es la franja (`pan` = `mc · NR`, `rs` = `NR`) o la propia
+    /// salida ([`Self::gemm_sme_tiles`]).
     fn gemm_sme_kernel(&mut self) -> String {
         let name = "osir.gemm.sme32";
         let vt = "<vscale x 4 x float>";
         let pt = "<vscale x 4 x i1>";
         let mut s = String::new();
-        let _ = writeln!(s, "define internal void @{name}(ptr noalias readonly %a, i64 %ngr, ptr noalias readonly %bp, i64 %npl, i64 %k, ptr noalias %c, i64 %mc) #405 {{");
+        let _ = writeln!(s, "define internal void @{name}(ptr noalias readonly %a, i64 %ngr, ptr noalias readonly %bp, i64 %npl, i64 %k, ptr noalias %c, i64 %pan, i64 %rs) #405 {{");
         let _ = writeln!(s, "entry:");
         let _ = writeln!(s, "  %pt = call {pt} @llvm.aarch64.sve.ptrue.nxv4i1(i32 31)");
         let _ = writeln!(s, "  %kb = mul i64 %k, {NR}");
         let _ = writeln!(s, "  %ka = mul i64 %k, {SR}");
-        let _ = writeln!(s, "  %pan = mul i64 %mc, {NR}");
+        let _ = writeln!(s, "  %rs16 = shl i64 %rs, 4");
+        let _ = writeln!(s, "  %rs32 = shl i64 %rs, 5");
         let _ = writeln!(s, "  %np1 = add i64 %npl, 1");
         let _ = writeln!(s, "  %npp = lshr i64 %np1, 1");
         let _ = writeln!(s, "  %e0 = icmp eq i64 %npp, 0");
@@ -3944,39 +4116,22 @@ impl Em<'_> {
         let _ = writeln!(s, "  %ao = mul i64 %gi, %ka");
         let _ = writeln!(s, "  %ag = getelementptr inbounds float, ptr %a, i64 %ao");
         let _ = writeln!(s, "  call void @llvm.aarch64.sme.zero(i32 255)");
-        let _ = writeln!(s, "  br label %kl");
-        let _ = writeln!(s, "kl:");
-        let _ = writeln!(s, "  %d = phi i64 [ 0, %gr ], [ %dn, %kl ]");
-        let _ = writeln!(s, "  %da = mul i64 %d, {SR}");
-        let _ = writeln!(s, "  %db = mul i64 %d, {NR}");
-        let _ = writeln!(s, "  %pa0 = getelementptr inbounds float, ptr %ag, i64 %da");
-        let _ = writeln!(s, "  %pa1 = getelementptr inbounds float, ptr %pa0, i64 16");
-        let _ = writeln!(s, "  %pb0 = getelementptr inbounds float, ptr %b0, i64 %db");
-        let _ = writeln!(s, "  %pb1 = getelementptr inbounds float, ptr %b1, i64 %db");
-        for (v, p) in [("a0", "pa0"), ("a1", "pa1"), ("v0", "pb0"), ("v1", "pb1")] {
-            let _ = writeln!(s, "  %{v} = load {vt}, ptr %{p}, align 4");
-        }
-        for (t, x, y) in [(0, "a0", "v0"), (1, "a0", "v1"), (2, "a1", "v0"), (3, "a1", "v1")] {
-            let _ = writeln!(s, "  call void @llvm.aarch64.sme.mopa.nxv4f32(i32 {t}, {pt} %pt, {pt} %pt, {vt} %{x}, {vt} %{y})");
-        }
-        let _ = writeln!(s, "  %dn = add nuw i64 %d, 1");
-        let _ = writeln!(s, "  %dd = icmp eq i64 %dn, %k");
-        let _ = writeln!(s, "  br i1 %dd, label %st, label %kl");
+        self.gemm_sme_k_loop(&mut s, "%k", vt, pt, "%pt", "float", 1, 4, "@llvm.aarch64.sme.mopa.nxv4f32");
         // Filas de ZA a la franja: las teselas 0 y 2 son las filas 0..15 y 16..31 del
         // primer panel; la 1 y la 3, las del segundo.
         let _ = writeln!(s, "st:");
-        let _ = writeln!(s, "  %r0 = mul i64 %gi, {}", SR * NR);
+        let _ = writeln!(s, "  %r0 = mul i64 %gi, %rs32");
         let _ = writeln!(s, "  %t0 = getelementptr inbounds float, ptr %s0, i64 %r0");
         let _ = writeln!(s, "  %t1 = getelementptr inbounds float, ptr %s1, i64 %r0");
         let _ = writeln!(s, "  br label %sl");
         let _ = writeln!(s, "sl:");
         let _ = writeln!(s, "  %x = phi i32 [ 0, %st ], [ %xn, %sl ]");
         let _ = writeln!(s, "  %x64 = zext i32 %x to i64");
-        let _ = writeln!(s, "  %xo = mul i64 %x64, {NR}");
+        let _ = writeln!(s, "  %xo = mul i64 %x64, %rs");
         let _ = writeln!(s, "  %y0 = getelementptr inbounds float, ptr %t0, i64 %xo");
-        let _ = writeln!(s, "  %y2 = getelementptr inbounds float, ptr %y0, i64 {}", 16 * NR);
+        let _ = writeln!(s, "  %y2 = getelementptr inbounds float, ptr %y0, i64 %rs16");
         let _ = writeln!(s, "  %y1 = getelementptr inbounds float, ptr %t1, i64 %xo");
-        let _ = writeln!(s, "  %y3 = getelementptr inbounds float, ptr %y1, i64 {}", 16 * NR);
+        let _ = writeln!(s, "  %y3 = getelementptr inbounds float, ptr %y1, i64 %rs16");
         for t in 0..4 {
             let _ = writeln!(s, "  call void @llvm.aarch64.sme.st1w.horiz({pt} %pt, ptr %y{t}, i32 {t}, i32 %x)");
         }
@@ -4021,13 +4176,18 @@ impl Em<'_> {
         let e1 = self.gemm_add(kb, ep.obase, &em, &mut None);
         let e = self.gemm_add(kb, &e1, &en, &mut None);
         let (ti, tp, dot) = (self.tmp("gti"), self.tmp("gtp"), self.tmp("gdot"));
-        let r16 = self.tmp("gr16");
-        emit(kb, format!("{r16} = mul i64 {}, {NR}", fr.iv));
-        let ti0 = self.tmp("gti0");
-        emit(kb, format!("{ti0} = add i64 {r16}, {}", fc.iv));
-        emit(kb, format!("{ti} = add i64 {ti0}, {}", ep.plm));
         let acc_ty = g.kind.acc_ty();
-        emit(kb, format!("{tp} = getelementptr inbounds {acc_ty}, ptr {}, i64 {ti}", ep.strip));
+        if let Some(strip) = ep.strip {
+            let r16 = self.tmp("gr16");
+            emit(kb, format!("{r16} = mul i64 {}, {NR}", fr.iv));
+            let ti0 = self.tmp("gti0");
+            emit(kb, format!("{ti0} = add i64 {r16}, {}", fc.iv));
+            emit(kb, format!("{ti} = add i64 {ti0}, {}", ep.plm));
+            emit(kb, format!("{tp} = getelementptr inbounds {acc_ty}, ptr {strip}, i64 {ti}"));
+        } else {
+            let Mem::Scalar(mem) = &out_sv.mem else { return Err(self.err("gemm: output is not a scalar slice")) };
+            emit(kb, format!("{tp} = getelementptr inbounds {acc_ty}, ptr {mem}, i64 {e}"));
+        }
         emit(kb, format!("{dot} = load {acc_ty}, ptr {tp}, align 4"));
         // Un registro nuevo para `e` (los nombres del cuerpo pueden ser constantes).
         let ev = self.tmp("ge");

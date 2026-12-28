@@ -42,7 +42,6 @@ use osir_ext_tensor::{
 use osir_import_llvm::import_llvm_ir;
 use osir_llvm::generic::{GenericLlvmEmitter, Strategy};
 use osir_llvm::{emit_cuda_gpu_kernels, emit_llvm_ir, emit_metal_gpu};
-use osir_opt::optimize_module;
 use osir_plan::{GpuBackend, PlanOptions, plan_module};
 use osir_verify::{Severity, VerifyOutput, verify_module};
 use std::env;
@@ -201,18 +200,33 @@ fn filter_module_for_function(module: &osir_core::Module, name: &str) -> Result<
     Ok(out)
 }
 
-fn optimize_and_reverify(res: VerifyOutput, report_stats: bool, tiempos: &Tiempos) -> VerifyOutput {
+fn parse_fusion_mode(flag: Option<&str>, decided: Option<&str>) -> osir_opt::par_for_fusion::FusionMode {
+    match flag.or(decided) {
+        Some("1to1") => osir_opt::par_for_fusion::FusionMode::Exact1to1,
+        Some("safe") => osir_opt::par_for_fusion::FusionMode::safe_rematerialize(),
+        Some("auto") => osir_opt::par_for_fusion::FusionMode::default(),
+        _ => osir_opt::par_for_fusion::FusionMode::None,
+    }
+}
+
+fn optimize_and_reverify(
+    res: VerifyOutput,
+    opts: osir_opt::OptOptions,
+    report_stats: bool,
+    tiempos: &Tiempos,
+) -> VerifyOutput {
     let mut module = res.module;
-    let stats = tiempos.medir("optimizar", || optimize_module(&mut module));
+    let stats = tiempos.medir("optimizar", || osir_opt::optimize_module_with(&mut module, opts));
     if report_stats
         && (stats.par_maps_fused > 0
+            || stats.par_fors_fused > 0
             || stats.algebraic_rewrites > 0
             || stats.common_subexpressions > 0
             || stats.dead_nodes_removed > 0)
     {
         eprintln!(
-            "osir-opt: fused_par_maps={}, algebraic_rewrites={}, common_subexpressions={}, dead_nodes_removed={}",
-            stats.par_maps_fused, stats.algebraic_rewrites, stats.common_subexpressions, stats.dead_nodes_removed
+            "osir-opt: fused_par_maps={}, fused_par_fors={}, algebraic_rewrites={}, common_subexpressions={}, dead_nodes_removed={}",
+            stats.par_maps_fused, stats.par_fors_fused, stats.algebraic_rewrites, stats.common_subexpressions, stats.dead_nodes_removed
         );
     }
     let re = tiempos.medir("verificar", || verify_module(module));
@@ -480,6 +494,69 @@ fn run() {
     }
 
     let input_path = cli.input.unwrap();
+    if cmd == "import-model" {
+        let bytes = tiempos.medir("leer", || fs::read(input_path)).unwrap_or_else(|e| {
+            eprintln!("error reading {input_path}: {e}");
+            tiempos.salir(1);
+        });
+        let contract = match flags.get("--contract").copied() {
+            Some(s) => osir_core::frontend::NumericContract::parse(s).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                tiempos.salir(2);
+            }),
+            None => osir_core::frontend::NumericContract::Ieee754,
+        };
+        let lora_rank = flags
+            .get("--lora-rank")
+            .and_then(|s| s.parse::<u64>().ok());
+        let opts = osir_core::frontend::EmitOptions {
+            module_name: flags.get("--module").map(|s| (*s).to_string()),
+            contract,
+            use_mma: flags.contains_key("--mma"),
+            lora_rank,
+        };
+        let hint = std::path::Path::new(input_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model");
+        let imported = tiempos
+            .medir("importar modelo", || {
+                osir_core::frontend::import_model(hint, &bytes, &opts, flags.get("--shapes").copied())
+            })
+            .unwrap_or_else(|e| {
+                eprintln!("{e}");
+                tiempos.salir(1);
+            });
+        if let Some(path) = flags.get("--weights") {
+            let Some(w) = &imported.weights else {
+                eprintln!("--weights: este modelo se importa sin sus pesos");
+                tiempos.salir(1);
+            };
+            fs::write(path, w).unwrap_or_else(|e| {
+                eprintln!("error writing {path}: {e}");
+                tiempos.salir(1);
+            });
+        }
+        let notes: String = imported.notes.iter().map(|n| format!("; {}\n", n.replace('\n', " "))).collect();
+        let verified = tiempos.medir("verificar", || verify_module(imported.module));
+        if verified.has_errors() {
+            eprintln!("internal compiler error: import-model produced IR that fails verification:");
+            for d in verified.diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+                eprintln!("  [{}] {}", d.code, d.message);
+            }
+            tiempos.salir(70);
+        }
+        let printed = notes + &tiempos.medir("imprimir IR", || print_module(&verified.module));
+        if let Some(path) = out_path {
+            fs::write(&path, printed).unwrap_or_else(|e| {
+                eprintln!("error writing {path}: {e}");
+                tiempos.salir(1);
+            });
+        } else {
+            print!("{printed}");
+        }
+        return;
+    }
     let src = tiempos.medir("leer", || fs::read_to_string(input_path)).unwrap_or_else(|e| {
         eprintln!("error reading {input_path}: {e}");
         tiempos.salir(1);
@@ -633,7 +710,21 @@ fn run() {
                 f.params.iter().any(|(_, ty)| matches!(ty, osir_core::TypeExpr::Slice { .. }))
             });
         if needs_ir && !baseline_mode && !no_opt_mode {
-            res = optimize_and_reverify(res, matches!(cmd, "build-lib" | "build-exe"), &tiempos);
+            let fusion_mode = parse_fusion_mode(
+                flags.get("--fuse-loops").copied(),
+                decided.fuse_loops.as_deref(),
+            );
+            res = optimize_and_reverify(
+                res,
+                osir_opt::OptOptions { par_for_fusion: fusion_mode },
+                matches!(cmd, "build-lib" | "build-exe"),
+                &tiempos,
+            );
+        }
+        // El último uso de un temporal puede cambiar al fusionar. Asignar
+        // sus reservas únicamente sobre el IR definitivo y ya verificado.
+        if target_arg == "cpu" && !baseline_mode && !no_opt_mode && !flags.contains_key("--ignore-cpu-hints") {
+            decided.resources.apply(&mut res.module);
         }
         let mut plan = tiempos.medir("planificar", || match &winners {
             Some(shapes) => osir_plan::plan_with_dot_relu_profile(&res.module, plan_opts, shapes),
@@ -803,6 +894,49 @@ fn run() {
         }
         "parse" => {
             println!("{}", tiempos.medir("imprimir IR", || print_module(&module)));
+        }
+        "grad" => {
+            let verified = tiempos.medir("verificar", || verify_module(module));
+            if verified.has_errors() {
+                fuentes.contar(&verified.module, &verified.diagnostics);
+                tiempos.salir(1);
+            }
+            let fn_name = flags["--function"].to_string();
+            let wrt: Vec<String> = flags["--wrt"]
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let grad_name = flags.get("--name").map(|s| (*s).to_string());
+            let mut differentiated = verified.module;
+            let opts = osir_core::autodiff::GradOptions {
+                fn_name,
+                wrt,
+                grad_name,
+            };
+            if let Err(e) = tiempos.medir("autodiff", || {
+                osir_core::autodiff::add_reverse_diff(&mut differentiated, &opts)
+            }) {
+                eprintln!("{e}");
+                tiempos.salir(1);
+            }
+            let re = tiempos.medir("verificar gradiente", || verify_module(differentiated));
+            if re.has_errors() {
+                eprintln!("internal compiler error: osirc grad produced IR that fails verification:");
+                for d in re.diagnostics.iter().filter(|d| d.severity == Severity::Error) {
+                    eprintln!("  [{}] {}", d.code, d.message);
+                }
+                tiempos.salir(70);
+            }
+            let printed = tiempos.medir("imprimir IR", || print_module(&re.module));
+            if let Some(path) = out_path {
+                fs::write(&path, printed).unwrap_or_else(|e| {
+                    eprintln!("error writing {path}: {e}");
+                    tiempos.salir(1);
+                });
+            } else {
+                print!("{printed}");
+            }
         }
         "verify" => {
             let res = tiempos.medir("verificar", || verify_module(module));
@@ -1001,10 +1135,22 @@ fn run() {
                 }),
                 None => module,
             };
-            let res = tiempos.medir("verificar", || verify_module(module));
+            let mut res = tiempos.medir("verificar", || verify_module(module));
             if res.has_errors() {
                 fuentes.contar(&res.module, &res.diagnostics);
                 tiempos.salir(1);
+            }
+            let fusion_mode = parse_fusion_mode(
+                flags.get("--fuse-loops").copied(),
+                decided.fuse_loops.as_deref(),
+            );
+            if fusion_mode != osir_opt::par_for_fusion::FusionMode::None {
+                res = optimize_and_reverify(
+                    res,
+                    osir_opt::OptOptions { par_for_fusion: fusion_mode },
+                    false,
+                    &tiempos,
+                );
             }
             let gpu_opts = if target_arg == "cpu" {
                 PlanOptions::for_gpu(GpuBackend::Metal)

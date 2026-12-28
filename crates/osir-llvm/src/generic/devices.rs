@@ -371,7 +371,9 @@ impl Em<'_> {
                 emit(b, format!("{filas} = udiv i64 {total}, {n1}"));
                 let formas: Vec<String> = otras.iter().map(|k| self.device_blob(k.src.as_bytes())).collect();
                 let mut elegido = shader;
-                for (desde, de_pesos, forma) in metal::DESDE {
+                let cortas = std::env::var("OSIR_METAL_CORTAS").as_deref() != Ok("0");
+                let tabla: &[(u32, u32, usize)] = if cortas { &metal::DESDE_CORTAS } else { &metal::DESDE };
+                for &(desde, de_pesos, forma) in tabla {
                     let (mut vale, sig) = (self.tmp("filas"), self.tmp("shader"));
                     let k = &formas[forma - 1];
                     emit(b, format!("{vale} = icmp uge i64 {filas}, {desde}"));

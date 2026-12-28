@@ -5,10 +5,12 @@
 //! nodos y regiones viven en `Vec` contiguos indexados por `u32` (`NodeId`, `RegionId`),
 //! evitando punteros dispersos en el heap.
 
+pub mod autodiff;
 pub mod compress;
 pub mod counts;
 pub mod egraph;
 pub mod facts;
+pub mod frontend;
 pub mod half;
 pub mod ir;
 pub mod parser;

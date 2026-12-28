@@ -438,6 +438,14 @@ def filas_f32(m, filas=None):
     """Las filas pedidas de una matriz en cualquier formato, o todas, en f32: para los embeddings."""
     if isinstance(m, Q4B):
         return dequant_q4b(m, filas)
+    if isinstance(m, Q4P):
+        # Inversa de llm_q4b32_paneles. Dos filas sucesivas comparten un byte.
+        ids = np.arange(m.filas) if filas is None else np.atleast_1d(np.arange(m.filas)[filas])
+        panel, fila = ids // 64, ids % 64
+        turno = ((fila % 2)*4).astype(np.uint8)
+        q = (m.qs[panel, :, :, fila//2] >> turno[:, None, None]) & 15
+        z = (m.zp[panel, :, fila//2] >> turno[:, None]) & 15
+        return ((q.astype(np.float32)-z[..., None])*m.sc[panel, :, fila, None]).reshape(len(ids), m.shape[1])
     if isinstance(m, Q4F):
         return dequant_q4f(m if filas is None else m.filas(filas))
     if isinstance(m, Filas):

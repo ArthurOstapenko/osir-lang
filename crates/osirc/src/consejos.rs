@@ -922,7 +922,7 @@ impl<'a> Analisis<'a> {
         for (i, f) in self.m.functions.iter().enumerate() {
             let sin = self.estrategias(i);
             // Estas no dependen de los hilos ni los sustituyen.
-            let otra = |(_, s): &&(Span, Strategy)| !matches!(s, Strategy::DeferredTraps | Strategy::PackedNarrowing | Strategy::VectorPrefix | Strategy::RowLoops | Strategy::RowsAhead | Strategy::RowFolds | Strategy::Transpose | Strategy::SharedRows | Strategy::Compact | Strategy::Counts | Strategy::ByteDot | Strategy::Staged);
+            let otra = |(_, s): &&(Span, Strategy)| !matches!(s, Strategy::DeferredTraps | Strategy::PackedNarrowing | Strategy::VectorPrefix | Strategy::RowLoops | Strategy::RowsAhead | Strategy::RowFolds | Strategy::Transpose | Strategy::SharedRows | Strategy::Compact | Strategy::Counts | Strategy::ByteDot | Strategy::WideBytes | Strategy::Staged);
             for (span, s) in con[i].iter().filter(otra).filter(|(span, _)| !sin.iter().filter(otra).any(|(x, _)| x == span)) {
                 if *s == Strategy::Threads {
                     if !corrientes.contains(span) {

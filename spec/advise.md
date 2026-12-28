@@ -45,7 +45,7 @@ pone `reassoc(ulp=4)`, el orden de las sumas ya era libre y los últimos bits pu
 
 | Código | Nivel | Qué detecta | Qué recomienda |
 | --- | --- | --- | --- |
-| `A001` | aplicada | Una estrategia propia del backend: GEMM, productos de 4 bits y de bytes, filas indexadas compartidas, reducciones por fila fusionadas, sumas por grupos en un bucle aparte, prefijos, histogramas, compactar, empaquetado, tramos, copias o reparto entre hilos | — |
+| `A001` | aplicada | Una estrategia propia del backend: GEMM, productos de 4 bits y de bytes, bytes a `f32` con una tabla, filas indexadas compartidas, reducciones por fila fusionadas, sumas por grupos en un bucle aparte, prefijos, histogramas, compactar, empaquetado, tramos, copias o reparto entre hilos | — |
 | `A101` | aviso | `fold<+>(0..N)` que suma `(x >> b) & 1` para los N bits de `x` | `T.popcount(x)` |
 | `A102` | aviso; nota si la suma es `ieee754` | `theta_while` con `continue = true` fijo que solo acumula, si como `fold` recibe un núcleo de productos | `fold` |
 | `A103` | nota | `theta_seq` cuyas vueltas no dependen de las anteriores, o solo comparten una reducción, y con un bucle dentro | `par_map` o `par_map_reduce` |

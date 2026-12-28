@@ -64,6 +64,10 @@ const OPT: Options = &[
         "--variant=FUNCIÓN:RAMA,...",
         "Fija la rama de cada `variant` de la función al compilar (else, la última)",
     ),
+    (
+        "--fuse-loops=none|1to1|safe|auto",
+        "Fusiona bucles par_for productor-consumidor y elimina buffers locales (por defecto none)",
+    ),
 ];
 const LINES: Options = &[(
     "--lines",
@@ -125,8 +129,8 @@ const OPTIMIZE: Options = &[
     ("--budget=TIEMPO", "Cuánto puede tardar, por ejemplo 90s, 30m o 2h (por defecto 10m)"),
     ("--threads=N", "Hilos como mucho, y los de la referencia (por defecto, los de esta máquina)"),
     ("--target=cpu|auto", "Con auto prueba también a repartir con la GPU (por defecto cpu)"),
-    ("--graph-space=classic|memory|stages|full|search", "En grafos sin política, calibra ese espacio o compara los cuatro en el programa (search)"),
-    ("--only=EJES", "Busca solo en esto: options, threads, target, constants, graphs, variants, kernels o cache, con comas (por defecto todos salvo cache)"),
+    ("--graph-space=classic|memory|stages|full|fusion|search", "En grafos sin política, calibra ese espacio, activa fusión grafo+tesela+memoria (fusion) o compara todos (search)"),
+    ("--only=EJES", "Busca solo en esto: options, threads, target, constants, graphs, variants, kernels, fusion o cache, con comas (por defecto todos salvo cache)"),
     ("--explain", "Solo ejecuta la carga una vez, y dice qué ha visto y qué probaría"),
     ("-o PERFIL", "Perfil con lo que ha ganado, para --cpu-profile"),
 ];
@@ -309,6 +313,7 @@ const COMMANDS: &[Command] = &[
             &[("--target=metal|auto|cuda|ptx|wgsl|webgpu|spirv", "Destino de GPU (por defecto metal; cuda/ptx generan CUDA C, wgsl/webgpu generan WGSL, spirv emite .spv binario si -o termina en .spv o .spvasm)")],
             &[("--function=NOMBRE", "Solo genera código para esta función y las que llame, saltando el resto del módulo")],
             &[("--gpu-profile=FICHERO", "Carga perfiles de tune-gpu, separados por comas, para la GPU en que se midieron (por defecto OSIR_GPU_PROFILE)")],
+            &[("--fuse-loops=none|1to1|safe|auto", "Fusiona bucles par_for productor-consumidor y elimina buffers locales (por defecto none)")],
             OUTPUT,
         ],
     },
@@ -534,6 +539,36 @@ const COMMANDS: &[Command] = &[
         description: "Desinstala un paquete instalado con osirc install.",
         input: "<paquete>",
         groups: &[UNINSTALL],
+    },
+    Command {
+        name: "grad",
+        description: "Genera automáticamente la función de gradientes inversos (autodiff sobre RVSDG) en OSIR-Core v1 puro y verificado.",
+        input: OSIR,
+        groups: &[
+            RECIPES,
+            &[
+                ("--function=NOMBRE", "Función a diferenciar en modo inverso"),
+                ("--wrt=P1,P2,...", "Parámetros respecto a los cuales derivar (escalares o slices shr)"),
+                ("--name=NOMBRE", "Nombre de la función generada (por defecto <función>_grad)"),
+            ],
+            OUTPUT,
+        ],
+    },
+    Command {
+        name: "import-model",
+        description: "Importa un modelo declarativo (HuggingFace config.json, GGUF v2/v3 o grafo ONNX) y emite un módulo OSIR-Core v1 verificado.",
+        input: "<config.json|modelo.gguf|grafo.onnx>",
+        groups: &[
+            &[
+                ("--contract=ieee754|reassoc|approx", "Contrato numérico de los núcleos generados (por defecto ieee754, con las sumas en orden; con reassoc los productos y las convoluciones tardan mucho menos)"),
+                ("--module=NOMBRE", "Nombre del módulo OSIR generado"),
+                ("--mma", "Añade la política `mma(auto)` sobre las proyecciones lineales"),
+                ("--shapes=x:1x3x224x224,lote:1", "Formas fijas para un ONNX: la de una entrada, o el tamaño de una dimensión con nombre (`auto`: las del fichero)"),
+                ("--weights=FICHERO", "Guarda en safetensors los pesos del ONNX que quedan como parámetros"),
+                ("--lora-rank=R", "Emite `lora_linear` de rango R y genera automáticamente `lora_linear_grad` con autodiff"),
+            ],
+            OUTPUT,
+        ],
     },
     Command {
         name: "import-llvm",
@@ -795,6 +830,26 @@ fn parse_command<'a>(c: &Command, rest: &'a [String]) -> Result<Option<Args<'a>>
             .filter(|&n| n > 0)
             .ok_or("--threads debe ser un entero positivo")?;
     }
+    if c.name == "import-model" {
+        if let Some(ct) = flags.get("--contract")
+            && osir_core::frontend::NumericContract::parse(ct).is_err()
+        {
+            return Err("--contract admite ieee754, reassoc o approx".into());
+        }
+        if let Some(r) = flags.get("--lora-rank")
+            && !r.parse::<u64>().is_ok_and(|n| (1..=4096).contains(&n))
+        {
+            return Err("--lora-rank debe ser un entero entre 1 y 4096".into());
+        }
+    }
+    if c.name == "grad" {
+        if !flags.contains_key("--function") {
+            return Err("Falta --function=NOMBRE".into());
+        }
+        if flags.get("--wrt").is_none_or(|s| s.split(',').all(|p| p.trim().is_empty())) {
+            return Err("Falta --wrt=P1,P2,...".into());
+        }
+    }
     if c.name == "optimize" {
         if !flags.contains_key("--workload") {
             return Err("Falta --workload=FICHERO".into());
@@ -809,10 +864,13 @@ fn parse_command<'a>(c: &Command, rest: &'a [String]) -> Result<Option<Args<'a>>
             return Err("--budget es un número con su unidad: 90s, 30m o 2h".into());
         }
         if let Some(mode) = flags.get("--graph-space") {
-            if !matches!(*mode, "classic" | "memory" | "stages" | "full" | "search") {
-                return Err("optimize --graph-space admite classic, memory, stages, full o search".into());
+            if !matches!(*mode, "classic" | "memory" | "stages" | "full" | "fusion" | "search") {
+                return Err("optimize --graph-space admite classic, memory, stages, full, fusion o search".into());
             }
-            if flags.get("--only").is_some_and(|s| !s.split(',').any(|e| e == "kernels")) {
+            if *mode == "fusion" && flags.get("--only").is_some_and(|s| !s.split(',').any(|e| e == "fusion")) {
+                return Err("--graph-space=fusion necesita fusion en --only".into());
+            }
+            if *mode != "fusion" && flags.get("--only").is_some_and(|s| !s.split(',').any(|e| e == "kernels")) {
                 return Err("--graph-space necesita kernels en --only".into());
             }
         }
@@ -835,6 +893,11 @@ fn parse_command<'a>(c: &Command, rest: &'a [String]) -> Result<Option<Args<'a>>
         }
     } else if c.name == "compare" && !flags.contains_key("--with") && !flags.contains_key("--function") {
         return Err("Falta --with=FICHERO, o --function=NOMBRE para ver cómo se declara".into());
+    }
+    if let Some(mode) = flags.get("--fuse-loops")
+        && !matches!(*mode, "none" | "1to1" | "safe" | "auto")
+    {
+        return Err("--fuse-loops admite none, 1to1, safe o auto".into());
     }
     if flags.contains_key("--observe") && (flags.contains_key("--lines") || flags.contains_key("--replace")) {
         return Err("--observe pone avisos en el código: no se combina con --lines ni con --replace".into());

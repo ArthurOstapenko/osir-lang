@@ -56,6 +56,14 @@ struct Vuelta {
     idx: String,
 }
 
+/// Un subbloque creado con `slice.sub` antes del corte de registros: su nombre MSL, bloque raíz y tramo en el raíz.
+struct SubReg {
+    msl: String,
+    root: String,
+    at_root: String,
+    len: String,
+}
+
 pub(in crate::metal) struct Registros {
     por_hilo: u32,
     /// Los bloques que van en registros, y si ya tienen dentro algo que valga.
@@ -65,6 +73,8 @@ pub(in crate::metal) struct Registros {
     /// Con qué se calcula cada temporal.
     valores: HashMap<String, String>,
     vuelta: Option<Vuelta>,
+    /// Subbloques `slice.sub` creados antes del corte, para comprobar longitudes y disjunción.
+    subs: Vec<SubReg>,
 }
 
 /// Lo que se sabe en este punto. Lo aprendido dentro de una rama o de un bucle no vale fuera.
@@ -132,13 +142,128 @@ impl FnLowerer<'_> {
     pub(super) fn en_registros(&self, k: &mut KernelBuilder, b: &Bucle) -> String {
         let mut leidos = HashSet::new();
         bloques_leidos(self.m, b.body, &mut leidos);
-        let suyos: Vec<String> = b.outs.iter().filter(|o| leidos.contains(&o.slice_var)).filter_map(|o| Some(k.bloque(&o.slice_var)?.0)).collect();
-        if cuda() || k.limites.is_some() || suyos.is_empty() {
+        if cuda() || k.limites.is_some() {
             return String::new();
         }
-        let hechas = POR_HILO.iter().map(|&j| k.version_en_registros(j, &suyos, b)).collect::<MResult<Vec<_>>>();
+        let mut escritos_vars = HashSet::new();
+        bloques_escritos(self.m, b.body, &mut escritos_vars);
+        let raiz_vars: HashSet<&str> = b.outs.iter().map(|o| o.slice_var.as_str()).collect();
+        let mut sub_raiz: HashMap<String, String> = b.outs.iter().map(|o| (o.slice_var.clone(), o.slice_var.clone())).collect();
+        let mut top_subs: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+        let mut anidados: HashSet<String> = HashSet::new();
+        let reg = self.m.region(b.body);
+        for (idx, &nid) in reg.nodes.iter().enumerate() {
+            let node = self.m.node(nid);
+            if let NodeKind::SliceSub { slice: Expr::Var(src), .. } = &node.kind
+                && let Some(root) = sub_raiz.get(src).cloned()
+                && let Some(dst) = node.bindings.first()
+            {
+                sub_raiz.insert(dst.clone(), root.clone());
+                top_subs.entry(root).or_default().push((idx, dst.clone()));
+            }
+            for child in child_regions(&node.kind) {
+                subs_anidados(self.m, child, &sub_raiz, &mut anidados);
+            }
+        }
+        let mut suyos_vars: Vec<String> = Vec::new();
+        let mut cut = 0usize;
+        for o in b.outs {
+            let v = &o.slice_var;
+            if let Some(subs) = top_subs.get(v) {
+                let alguno_leido = subs.iter().any(|(_, s)| leidos.contains(s));
+                if !alguno_leido {
+                    continue;
+                }
+                if anidados.contains(v) || leidos.contains(v) || escritos_vars.contains(v) {
+                    return String::new();
+                }
+                for (idx, s) in subs {
+                    cut = cut.max(*idx + 1);
+                    if leidos.contains(s) {
+                        suyos_vars.push(s.clone());
+                    }
+                }
+            } else if leidos.contains(v) {
+                if anidados.contains(v) {
+                    return String::new();
+                }
+                suyos_vars.push(v.clone());
+            }
+        }
+        if suyos_vars.is_empty() {
+            return String::new();
+        }
+        if cut > 0 && !corte_puro(self.m, &reg.nodes[..cut]) {
+            return String::new();
+        }
+        let solo_raices = suyos_vars.iter().all(|v| raiz_vars.contains(v.as_str()));
+        let por_hilo_lista: Vec<u32> = POR_HILO
+            .into_iter()
+            .filter(|&j| suyos_vars.len() == 1 || suyos_vars.len() * (j as usize) <= 16)
+            .collect();
+        let hechas = por_hilo_lista
+            .into_iter()
+            .map(|j| k.version_en_registros(j, &suyos_vars, if solo_raices { 0 } else { cut }, b))
+            .collect::<MResult<Vec<_>>>();
         hechas.map(|v| v.concat()).unwrap_or_default()
     }
+}
+
+/// Los slices escritos por `store` o `par_for` en la región `r`.
+fn bloques_escritos(m: &Module, r: RegionId, escritos: &mut HashSet<String>) {
+    for nid in &m.region(r).nodes {
+        let kind = &m.node(*nid).kind;
+        match kind {
+            NodeKind::Store { slice: Expr::Var(v), .. } | NodeKind::ParFor { out_slice: Expr::Var(v), .. } => {
+                escritos.insert(v.clone());
+            }
+            _ => {}
+        }
+        child_regions(kind).into_iter().for_each(|c| bloques_escritos(m, c, escritos));
+    }
+}
+
+/// Raíces que tienen algún `slice.sub` dentro de una región anidada (`gamma`, `theta_while`, `fold`…).
+fn subs_anidados(m: &Module, r: RegionId, sub_raiz: &HashMap<String, String>, out: &mut HashSet<String>) {
+    let mut local = sub_raiz.clone();
+    for nid in &m.region(r).nodes {
+        let node = m.node(*nid);
+        if let NodeKind::SliceSub { slice: Expr::Var(src), .. } = &node.kind
+            && let Some(root) = local.get(src).cloned()
+        {
+            out.insert(root.clone());
+            if let Some(dst) = node.bindings.first() {
+                local.insert(dst.clone(), root);
+            }
+        }
+        child_regions(&node.kind).into_iter().for_each(|c| subs_anidados(m, c, &local, out));
+    }
+}
+
+/// Comprueba que los nodos previos al corte de `slice.sub` son cálculo escalar puro sin lecturas de memoria ni control.
+fn corte_puro(m: &Module, nodos: &[NodeId]) -> bool {
+    fn expr_sin_indice(e: &Expr) -> bool {
+        match e {
+            Expr::Index(..) => false,
+            Expr::Field(b, _) => expr_sin_indice(b),
+            Expr::Var(_) | Expr::Lit(..) => true,
+        }
+    }
+    nodos.iter().all(|nid| {
+        let k = &m.node(*nid).kind;
+        let ok = matches!(
+            k,
+            NodeKind::Const { .. }
+                | NodeKind::PrimOp { .. }
+                | NodeKind::Cast { .. }
+                | NodeKind::FieldGet { .. }
+                | NodeKind::SliceLen { .. }
+                | NodeKind::SliceSub { .. }
+        );
+        let mut sin_idx = ok;
+        for_each_expr_in_kind(k, &mut |e| sin_idx &= expr_sin_indice(e));
+        sin_idx
+    })
 }
 
 /// Los slices que se leen en la región `r`.
@@ -171,40 +296,138 @@ impl KernelBuilder<'_> {
         self.bloques.as_ref().is_some_and(|b| b.registros.is_some())
     }
 
-    fn version_en_registros(&mut self, por_hilo: u32, suyos: &[String], b: &Bucle) -> MResult<String> {
+    /// Registra un subbloque creado con `slice.sub` en la versión en registros para comprobar disjunción y tamaño.
+    pub(super) fn anota_sub_registro(&mut self, msl: &str, root: &str, parent: &str, at: &str, len: &str) {
+        let base_off = self.regs().and_then(|r| r.subs.iter().find(|s| s.msl == parent).map(|s| s.at_root.clone()));
+        let at_root = match base_off {
+            Some(off) => self.tmp("ulong", format!("({off} + {at})")),
+            None => at.to_string(),
+        };
+        if let Some(r) = self.regs() {
+            r.subs.push(SubReg { msl: msl.to_string(), root: root.to_string(), at_root, len: len.to_string() });
+        }
+    }
+
+    fn version_en_registros(&mut self, por_hilo: u32, suyos_vars: &[String], cut: usize, b: &Bucle) -> MResult<String> {
         let (lineas, locals) = (std::mem::take(&mut self.lines), self.locals.clone());
+        let saved_de = self.bloques.as_ref().expect("bloques").de.clone();
+        let saved_origen = self.bloques.as_ref().expect("bloques").origen.clone();
+        let saved_sub_idx = self.bloques.as_ref().expect("bloques").sub_idx;
         let regs = Registros {
             por_hilo,
-            llenos: suyos.iter().map(|s| (s.clone(), false)).collect(),
+            llenos: BTreeMap::new(),
             escritos: HashSet::new(),
             sabido: Sabido::default(),
             valores: HashMap::new(),
             vuelta: None,
+            subs: Vec::new(),
         };
         self.bloques.as_mut().expect("bloques").registros = Some(regs);
+        let restaura = |k: &mut Self, lineas: Vec<String>, locals: HashMap<String, (String, TypeExpr)>| {
+            let blq = k.bloques.as_mut().expect("bloques");
+            blq.registros = None;
+            blq.de = saved_de;
+            blq.origen = saved_origen;
+            blq.sub_idx = saved_sub_idx;
+            k.locals = locals;
+            std::mem::replace(&mut k.lines, lineas)
+        };
+        if cut == 0 {
+            let suyos: Vec<String> = suyos_vars.iter().filter_map(|v| Some(self.bloque(v)?.0)).collect();
+            {
+                let r = self.regs().expect("registros");
+                for s in &suyos {
+                    r.llenos.insert(s.clone(), false);
+                }
+            }
+            for c in self.capturas_f32() {
+                self.regs().expect("registros").sabido.hechos.insert(c, Hecho::LEIDO);
+            }
+            self.depth += 1;
+            let hecho = self.body(b.body, &vec![None; b.outs.len()]).and_then(|_| self.guarda_registros(&suyos));
+            self.depth -= 1;
+            self.finish();
+            let mut antes = String::new();
+            for buf in &suyos {
+                let (_, elem) = self.bloques.as_ref().and_then(|b| b.de.values().find(|(n, _)| n == buf)).cloned().expect("bloque");
+                let _ = writeln!(antes, "\t\t{} {buf}_r[{por_hilo}];", self.ty(&elem)?);
+            }
+            let cuerpo = restaura(self, lineas, locals).join("\n");
+            hecho?;
+            let mut caps: Vec<String> = self.capturas_f32().into_iter().collect();
+            caps.sort();
+            for c in caps {
+                let _ = writeln!(antes, "\t\tosir_leido = min(osir_leido, osir_mag({c}) - 1u);");
+            }
+            let mide: Vec<String> = suyos.iter().map(|s| format!("{s}_len == {}ul", 32 * por_hilo)).collect();
+            return Ok(format!("\tif ({}) {{ // el bloque, en registros\n\t\tuint sub = 0u, osir_leido = 0xffffffffu;\n{antes}{cuerpo}\n\t}}\n", mide.join(" && ")));
+        }
+
+        // Con subbloques `slice.sub`: calcula primero los tramos escalares `0..cut`, verifica límites,
+        // longitud `32 * por_hilo` y no solapamiento, y solo entonces promueve cada subbloque a registros.
+        let reg_nodes = self.m.region(b.body).nodes.clone();
+        self.depth += 1;
+        let pre_res = self.nodos(b.body, &reg_nodes[..cut]);
+        if let Err(e) = pre_res {
+            self.depth -= 1;
+            restaura(self, lineas, locals);
+            return Err(e);
+        }
+        let suyos: Vec<String> = suyos_vars.iter().filter_map(|v| Some(self.bloque(v)?.0)).collect();
+        if suyos.len() != suyos_vars.len() {
+            self.depth -= 1;
+            restaura(self, lineas, locals);
+            return Err(self.err("sub-block not resolved before cut"));
+        }
+        let suyos_set: HashSet<&str> = suyos.iter().map(String::as_str).collect();
+        let mut conds = vec!["sub == 0u".to_string()];
+        for s in &suyos {
+            conds.push(format!("{s}_len == {}ul", 32 * por_hilo));
+        }
+        {
+            let r = self.regs().expect("registros");
+            for i in 0..r.subs.len() {
+                for j in (i + 1)..r.subs.len() {
+                    let (a, c) = (&r.subs[i], &r.subs[j]);
+                    if a.root == c.root && (suyos_set.contains(a.msl.as_str()) || suyos_set.contains(c.msl.as_str())) {
+                        conds.push(format!("({} + {} <= {} || {} + {} <= {})", a.at_root, a.len, c.at_root, c.at_root, c.len, a.at_root));
+                    }
+                }
+            }
+            for s in &suyos {
+                r.llenos.insert(s.clone(), false);
+            }
+        }
         for c in self.capturas_f32() {
             self.regs().expect("registros").sabido.hechos.insert(c, Hecho::LEIDO);
         }
+        self.push(format!("if ({}) {{", conds.join(" && ")));
         self.depth += 1;
-        let hecho = self.body(b.body, &vec![None; b.outs.len()]).and_then(|_| self.guarda_registros(suyos));
-        self.depth -= 1;
-        self.finish();
-        self.bloques.as_mut().expect("bloques").registros = None;
-        let cuerpo = std::mem::replace(&mut self.lines, lineas).join("\n");
-        self.locals = locals;
-        hecho?;
-        let mut antes = String::new();
-        for buf in suyos {
+        for buf in &suyos {
             let (_, elem) = self.bloques.as_ref().and_then(|b| b.de.values().find(|(n, _)| n == buf)).cloned().expect("bloque");
-            let _ = writeln!(antes, "\t\t{} {buf}_r[{por_hilo}];", self.ty(&elem)?);
+            let ty = self.ty(&elem)?;
+            self.push(format!("{ty} {buf}_r[{por_hilo}];"));
         }
+        let caps_at = self.lines.len();
+        let hecho = self
+            .nodos(b.body, &reg_nodes[cut..])
+            .and_then(|_| self.salida(b.body, &vec![None; b.outs.len()]))
+            .and_then(|_| self.guarda_registros(&suyos));
         let mut caps: Vec<String> = self.capturas_f32().into_iter().collect();
         caps.sort();
-        for c in caps {
-            let _ = writeln!(antes, "\t\tosir_leido = min(osir_leido, osir_mag({c}) - 1u);");
-        }
-        let mide: Vec<String> = suyos.iter().map(|s| format!("{s}_len == {}ul", 32 * por_hilo)).collect();
-        Ok(format!("\tif ({}) {{ // el bloque, en registros\n\t\tuint sub = 0u, osir_leido = 0xffffffffu;\n{antes}{cuerpo}\n\t}}\n", mide.join(" && ")))
+        let caps_lines: Vec<String> = caps.into_iter().map(|c| format!("\t\t\tosir_leido = min(osir_leido, osir_mag({c}) - 1u);")).collect();
+        self.lines.splice(caps_at..caps_at, caps_lines);
+        self.depth -= 1;
+        self.push("}");
+        self.depth -= 1;
+        self.finish();
+        let cuerpo = restaura(self, lineas, locals).join("\n");
+        hecho?;
+        Ok(format!(
+            "\tif (!osir_hecho) {{ // subbloques en registros ({} x {})\n\t\tuint sub = 0u, osir_leido = 0xffffffffu;\n{cuerpo}\n\t}}\n",
+            suyos.len(),
+            32 * por_hilo,
+        ))
     }
 
     /// Al acabar: si no hay duda, los registros a su bloque.
@@ -520,6 +743,513 @@ impl KernelBuilder<'_> {
         bloques_leidos(self.m, body, &mut lee);
         lee.iter().any(|v| self.bloque(v).is_some())
     }
+
+    /// Fusiona rachas de `fold` independientes sobre el mismo rango `0..end`, o rachas de
+    /// `par_for` sobre subbloques en registros disjuntos, en un solo bucle con CSE (`vistos`)
+    /// para compartir lecturas comunes y solapar las reducciones `simd_shuffle_xor`.
+    pub(in crate::metal) fn fusiona_en_registros(&mut self, rest: &[NodeId]) -> MResult<Option<usize>> {
+        if rest.len() < 2 || !self.todos() || self.inline_depth != 0 {
+            return Ok(None);
+        }
+        let first = self.m.node(rest[0]);
+        match &first.kind {
+            NodeKind::Fold { .. } => self.fusiona_folds_en_registros(rest),
+            NodeKind::ParFor { .. } => self.fusiona_par_fors_en_registros(rest),
+            _ => Ok(None),
+        }
+    }
+
+    fn fusiona_folds_en_registros(&mut self, rest: &[NodeId]) -> MResult<Option<usize>> {
+        let m = self.m;
+        let first = m.node(rest[0]);
+        let NodeKind::Fold { op, acc_ty, start, end, idx_var: first_iv, body: first_body, .. } = &first.kind else {
+            return Ok(None);
+        };
+        if self.dados.contains_key(&rest[0])
+            || !matches!(start, Expr::Lit(Literal::UInt(0), _))
+            || reduce_tree_ok(*op, acc_ty).is_err()
+            || !self.lee_bloques(*first_body)
+            || !fold_reads_contiguous(m, *first_body, first_iv, self.wide)
+        {
+            return Ok(None);
+        }
+        let mut prev_vals: HashSet<String> = HashSet::new();
+        if let Some(b0) = first.bindings.first() {
+            prev_vals.insert(b0.clone());
+        }
+        let mut count = 1usize;
+        for &nid in &rest[1..] {
+            if self.dados.contains_key(&nid) {
+                break;
+            }
+            let node = m.node(nid);
+            let NodeKind::Fold { op: op2, acc_ty: at2, start: s2, end: e2, init: i2, idx_var: iv2, body: b2, .. } = &node.kind else {
+                break;
+            };
+            if op2 != op
+                || at2 != acc_ty
+                || s2 != start
+                || e2 != end
+                || !self.lee_bloques(*b2)
+                || !fold_reads_contiguous(m, *b2, iv2, self.wide)
+                || expr_nombra_alguno(i2, &prev_vals)
+                || region_nombra_alguno(m, *b2, &prev_vals)
+            {
+                break;
+            }
+            if let Some(b) = node.bindings.first() {
+                prev_vals.insert(b.clone());
+            }
+            count += 1;
+        }
+        if count < 2 {
+            return Ok(None);
+        }
+        // Recoge metadatos de los `count` folds antes de mutar `self`.
+        let nodes: Vec<Node> = rest[..count].iter().map(|&nid| m.node(nid).clone()).collect();
+        let (op, acc_ty, end_expr) = match &nodes[0].kind {
+            NodeKind::Fold { op, acc_ty, end, .. } => (*op, acc_ty.clone(), end.clone()),
+            _ => unreachable!(),
+        };
+        let (ev, et) = self.expr(&end_expr, Some(&TypeExpr::u64_wrap()))?;
+        let (it, at) = (self.ty(&et)?, self.ty(&acc_ty)?);
+        if !matches!(it.as_str(), "ulong" | "uint") {
+            return Ok(None);
+        }
+        self.llena_registros();
+        // Enlaza los tokens `lend` de cada fold en orden y evalúa sus valores iniciales.
+        let mut ivs = Vec::with_capacity(count);
+        for node in &nodes {
+            let NodeKind::Fold { init, lend, .. } = &node.kind else { unreachable!() };
+            for (bnd, t) in node.bindings[1..].iter().zip(lend) {
+                let (v, ty) = self.expr(t, None)?;
+                self.bind(bnd, v, ty)?;
+            }
+            let (iv, _) = self.expr(init, Some(&acc_ty))?;
+            ivs.push(iv);
+        }
+        let id = reduce_identity(op, &acc_ty, &at).map_err(|e| self.err(e))?;
+        let acumula = op == ReduceOp::Add && is_f32(&acc_ty);
+        let entero = Hecho { minimo: -126, grano: -126 };
+        let mut accs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let acc = self.fresh();
+            self.push(format!("{at} {acc} = {id};"));
+            if acumula {
+                self.regs().expect("registros").sabido.hechos.insert(acc.clone(), entero);
+            }
+            accs.push(acc);
+        }
+        let j = self.regs().expect("registros").por_hilo;
+        let suya = self.spec.is_none();
+        if suya {
+            self.spec = Some(Spec::new(self.next));
+        }
+        let desde = self.next;
+        let mide = format!("((ulong)({ev})) == {}ul", 32 * j);
+        let fuera = self.cota(&ev, &TypeExpr::u64_wrap()).is_some_and(|(a, b)| a == b);
+        if fuera {
+            self.guarda(mide.clone());
+        }
+        let (u, d) = (self.fresh(), self.fresh());
+        let antes = std::mem::take(&mut self.lines);
+        self.push(DESENROLLA);
+        self.push(format!("for (uint {u} = 0u; {u} < {j}u; ++{u}) {{"));
+        self.depth += 1;
+        self.push(format!("const {it} {d} = static_cast<{it}>({u} * 32u + osir_lane);"));
+        self.pon_cota(&d, "0ul".into(), format!("{}ul", 32 * j - 1));
+        self.regs().expect("registros").valores.insert(d.clone(), "@".into());
+        let saved_vistos = self.vistos.replace(HashMap::new());
+        let mut cabes = vec![false; count];
+        let body_res: MResult<()> = self.en_carril(|k| {
+            for (idx, node) in nodes.iter().enumerate() {
+                let NodeKind::Fold { idx_var, body, .. } = &node.kind else { unreachable!() };
+                k.locals.insert(idx_var.clone(), (d.clone(), et.clone()));
+                k.regs().expect("registros").vuelta = Some(Vuelta { u: u.clone(), desde, cuerpo: *body, idx: idx_var.clone() });
+                let ys = k.body(*body, &[Some(acc_ty.clone())])?;
+                let [(y, yt)] = ys.as_slice() else {
+                    return Err(k.err("`fold` body must yield exactly one value"));
+                };
+                if k.ty(yt)? != at {
+                    return Err(k.err("`fold` contribution has the wrong type"));
+                }
+                let comb = k.reduce_step(op, &acc_ty, &accs[idx], y)?;
+                cabes[idx] = acumula && k.regs().expect("registros").hecho(&comb).grano >= -126;
+                k.push(format!("{} = {comb};", accs[idx]));
+            }
+            Ok(())
+        });
+        self.vistos = saved_vistos;
+        self.regs().expect("registros").vuelta = None;
+        self.depth -= 1;
+        self.push("}");
+        let bucle = std::mem::replace(&mut self.lines, antes);
+        let spec = if suya { self.spec.take() } else { None };
+        body_res?;
+        let mut guardas = spec.map(|s| s.guardas).unwrap_or_default();
+        if !fuera {
+            guardas.push(mide);
+        }
+        self.con_guardas(guardas, bucle);
+        for (idx, acc) in accs.iter().enumerate() {
+            let hechos = &mut self.regs().expect("registros").sabido.hechos;
+            if cabes[idx] {
+                hechos.insert(acc.clone(), entero);
+            } else {
+                hechos.remove(acc);
+            }
+        }
+        // Una sola mariposa intercalada para todos los acumuladores del grupo.
+        let o = self.fresh();
+        self.push(DESENROLLA);
+        self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
+        self.depth += 1;
+        for (idx, acc) in accs.iter().enumerate() {
+            let otro = self.fresh();
+            let cambia = if matches!(at.as_str(), "long" | "ulong") {
+                format!("as_type<{at}>(osir_shfl_xor(as_type<uint2>({acc}), {o}))")
+            } else {
+                format!("osir_shfl_xor({acc}, {o})")
+            };
+            self.push(format!("const {at} {otro} = {cambia};"));
+            if cabes[idx] {
+                self.regs().expect("registros").sabido.hechos.insert(otro.clone(), entero);
+            }
+            let comb = self.reduce_step(op, &acc_ty, acc, &otro)?;
+            self.push(format!("{acc} = {comb};"));
+        }
+        self.depth -= 1;
+        self.push("}");
+        for (idx, node) in nodes.iter().enumerate() {
+            let comb = self.reduce_step(op, &acc_ty, &ivs[idx], &accs[idx])?;
+            let total = self.tmp(&at, comb);
+            self.locals.insert(node.bindings[0].clone(), (total, acc_ty.clone()));
+        }
+        Ok(Some(count))
+    }
+
+    fn fusiona_par_fors_en_registros(&mut self, rest: &[NodeId]) -> MResult<Option<usize>> {
+        let m = self.m;
+        let llenos_keys: HashSet<String> = self.llenos().into_keys().collect();
+        let mut escritos_bufs: HashSet<String> = HashSet::new();
+        let mut salidas: Vec<(String, TypeExpr)> = Vec::new();
+        let mut lee_alguno = false;
+        let mut pf_count = 0usize;
+        for &nid in rest {
+            let node = m.node(nid);
+            let NodeKind::ParFor { out_slice, body, .. } = &node.kind else {
+                break;
+            };
+            let Ok(salida) = self.salida_de(out_slice) else {
+                break;
+            };
+            if !llenos_keys.contains(&salida.0) || escritos_bufs.contains(&salida.0) {
+                break;
+            }
+            let mut lee = HashSet::new();
+            bloques_leidos(m, *body, &mut lee);
+            let conflicto = lee.iter().any(|v| self.bloque(v).is_some_and(|(b, _)| escritos_bufs.contains(&b)));
+            if conflicto {
+                break;
+            }
+            lee_alguno |= lee.iter().any(|v| self.bloque(v).is_some());
+            escritos_bufs.insert(salida.0.clone());
+            salidas.push(salida);
+            pf_count += 1;
+        }
+        if pf_count == 0 {
+            return Ok(None);
+        }
+
+        // Busca una racha inmediata de `fold` independientes sobre el mismo rango `0..end` que lean los
+        // subbloques recién escritos en registros: se fusionan en el mismo bucle `for (u = 0..j)`.
+        let mut fold_count = 0usize;
+        let mut fold_meta: Option<(ReduceOp, TypeExpr, Expr)> = None;
+        let mut fold_lee_escrito = false;
+        let mut fold_lee_otro = false;
+        let mut fold_prev: HashSet<String> = HashSet::new();
+        for &nid in &rest[pf_count..] {
+            if self.dados.contains_key(&nid) {
+                break;
+            }
+            let node = m.node(nid);
+            let NodeKind::Fold { op, acc_ty, start, end, init, idx_var, body, .. } = &node.kind else {
+                break;
+            };
+            if !matches!(start, Expr::Lit(Literal::UInt(0), _))
+                || reduce_tree_ok(*op, acc_ty).is_err()
+                || !fold_reads_contiguous(m, *body, idx_var, self.wide)
+                || expr_nombra_alguno(init, &fold_prev)
+                || region_nombra_alguno(m, *body, &fold_prev)
+            {
+                break;
+            }
+            let mut lee = HashSet::new();
+            bloques_leidos(m, *body, &mut lee);
+            let mut usa_bloque = false;
+            let mut solo_regs = true;
+            let mut toca_escrito = false;
+            let mut toca_otro = false;
+            for v in &lee {
+                if let Some((b, _)) = self.bloque(v) {
+                    usa_bloque = true;
+                    if !llenos_keys.contains(&b) {
+                        solo_regs = false;
+                        break;
+                    }
+                    if escritos_bufs.contains(&b) {
+                        toca_escrito = true;
+                    } else {
+                        toca_otro = true;
+                    }
+                }
+            }
+            if !usa_bloque || !solo_regs {
+                break;
+            }
+            if let Some((op0, at0, end0)) = &fold_meta {
+                if op != op0 || acc_ty != at0 || end != end0 {
+                    break;
+                }
+            } else {
+                fold_meta = Some((*op, acc_ty.clone(), end.clone()));
+            }
+            fold_lee_escrito |= toca_escrito;
+            fold_lee_otro |= toca_otro;
+            if let Some(b) = node.bindings.first() {
+                fold_prev.insert(b.clone());
+            }
+            fold_count += 1;
+        }
+        if !fold_lee_escrito {
+            fold_count = 0;
+            fold_meta = None;
+        }
+        // Si hay `fold` acoplados, comprueba que el tipo de índice del `end` es válido antes de mutar nada.
+        let fold_info = if fold_count > 0 {
+            let (op, acc_ty, end_expr) = fold_meta.expect("fold_meta");
+            match self.expr(&end_expr, Some(&TypeExpr::u64_wrap())) {
+                Ok((ev, et)) => match (self.ty(&et), self.ty(&acc_ty)) {
+                    (Ok(it), Ok(at)) if matches!(it.as_str(), "ulong" | "uint") => Some((op, acc_ty, ev, et, it, at)),
+                    _ => {
+                        fold_count = 0;
+                        None
+                    }
+                },
+                Err(_) => {
+                    fold_count = 0;
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if fold_count == 0 && pf_count < 2 {
+            return Ok(None);
+        }
+
+        let pf_nodes: Vec<Node> = rest[..pf_count].iter().map(|&nid| m.node(nid).clone()).collect();
+        let fold_nodes: Vec<Node> = rest[pf_count..pf_count + fold_count].iter().map(|&nid| m.node(nid).clone()).collect();
+        if lee_alguno || fold_lee_otro {
+            self.llena_registros();
+        }
+        // Enlaza los tokens de estado de los `par_for` y los `lend` de los `fold` en orden.
+        for node in &pf_nodes {
+            let NodeKind::ParFor { out_state, .. } = &node.kind else { unreachable!() };
+            let (v, t) = self.expr(out_state, None)?;
+            self.bind(&node.bindings[0], v, t)?;
+        }
+        let mut ivs = Vec::with_capacity(fold_count);
+        let mut accs = Vec::with_capacity(fold_count);
+        let entero = Hecho { minimo: -126, grano: -126 };
+        let acumula = fold_info.as_ref().is_some_and(|(op, acc_ty, ..)| *op == ReduceOp::Add && is_f32(acc_ty));
+        if let Some((op, acc_ty, _, _, _, at)) = &fold_info {
+            for node in &fold_nodes {
+                let NodeKind::Fold { init, lend, .. } = &node.kind else { unreachable!() };
+                for (bnd, t) in node.bindings[1..].iter().zip(lend) {
+                    let (v, ty) = self.expr(t, None)?;
+                    self.bind(bnd, v, ty)?;
+                }
+                let (iv, _) = self.expr(init, Some(acc_ty))?;
+                ivs.push(iv);
+            }
+            let id = reduce_identity(*op, acc_ty, at).map_err(|e| self.err(e))?;
+            for _ in 0..fold_count {
+                let acc = self.fresh();
+                self.push(format!("{at} {acc} = {id};"));
+                if acumula {
+                    self.regs().expect("registros").sabido.hechos.insert(acc.clone(), entero);
+                }
+                accs.push(acc);
+            }
+        }
+
+        let j = self.regs().expect("registros").por_hilo;
+        let suya = self.spec.is_none();
+        if suya {
+            self.spec = Some(Spec::new(self.next));
+        }
+        let desde = self.next;
+        let mut mides_fuera = Vec::new();
+        for (buf, _) in &salidas {
+            let len = format!("{buf}_len");
+            let mide = format!("((ulong)({len})) == {}ul", 32 * j);
+            let fuera = self.cota(&len, &TypeExpr::u64_wrap()).is_some_and(|(a, b)| a == b);
+            if fuera {
+                self.guarda(mide);
+            } else {
+                mides_fuera.push(mide);
+            }
+        }
+        if let Some((_, _, ev, ..)) = &fold_info {
+            let mide = format!("((ulong)({ev})) == {}ul", 32 * j);
+            let fuera = self.cota(ev, &TypeExpr::u64_wrap()).is_some_and(|(a, b)| a == b);
+            if fuera {
+                self.guarda(mide);
+            } else {
+                mides_fuera.push(mide);
+            }
+        }
+        let (u, d) = (self.fresh(), self.fresh());
+        let antes = std::mem::take(&mut self.lines);
+        self.push(DESENROLLA);
+        self.push(format!("for (uint {u} = 0u; {u} < {j}u; ++{u}) {{"));
+        self.depth += 1;
+        self.push(format!("const ulong {d} = static_cast<ulong>({u} * 32u + osir_lane);"));
+        self.pon_cota(&d, "0ul".into(), format!("{}ul", 32 * j - 1));
+        self.regs().expect("registros").valores.insert(d.clone(), "@".into());
+        let d_fold = if let Some((_, _, _, _, it, _)) = &fold_info {
+            if it == "ulong" {
+                Some(d.clone())
+            } else {
+                let df = self.fresh();
+                self.push(format!("const {it} {df} = static_cast<{it}>({u} * 32u + osir_lane);"));
+                self.pon_cota(&df, "0ul".into(), format!("{}ul", 32 * j - 1));
+                self.regs().expect("registros").valores.insert(df.clone(), "@".into());
+                Some(df)
+            }
+        } else {
+            None
+        };
+        let saved_vistos = self.vistos.replace(HashMap::new());
+        let mut cabes = vec![false; fold_count];
+        let body_res: MResult<()> = self.en_carril(|k| {
+            for (idx, node) in pf_nodes.iter().enumerate() {
+                let NodeKind::ParFor { idx_var, body, .. } = &node.kind else { unreachable!() };
+                let (buf, elem) = &salidas[idx];
+                k.locals.insert(idx_var.clone(), (d.clone(), TypeExpr::u64_wrap()));
+                k.regs().expect("registros").vuelta = Some(Vuelta { u: u.clone(), desde, cuerpo: *body, idx: idx_var.clone() });
+                let ys = k.body(*body, &[Some(elem.clone())])?;
+                let [(y, yt)] = ys.as_slice() else {
+                    return Err(k.err("`par_for` body must yield exactly one value"));
+                };
+                let t = k.ty(elem)?;
+                if k.ty(yt)? != t {
+                    return Err(k.err("value written to a block has the wrong type"));
+                }
+                let y = k.tmp(&t, y);
+                if is_f32(elem) && k.regs().expect("registros").hecho(&y).minimo < LEIDO {
+                    k.mira_leido(&y);
+                }
+                k.push(format!("{buf}_r[{u}] = {y};"));
+            }
+            if let Some((op, acc_ty, _, et, _, at)) = &fold_info {
+                // Los `par_for` acaban de sobrescribir `buf_r[u]`: reinicia `vistos` para no
+                // reutilizar lecturas previas del bloque, manteniendo CSE entre los `fold`.
+                k.vistos = Some(HashMap::new());
+                let df = d_fold.as_ref().expect("d_fold");
+                for (idx, node) in fold_nodes.iter().enumerate() {
+                    let NodeKind::Fold { idx_var, body, .. } = &node.kind else { unreachable!() };
+                    k.locals.insert(idx_var.clone(), (df.clone(), et.clone()));
+                    k.regs().expect("registros").vuelta = Some(Vuelta { u: u.clone(), desde, cuerpo: *body, idx: idx_var.clone() });
+                    let ys = k.body(*body, &[Some(acc_ty.clone())])?;
+                    let [(y, yt)] = ys.as_slice() else {
+                        return Err(k.err("`fold` body must yield exactly one value"));
+                    };
+                    if k.ty(yt)? != *at {
+                        return Err(k.err("`fold` contribution has the wrong type"));
+                    }
+                    let comb = k.reduce_step(*op, acc_ty, &accs[idx], y)?;
+                    cabes[idx] = acumula && k.regs().expect("registros").hecho(&comb).grano >= -126;
+                    k.push(format!("{} = {comb};", accs[idx]));
+                }
+            }
+            Ok(())
+        });
+        self.vistos = saved_vistos;
+        self.regs().expect("registros").vuelta = None;
+        self.depth -= 1;
+        self.push("}");
+        let bucle = std::mem::replace(&mut self.lines, antes);
+        let spec = if suya { self.spec.take() } else { None };
+        body_res?;
+        let mut guardas = spec.map(|s| s.guardas).unwrap_or_default();
+        guardas.extend(mides_fuera);
+        self.con_guardas(guardas, bucle);
+        let regs = self.regs().expect("registros");
+        for (buf, _) in &salidas {
+            regs.llenos.insert(buf.clone(), true);
+            regs.escritos.insert(buf.clone());
+        }
+        if let Some((op, acc_ty, _, _, _, at)) = &fold_info {
+            for (idx, acc) in accs.iter().enumerate() {
+                let hechos = &mut self.regs().expect("registros").sabido.hechos;
+                if cabes[idx] {
+                    hechos.insert(acc.clone(), entero);
+                } else {
+                    hechos.remove(acc);
+                }
+            }
+            let o = self.fresh();
+            self.push(DESENROLLA);
+            self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
+            self.depth += 1;
+            for (idx, acc) in accs.iter().enumerate() {
+                let otro = self.fresh();
+                let cambia = if matches!(at.as_str(), "long" | "ulong") {
+                    format!("as_type<{at}>(osir_shfl_xor(as_type<uint2>({acc}), {o}))")
+                } else {
+                    format!("osir_shfl_xor({acc}, {o})")
+                };
+                self.push(format!("const {at} {otro} = {cambia};"));
+                if cabes[idx] {
+                    self.regs().expect("registros").sabido.hechos.insert(otro.clone(), entero);
+                }
+                let comb = self.reduce_step(*op, acc_ty, acc, &otro)?;
+                self.push(format!("{acc} = {comb};"));
+            }
+            self.depth -= 1;
+            self.push("}");
+            for (idx, node) in fold_nodes.iter().enumerate() {
+                let comb = self.reduce_step(*op, acc_ty, &ivs[idx], &accs[idx])?;
+                let total = self.tmp(at, comb);
+                self.locals.insert(node.bindings[0].clone(), (total, acc_ty.clone()));
+            }
+        }
+        Ok(Some(pf_count + fold_count))
+    }
+}
+
+fn expr_nombra_alguno(e: &Expr, vars: &HashSet<String>) -> bool {
+    match e {
+        Expr::Var(v) => vars.contains(v),
+        Expr::Lit(..) => false,
+        Expr::Index(b, i) => expr_nombra_alguno(b, vars) || expr_nombra_alguno(i, vars),
+        Expr::Field(b, _) => expr_nombra_alguno(b, vars),
+    }
+}
+
+fn region_nombra_alguno(m: &Module, r: RegionId, vars: &HashSet<String>) -> bool {
+    let reg = m.region(r);
+    for &nid in &reg.nodes {
+        let kind = &m.node(nid).kind;
+        let mut usa = false;
+        for_each_expr_in_kind(kind, &mut |e| usa |= expr_nombra_alguno(e, vars));
+        if usa || child_regions(kind).into_iter().any(|c| region_nombra_alguno(m, c, vars)) {
+            return true;
+        }
+    }
+    terminator_exprs(&reg.term).into_iter().any(|e| expr_nombra_alguno(e, vars))
 }
 
 /// Las guardas sin las sumas `E <= 2^32 - 1` que ya cumple otra `E + … < n`: basta con que `n` no pase de 2^32, que es igual

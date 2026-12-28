@@ -13,7 +13,7 @@ module osir.llm.paso_dflash v1
 ; la vista, 14 filas de una conversación en la red, 15 logits por máximo, 16 fc, 17 estados por token,
 ; 18 si es DFlash-2, 19 posiciones y 20 columnas por grupo de sus convoluciones, 21 cuántos núcleos
 ; dinámicos lleva una fila, 22 proyección del selector, 23 su rango, 24 qué va con los núcleos tensor de
-; una GPU de NVIDIA (los bits de `gl_sitio`). Desde la 32, 32 por capa: 0 n1,
+; una GPU de NVIDIA (los bits de `gl_sitio`; el de 8 bits es para leer, y aquí no va). Desde la 32, 32 por capa: 0 n1,
 ; 2 n2 (en pv), 3 q, 4 kv, 5 o, 6 gu, 7 down, 8 qn, 9 kn, 10 cos, 11 sin, 12 cosenos por posición,
 ; 13 rot, 14 ventana (0, sin ella), 15 si es causal, 16 núcleo fijo (en pv) y 17 proyección de las
 ; convoluciones de la atención, y 18 y 19, de las del MLP.
@@ -61,7 +61,8 @@ where disjoint(C, P)
   %no0 = u64.mul<wrap>(%nm, %dh)
   %naq0 = u64.mul<wrap>(%n, %dh)
   ; En una pasada (`gl_atiende`), 132 números por fila, trozo y cabeza, con las filas de 4 en 4 y 3 más detrás de las consultas.
-  %que = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %q24 = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %que = call gl_tensor(%q24, 0:u64<wrap>)
   %q64 = u64.and(%que, 64:u64<wrap>)
   %pide = u64.ne(%q64, 0:u64<wrap>)
   %cabe = call gl_cabe(%nh, %hkv, %dh, 4:u64<wrap>)
@@ -399,7 +400,8 @@ fn df_red<C, P, U, G, Q, S, Z, W, A, B, E, V, K, H, T1, T2, T3, T4, L, M, N>(
 where disjoint(C, P, U, G, Q, S, Z, W, A, B, E, V, K, H, T1, T2, T3, T4, L, M, N)
 {
   %capas = cast<u64<wrap>>(cfg[0:u64<wrap>])
-  %que = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %q24 = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %que = call gl_tensor(%q24, 0:u64<wrap>)
   %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
   %voc = cast<u64<wrap>>(cfg[7:u64<wrap>])
   %mca = cast<u64<wrap>>(cfg[8:u64<wrap>])
@@ -465,7 +467,8 @@ fn df_anota<C, P, U, G, D, Q, S, Z, W, V, K, J, T1, T2, T3, T4>(
 where disjoint(C, P, U, G, D, Q, S, Z, W, V, K, J, T1, T2, T3, T4)
 {
   %capas = cast<u64<wrap>>(cfg[0:u64<wrap>])
-  %que = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %q24 = cast<u64<wrap>>(cfg[24:u64<wrap>])
+  %que = call gl_tensor(%q24, 0:u64<wrap>)
   %dim = cast<u64<wrap>>(cfg[1:u64<wrap>])
   %hkv = cast<u64<wrap>>(cfg[4:u64<wrap>])
   %dh = cast<u64<wrap>>(cfg[5:u64<wrap>])

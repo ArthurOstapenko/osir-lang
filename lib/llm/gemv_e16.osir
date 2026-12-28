@@ -3,7 +3,7 @@ module osir.llm.gemv_e16 v1
 ; Productos de los pesos de `llm_linear_q4f` con la entrada en enteros de 16 bits: la suma de cada grupo de 256 columnas
 ; es de enteros, exacta, y se puede hacer en cualquier orden y por partes. Es lo que piden los núcleos tensor de NVIDIA,
 ; que multiplican teselas de 4 u 8 bits (`osirc` los usa aquí por la forma del cálculo: docs/44), y en la CPU, los
-; productos de enteros. Redondea la entrada: no da los mismos bits que `llm_linear_q4f`.
+; productos de enteros. Redondea la entrada: no da los mismos bits que `llm_linear_q4f`. También con 12 bits y, más abajo, con 8.
 ;
 ; La entrada x[t, k] va en `e`, en filas de 132 palabras de 32 bits, una por cada grupo de 256 columnas. Las 128 primeras son los enteros
 ; en trozos de 4 bits: cada 8 columnas son 4 palabras, una por trozo del entero con signo, del más bajo al más alto, con la columna 8c + i
@@ -480,6 +480,259 @@ where disjoint(RE, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
   return (%s1)
 }
 
+; --- La entrada en 8 bits: la mitad de productos que con 16, y bastante menos precisa
+; Las filas de `e` son de 68 palabras por cada grupo de 256 columnas. Las 64 primeras son los enteros en dos trozos de 4 bits: cada 8 columnas,
+; la palabra de los trozos bajos y la de los altos. Luego, como en las otras, la suma y por cuánto se multiplican; las dos últimas son cero, para
+; que cada fila empiece donde se puede leer de 16 en 16 bytes. El mayor de cada grupo va a 127, y no a una potencia de dos: con tan pocos
+; bits se nota.
+
+; Por cuánto se multiplica un grupo para que su mayor, con los bits de `m`, sea 127, y por cuánto para volver. Si es cero o tan pequeño que la
+; escala no cabe, cero; con un infinito o un NaN, NaN.
+fn e8_escala(m: u32<wrap>) -> (sube: f32<ieee754>, baja: f32<ieee754>) {
+  %ex = u32.shr<wrap>(m, 23:u32<wrap>)
+  %poco = u32.lt(%ex, 8:u32<wrap>)
+  %raro = u32.eq(%ex, 255:u32<wrap>)
+  %nada = bool.or(%poco, %raro)
+  %m1 = select(%nada, 1065353216:u32<wrap>, m)
+  %mf = f32.from_bits<ieee754>(%m1)
+  %s = f32.div<ieee754>(127.0:f32<ieee754>, %mf)
+  %b = f32.div<ieee754>(%mf, 127.0:f32<ieee754>)
+  %nan = f32.from_bits<ieee754>(2143289344:u32<wrap>)
+  %b0 = select(%nada, 0.0:f32<ieee754>, %b)
+  %sube = select(%nada, 0.0:f32<ieee754>, %s)
+  %baja = select(%raro, %nan, %b0)
+  return (%sube, %baja)
+}
+
+; El trozo que empieza en el bit `p` de 8 columnas seguidas, en una palabra.
+fn e8_palabra(
+  v0: f32<ieee754>, v1: f32<ieee754>, v2: f32<ieee754>, v3: f32<ieee754>, v4: f32<ieee754>, v5: f32<ieee754>, v6: f32<ieee754>, v7: f32<ieee754>,
+  sube: f32<ieee754>, p: u32<wrap>
+) -> (w: u32<wrap>) {
+  %w0 = call e16_trozo(v0, sube, 127:i32<wrap>, p, 0:u32<wrap>)
+  %w1 = call e16_trozo(v1, sube, 127:i32<wrap>, p, 4:u32<wrap>)
+  %w2 = call e16_trozo(v2, sube, 127:i32<wrap>, p, 8:u32<wrap>)
+  %w3 = call e16_trozo(v3, sube, 127:i32<wrap>, p, 12:u32<wrap>)
+  %w4 = call e16_trozo(v4, sube, 127:i32<wrap>, p, 16:u32<wrap>)
+  %w5 = call e16_trozo(v5, sube, 127:i32<wrap>, p, 20:u32<wrap>)
+  %w6 = call e16_trozo(v6, sube, 127:i32<wrap>, p, 24:u32<wrap>)
+  %w7 = call e16_trozo(v7, sube, 127:i32<wrap>, p, 28:u32<wrap>)
+  %a0 = u32.or(%w0, %w1)
+  %a1 = u32.or(%w2, %w3)
+  %a2 = u32.or(%w4, %w5)
+  %a3 = u32.or(%w6, %w7)
+  %b0 = u32.or(%a0, %a1)
+  %b1 = u32.or(%a2, %a3)
+  %w = u32.or(%b0, %b1)
+  return (%w)
+}
+
+; La palabra `r` de una fila: la de los trozos (`w`), la suma o la escala.
+fn e8_pon(r: u64<wrap>, w: u32<wrap>, suma: i32<wrap>, baja: f32<ieee754>) -> (y: u32<wrap>) {
+  %sf = cast<f32<ieee754>>(suma)
+  %sb = f32.to_bits(%sf)
+  %bj = f32.to_bits(baja)
+  %de_trozos = u64.lt(r, 64:u64<wrap>)
+  %de_suma = u64.eq(r, 64:u64<wrap>)
+  %de_baja = u64.eq(r, 65:u64<wrap>)
+  %y0 = select(%de_baja, %bj, 0:u32<wrap>)
+  %y1 = select(%de_suma, %sb, %y0)
+  %y = select(%de_trozos, w, %y1)
+  return (%y)
+}
+
+; `llm_e16_entrada` en 8 bits.
+fn llm_e8_entrada<RX, RE>(
+  x: slice<RX, shr, f32<ieee754>>,
+  e: slice<RE, mut, u32<wrap>>,
+  se: st<RE>
+) -> (se': st<RE>)
+where disjoint(RX, RE)
+{
+  %s1 = par_for<RE>(out = (e, se)) |%i| {
+    %g = u64.div<wrap>(%i, 68:u64<wrap>)
+    %r = u64.rem<wrap>(%i, 68:u64<wrap>)
+    %b = u64.shl<wrap>(%g, 8:u64<wrap>)
+    %m = fold<max, u32<wrap>>(0..256, init = 0:u32<wrap>) |%j| {
+      %xi = u64.add<wrap>(%b, %j)
+      %xb = f32.to_bits(x[%xi])
+      %a = u32.and(%xb, 2147483647:u32<wrap>)
+      yield %a
+    }
+    (%sube, %baja) = call e8_escala(%m)
+    %suma = fold<+, i32<wrap>>(0..256, init = 0:i32<wrap>) |%j| {
+      %xi = u64.add<wrap>(%b, %j)
+      %n = call e16_entero(x[%xi], %sube, 127:i32<wrap>)
+      yield %n
+    }
+    ; Las 8 columnas de la palabra, cada una con su trozo p.
+    %c0 = u64.shr<wrap>(%r, 1:u64<wrap>)
+    %c = u64.min(%c0, 31:u64<wrap>)
+    %p0 = u64.and(%r, 1:u64<wrap>)
+    %p1 = u64.shl<wrap>(%p0, 2:u64<wrap>)
+    %p = cast<u32<wrap>>(%p1)
+    %c8 = u64.shl<wrap>(%c, 3:u64<wrap>)
+    %j0 = u64.add<wrap>(%b, %c8)
+    %j1 = u64.add<wrap>(%j0, 1:u64<wrap>)
+    %j2 = u64.add<wrap>(%j0, 2:u64<wrap>)
+    %j3 = u64.add<wrap>(%j0, 3:u64<wrap>)
+    %j4 = u64.add<wrap>(%j0, 4:u64<wrap>)
+    %j5 = u64.add<wrap>(%j0, 5:u64<wrap>)
+    %j6 = u64.add<wrap>(%j0, 6:u64<wrap>)
+    %j7 = u64.add<wrap>(%j0, 7:u64<wrap>)
+    %w0 = call e8_palabra(x[%j0], x[%j1], x[%j2], x[%j3], x[%j4], x[%j5], x[%j6], x[%j7], %sube, %p)
+    %y = call e8_pon(%r, %w0, %suma, %baja)
+    yield %y
+  }
+  return (%s1)
+}
+
+; Y sus productos.
+fn llm_linear_q4f_e8<RE, RQ, RS, RZ, RY>(
+  e: slice<RE, shr, u32<wrap>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f16<ieee754>>,
+  zp: slice<RZ, shr, f16<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RE, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %nw = u64.shr<wrap>(k, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(k, 8:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    %wo = u64.mul<wrap>(%o, %nw)
+    %go = u64.mul<wrap>(%o, %ng)
+    %ao = u64.mul<wrap>(%t, %ng)
+    %acc = fold<+, f32<ieee754>>(0..%ng, init = 0.0:f32<ieee754>) |%g| {
+      %g5 = u64.shl<wrap>(%g, 5:u64<wrap>)
+      %wg = u64.add<wrap>(%wo, %g5)
+      %ai = u64.add<wrap>(%ao, %g)
+      %as = u64.mul<wrap>(%ai, 68:u64<wrap>)
+      %suma = fold<+, i32<wrap>>(0..256, init = 0:i32<wrap>) |%j| {
+        %c = u64.shr<wrap>(%j, 3:u64<wrap>)
+        %i = u64.and(%j, 7:u64<wrap>)
+        %i4 = u64.shl<wrap>(%i, 2:u64<wrap>)
+        %b = cast<u32<wrap>>(%i4)
+        %wi = u64.add<wrap>(%wg, %c)
+        %qv = u32.shr<wrap>(qw[%wi], %b)
+        %qu = u32.and(%qv, 15:u32<wrap>)
+        %q = cast<i32<wrap>>(%qu)
+        %c2 = u64.shl<wrap>(%c, 1:u64<wrap>)
+        %x0 = u64.add<wrap>(%as, %c2)
+        %x1 = u64.add<wrap>(%x0, 1:u64<wrap>)
+        %v0 = u32.shr<wrap>(e[%x0], %b)
+        %v1 = u32.shr<wrap>(e[%x1], %b)
+        %n0 = u32.and(%v0, 15:u32<wrap>)
+        %n1 = u32.and(%v1, 15:u32<wrap>)
+        %m1 = u32.shl<wrap>(%n1, 4:u32<wrap>)
+        %h = u32.or(%n0, %m1)
+        %hi = u32.shl<wrap>(%h, 24:u32<wrap>)
+        %hs = cast<i32<wrap>>(%hi)
+        %v = i32.shr<wrap>(%hs, 24:i32<wrap>)
+        %p = i32.mul<wrap>(%q, %v)
+        yield %p
+      }
+      %gi = u64.add<wrap>(%go, %g)
+      %a0 = u64.add<wrap>(%as, 64:u64<wrap>)
+      %a1 = u64.add<wrap>(%as, 65:u64<wrap>)
+      %xs = f32.from_bits<ieee754>(e[%a0])
+      %baja = f32.from_bits<ieee754>(e[%a1])
+      %z = cast<f32<ieee754>>(zp[%gi])
+      %s = cast<f32<ieee754>>(sc[%gi])
+      %sf = cast<f32<ieee754>>(%suma)
+      %zs = f32.mul<ieee754>(%z, %xs)
+      %en = f32.add<ieee754>(%sf, %zs)
+      %eb = f32.mul<ieee754>(%en, %baja)
+      %term = f32.mul<ieee754>(%s, %eb)
+      yield %term
+    }
+    yield %acc
+  }
+  return (%s1)
+}
+
+; Y con los pesos en paneles, como `llm_linear_q4f_e16p`.
+fn llm_linear_q4f_e8p<RE, RQ, RS, RZ, RY>(
+  e: slice<RE, shr, u32<wrap>>,
+  qw: slice<RQ, shr, u32<wrap>>,
+  sc: slice<RS, shr, f16<ieee754>>,
+  zp: slice<RZ, shr, f16<ieee754>>,
+  y: slice<RY, mut, f32<ieee754>>,
+  k: u64<wrap>,
+  n: u64<wrap>,
+  sy: st<RY>
+) -> (sy': st<RY>)
+where disjoint(RE, RY), disjoint(RQ, RY), disjoint(RS, RY), disjoint(RZ, RY)
+{
+  %nw = u64.shr<wrap>(k, 3:u64<wrap>)
+  %ng = u64.shr<wrap>(k, 8:u64<wrap>)
+  %s1 = par_for<RY>(out = (y, sy)) |%e| {
+    %t = u64.div<wrap>(%e, n)
+    %tb = u64.mul<wrap>(%t, n)
+    %o = u64.sub<wrap>(%e, %tb)
+    ; Su panel, y su sitio en él.
+    %op = u64.shr<wrap>(%o, 4:u64<wrap>)
+    %of = u64.and(%o, 15:u64<wrap>)
+    %wp = u64.mul<wrap>(%op, %nw)
+    %wp16 = u64.shl<wrap>(%wp, 4:u64<wrap>)
+    %wf = u64.shl<wrap>(%of, 5:u64<wrap>)
+    %wo = u64.add<wrap>(%wp16, %wf)
+    %go = u64.mul<wrap>(%o, %ng)
+    %ao = u64.mul<wrap>(%t, %ng)
+    %acc = fold<+, f32<ieee754>>(0..%ng, init = 0.0:f32<ieee754>) |%g| {
+      %g5 = u64.shl<wrap>(%g, 9:u64<wrap>)
+      %wg = u64.add<wrap>(%wo, %g5)
+      %ai = u64.add<wrap>(%ao, %g)
+      %as = u64.mul<wrap>(%ai, 68:u64<wrap>)
+      %suma = fold<+, i32<wrap>>(0..256, init = 0:i32<wrap>) |%j| {
+        %c = u64.shr<wrap>(%j, 3:u64<wrap>)
+        %i = u64.and(%j, 7:u64<wrap>)
+        %i4 = u64.shl<wrap>(%i, 2:u64<wrap>)
+        %b = cast<u32<wrap>>(%i4)
+        %wi = u64.add<wrap>(%wg, %c)
+        %qv = u32.shr<wrap>(qw[%wi], %b)
+        %qu = u32.and(%qv, 15:u32<wrap>)
+        %q = cast<i32<wrap>>(%qu)
+        %c2 = u64.shl<wrap>(%c, 1:u64<wrap>)
+        %x0 = u64.add<wrap>(%as, %c2)
+        %x1 = u64.add<wrap>(%x0, 1:u64<wrap>)
+        %v0 = u32.shr<wrap>(e[%x0], %b)
+        %v1 = u32.shr<wrap>(e[%x1], %b)
+        %n0 = u32.and(%v0, 15:u32<wrap>)
+        %n1 = u32.and(%v1, 15:u32<wrap>)
+        %m1 = u32.shl<wrap>(%n1, 4:u32<wrap>)
+        %h = u32.or(%n0, %m1)
+        %hi = u32.shl<wrap>(%h, 24:u32<wrap>)
+        %hs = cast<i32<wrap>>(%hi)
+        %v = i32.shr<wrap>(%hs, 24:i32<wrap>)
+        %p = i32.mul<wrap>(%q, %v)
+        yield %p
+      }
+      %gi = u64.add<wrap>(%go, %g)
+      %a0 = u64.add<wrap>(%as, 64:u64<wrap>)
+      %a1 = u64.add<wrap>(%as, 65:u64<wrap>)
+      %xs = f32.from_bits<ieee754>(e[%a0])
+      %baja = f32.from_bits<ieee754>(e[%a1])
+      %z = cast<f32<ieee754>>(zp[%gi])
+      %s = cast<f32<ieee754>>(sc[%gi])
+      %sf = cast<f32<ieee754>>(%suma)
+      %zs = f32.mul<ieee754>(%z, %xs)
+      %en = f32.add<ieee754>(%sf, %zs)
+      %eb = f32.mul<ieee754>(%en, %baja)
+      %term = f32.mul<ieee754>(%s, %eb)
+      yield %term
+    }
+    yield %acc
+  }
+  return (%s1)
+}
+
 ; `llm_linear_bf16` con cada producto a menos de 2^-15 de su valor: es lo que queda de la entrada al dejarla en dos números
 ; de 16 bits, y lo que permite hacerlo con núcleos tensor. En la CPU no cambia lo que se calcula.
 fn llm_linear_bf16_aprox<RX, RW, RY>(
@@ -521,4 +774,7 @@ optimize llm_linear_q4f_e16 using e16_teselas
 optimize llm_linear_q4f_e16p using e16_teselas
 optimize llm_linear_q4f_e12 using e16_teselas
 optimize llm_linear_q4f_e12p using e16_teselas
+optimize llm_e8_entrada using e16_teselas
+optimize llm_linear_q4f_e8 using e16_teselas
+optimize llm_linear_q4f_e8p using e16_teselas
 optimize llm_linear_bf16_aprox using e16_teselas

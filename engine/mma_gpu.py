@@ -19,6 +19,13 @@ turnan 32 sitios (`atencion:SxP` pide otros, y `atencion:entera`, uno solo): lo 
 
 `doce`, con `productos`, redondea la entrada a 12 bits en vez de a 16. Es una cuarta parte menos de cálculo, y otro resultado.
 
+`ocho`, con `productos`, la redondea a 8 bits en las pasadas de 32 filas o más, que son las de leer un prompt. Es la mitad de cálculo y bastante menos
+precisa, y lo que da una fila depende de cuántas van en su pasada. En una L4 el primer token baja un tercio; en GSM8K acierta igual, 92 de 96. Como `unidas`, solo la
+hace el recorrido en OSIR.
+
+`unidas`, con `productos`, junta las cuentas de entre dos productos con el que las lee: los mismos bits con menos lanzamientos y menos
+memoria, en las pasadas de 128 filas o más. Solo lo hace el recorrido en OSIR (`gl_capa`, lib/llm/paso_glimmer.osir); el de Python la acepta y va como siempre.
+
 El borrador DFlash-2 (dflash_gpu.py) también los usa: su atención, que no mira solo hacia atrás, va en un lanzamiento por conversación y
 capa (`Nucleos.bloque`), y con `productos` van también sus pesos en bf16.
 """
@@ -40,7 +47,7 @@ except ImportError:
 PARTES = {f"{s}x{p}": (s, p) for s, p in ((16, 32), (32, 32), (32, 64), (64, 64))}
 GENERADOS = {"productos": ("llm_e16_entrada", "llm_linear_q4f_e16", "llm_linear_q4f_e12", "llm_linear_bf16_aprox"),
              "atencion": ("llm_pasada_filas", "llm_pasada_bloque", "llm_pasada_junta", "llm_pasada_junta_puerta")}
-OPCIONES = {"productos": (), "atencion": ("fila", "entera", *PARTES), "doce": ()}
+OPCIONES = {"productos": (), "atencion": ("fila", "entera", *PARTES), "doce": (), "unidas": (), "ocho": ()}
 # Lo que gana en la L4 al leer prompts de 64 filas o más (1,03–1,05×), y con pocas filas da igual (docs/07 §5.170). `entera`: de una vez.
 PARTE = "16x32"
 FORMA = 32, 2, 128  # Cabezas, cabezas de claves y ancho.
@@ -59,8 +66,9 @@ def pedidas():
 def separa(que):
     """Las opciones sin su variante, y la variante de las que la llevan."""
     pares = [z.partition(":")[::2] for z in que]
-    if "doce" in dict(pares) and "productos" not in dict(pares):
-        raise ValueError("núcleos tensor: `doce` es para los `productos`")
+    for op in ("doce", "unidas", "ocho"):
+        if op in dict(pares) and "productos" not in dict(pares):
+            raise ValueError(f"núcleos tensor: `{op}` es para los `productos`")
     for op, v in pares:
         if op not in OPCIONES or v and v not in OPCIONES[op]:
             raise ValueError(f"núcleos tensor: {op + ':' * bool(v) + v!r} no está entre {OPCIONES}")

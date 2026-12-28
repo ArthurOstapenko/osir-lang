@@ -24,7 +24,7 @@ except ImportError:
     from lote_gpu import CompiladorLote
 
 _VP, _I64, _U64 = ctypes.c_void_p, ctypes.c_int64, ctypes.c_uint64
-BITS_TENSOR = {"productos": 16, "doce": 32, "atencion": 64}  # Los de `que` en `gl_sitio` (lib/llm/paso_glimmer.osir).
+BITS_TENSOR = {"productos": 16, "doce": 32, "atencion": 64, "unidas": 256, "ocho": 512}  # Los de `que` en `gl_sitio` (lib/llm/paso_glimmer.osir).
 CONVERSACIONES = 256  # Para cuántas del contexto entero se reservan direcciones. No ocupan memoria.
 
 

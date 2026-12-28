@@ -51,7 +51,7 @@ impl Objetivo {
 }
 
 /// Los ejes en los que se puede buscar, con el nombre que llevan en `--only`.
-pub const AXES: [&str; 8] = ["options", "threads", "target", "constants", "graphs", "variants", "kernels", "cache"];
+pub const AXES: [&str; 9] = ["options", "threads", "target", "constants", "graphs", "variants", "kernels", "fusion", "cache"];
 
 /// `options,threads`: en qué se busca. Lo demás se queda como está.
 pub fn only(s: &str) -> Option<Vec<&str>> {

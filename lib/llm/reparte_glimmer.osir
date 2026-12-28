@@ -640,7 +640,8 @@ where disjoint(N, C, CL, R, P, F, G, O, I, Q, S, Z, V, E, A, B, K, H, T1, T2, T3
   %junta = u64.ne(%b1, 0:u64<wrap>)
   %ultima = u64.ne(%b2, 0:u64<wrap>)
   %maximos = u64.ne(%b3, 0:u64<wrap>)
-  %tensor = call gl_lee<P>(sitio, 22:u64<wrap>, 0:u64<wrap>)
+  %piden = call gl_lee<P>(sitio, 22:u64<wrap>, 0:u64<wrap>)
+  %tensor = call gl_tensor(%piden, nt)
   %nmira = slice.len(mira)
   %nd = u64.mul<wrap>(nt, %dim)
   %hh = slice.sub(h, 0:u64<wrap>, %nd)
@@ -699,7 +700,7 @@ where disjoint(N, C, CL, R, P, F, G, O, I, Q, S, Z, V, E, A, B, K, H, T1, T2, T3
   %mira = u64.ne(%mh0, 0:u64<wrap>)
   (%r9, %k9, %h9, %a9, %e9, %g9, %d9, %z9, %w9) = gamma(%ultima, then = {
     (%k5, %h5, %a5, %b5, %c5, %d5) = gamma(%mira, then = {
-      (%k6, %h6, %a6, %b6, %c6, %d6) = call gl_claves<CL, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(%tensor, cl, sitio, fil, cac, %menos, nt, eps, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %k4, %h4, %a4, %e4, %g4, %d4)
+      (%k6, %h6, %a6, %b6, %c6, %d6) = call gl_claves<CL, P, F, G, Q, S, Z, V, K, H, T1, T2, T3, T4>(%tensor, cl, sitio, fil, cac, %menos, nt, false, eps, pq, ps, pz, pv, kv, h, t1, t2, t3, t4, %k4, %h4, %a4, %e4, %g4, %d4)
       yield (%k6, %h6, %a6, %b6, %c6, %d6)
     }, else = {
       yield (%k4, %h4, %a4, %e4, %g4, %d4)

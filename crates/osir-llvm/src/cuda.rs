@@ -306,12 +306,14 @@ OSIR_FN uint osir_lid() { return threadIdx.x; }
 OSIR_FN uint osir_tgid() { return blockIdx.x; }
 OSIR_FN uint osir_hilos() { return gridDim.x * blockDim.x; }
 OSIR_FN void osir_barrier() { __syncthreads(); }
+OSIR_FN void osir_bloque() { __syncthreads(); }
 #elif defined(OSIR_CLANG)
 OSIR_FN uint osir_gid() { return __nvvm_read_ptx_sreg_ctaid_x() * __nvvm_read_ptx_sreg_ntid_x() + __nvvm_read_ptx_sreg_tid_x(); }
 OSIR_FN uint osir_lid() { return __nvvm_read_ptx_sreg_tid_x(); }
 OSIR_FN uint osir_tgid() { return __nvvm_read_ptx_sreg_ctaid_x(); }
 OSIR_FN uint osir_hilos() { return __nvvm_read_ptx_sreg_nctaid_x() * __nvvm_read_ptx_sreg_ntid_x(); }
 OSIR_FN void osir_barrier() { __syncthreads(); }
+OSIR_FN void osir_bloque() { __syncthreads(); }
 #else
 struct osir_emu_ids { uint gid, lid, tgid; };
 inline thread_local osir_emu_ids osir_emu_cur = {0u, 0u, 0u};
@@ -322,6 +324,9 @@ OSIR_FN uint osir_lid() { return osir_emu_cur.lid; }
 OSIR_FN uint osir_tgid() { return osir_emu_cur.tgid; }
 OSIR_FN uint osir_hilos() { return osir_emu_hilos; }
 OSIR_FN void osir_barrier() { osir_emu_barrier(); }
+// La del bloque en un kernel que va por warps: la de arriba junta entonces a los hilos de uno solo.
+inline void (*osir_emu_bloque)() = nullptr;
+OSIR_FN void osir_bloque() { osir_emu_bloque(); }
 #endif
 
 // Cuatro elementos seguidos de 4 bytes en una sola lectura; `p` va alineado a 16.
@@ -648,6 +653,7 @@ OSIR_FN ulong osir_mulj(ulong a, ulong b, bool& o) { if (mulhi(a, b) != 0ul) o =
 pub(crate) const BOTTOM: &str = r#"#if defined(OSIR_CUDA_EMU)
 extern "C" void osir_emu_set(unsigned gid, unsigned lid, unsigned tgid) { osir_k::osir_emu_cur = {gid, lid, tgid}; }
 extern "C" void osir_emu_set_barrier(void (*f)()) { osir_k::osir_emu_barrier = f; }
+extern "C" void osir_emu_set_bloque(void (*f)()) { osir_k::osir_emu_bloque = f; }
 extern "C" void osir_emu_set_hilos(unsigned n) { osir_k::osir_emu_hilos = n; }
 #endif
 "#;

@@ -183,7 +183,8 @@ static uint64_t metal_grupos_de_teselas(const pipe_entry *e, const task *t, uint
     if (rows > UINT32_MAX) return 0;
     if (!n || rows <= n) n = MAX(rows, 1);
     const uint64_t grupos = ((n + e->pesos - 1) / e->pesos) * ((rows / n + e->entrada - 1) / e->entrada);
-    return MIN(MAX(grupos, 1), UINT32_MAX / e->hilos);
+    const uint64_t tope = MIN(e->hilos >= 256 ? UINT64_C(640) : UINT64_C(1024), UINT32_MAX / e->hilos);
+    return MIN(MAX(grupos, 1), tope);
 }
 
 static const pipe_entry *metal_pipeline_lookup(const char *source) {
@@ -404,6 +405,7 @@ static int metal_loop(job *j) {
 // solo command buffer con una sola palabra de trampas para todos. Nada se espera hasta lote_vaciar.
 static id<MTLCommandBuffer> lote_cb;
 static id<MTLComputeCommandEncoder> lote_enc;
+static void *lote_pipe;
 // La GPU puede ejecutar a la vez los kernels del lote que no dependen unos de otros. Cada argumento trae dónde empieza y cuánto
 // mide, y el kernel no se sale de ahí: antes de uno que lee lo que otro ha escrito desde la última barrera, o que escribe lo que
 // otro lee o escribe, va una barrera. Entre dos codificadores ya espera Metal, que sigue cada búfer.
@@ -417,6 +419,7 @@ static id<MTLComputeCommandEncoder> lote_codificador(id<MTLCommandBuffer> cb) {
     if (serie < 0) serie = getenv("OSIR_LOTE_SERIE") != NULL; // Para comparar: de uno en uno.
     lote_accesos_n = 0;
     lote_tope = 0;
+    lote_pipe = NULL;
     return [cb computeCommandEncoderWithDispatchType:serie ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent];
 }
 
@@ -462,6 +465,7 @@ typedef struct {
     uintptr_t begin, end;
     size_t off;
     void *buffer;
+    uint8_t written;
 } lote_buffer;
 static lote_buffer lote_buffers[LOTE_BUFFERS];
 static unsigned lote_count;
@@ -470,11 +474,26 @@ static void lote_clear_buffers(void) {
     while (lote_count) CFRelease(lote_buffers[--lote_count].buffer);
 }
 
-static void *lote_wrap(const void *p, size_t n, size_t *off, int *nonres, int *sync) {
+// Pequeños búferes de solo lectura fuera de residentes y sin escrituras previas en este lote:
+// `setBytes` los copia en el command buffer sin crear un MTLBuffer ni forzar esperas.
+static int lote_can_inline_at(const void *p, size_t n, size_t at) {
+    if (!p || !n || n > 4096) return 0;
+    uintptr_t start = (uintptr_t)p;
+    if (n > UINTPTR_MAX - start) return 0;
+    uintptr_t end = start + n;
+    if ((at && start < (uintptr_t)residents[at-1].ptr + residents[at-1].bytes)
+        || (at < resident_count && end > (uintptr_t)residents[at].ptr))
+        return 0;
+    for (unsigned i = 0; i < lote_count; ++i)
+        if (lote_buffers[i].written && start < lote_buffers[i].end && end > lote_buffers[i].begin)
+            return 0;
+    return 1;
+}
+
+static void *lote_wrap_at(const void *p, size_t n, size_t *off, int *nonres, int *sync, int write, size_t at) {
     uintptr_t start = (uintptr_t)p;
     if (n > UINTPTR_MAX - start) return NULL;
     uintptr_t end = start + n;
-    size_t at = resident_upto(p);
     if (at && end <= (uintptr_t)residents[at-1].ptr + residents[at-1].bytes)
         return metal_wrap_at(mdev, p, n, off, nonres, at);
 
@@ -482,6 +501,7 @@ static void *lote_wrap(const void *p, size_t n, size_t *off, int *nonres, int *s
         || (at < resident_count && end > (uintptr_t)residents[at].ptr);
     for (unsigned i = 0; i < lote_count; ++i) {
         if (start >= lote_buffers[i].begin && end <= lote_buffers[i].end && !overlap) {
+            lote_buffers[i].written |= (uint8_t)write;
             *off = lote_buffers[i].off + (start - lote_buffers[i].begin);
             *nonres = 0; // prestado por la caché hasta metal_flush
             return lote_buffers[i].buffer;
@@ -493,7 +513,7 @@ static void *lote_wrap(const void *p, size_t n, size_t *off, int *nonres, int *s
     if (overlap || lote_count == LOTE_BUFFERS) {
         *sync = 1;
     } else {
-        lote_buffers[lote_count++] = (lote_buffer){start, end, *off, buf};
+        lote_buffers[lote_count++] = (lote_buffer){start, end, *off, buf, (uint8_t)write};
         *nonres = 0; // la caché adquiere la referencia de metal_wrap_at
     }
     return buf;
@@ -581,6 +601,7 @@ static replay_slot *imagen_metal;
 
 static void metal_envia_tramo(void) {
     [lote_enc endEncoding];
+    lote_pipe = NULL;
     [lote_cb commit];
     if (!imagen_metal) return;
     id<MTLCommandBuffer> actual = lote_cb;
@@ -619,23 +640,34 @@ static int metal_encode(task *t, uint64_t rows) {
     const size_t nbuf = t->count ? (size_t)t->count : 1;
     void *bufs[nbuf];
     uint8_t nonres[nbuf];
+    uint8_t inlined[nbuf];
     size_t offs[nbuf];
+    size_t ilens[nbuf];
     uint64_t wrapped = 0;
     int ambiguous = 0;
     for (uint64_t i=0; i<t->count; ++i) {
         buffer a = t->args[i];
         bufs[i] = NULL;
         nonres[i] = 0;
+        inlined[i] = 0;
         offs[i] = 0;
+        ilens[i] = 0;
         if (a.kind == COUNT || a.kind == VALUE || a.kind == TRAP) { wrapped = i + 1; continue; }
         if (a.kind == PARTIAL || ES_CUENTA(a)) goto fail;
         uint64_t n = a.kind == FULL ? a.len : rows;
         size_t bytes = n*a.size;
+        const size_t at = resident_upto(a.ptr);
+        if (a.kind != OUTPUT && bytes && bytes <= 4096 && lote_can_inline_at(a.ptr, bytes, at)) {
+            inlined[i] = 1;
+            ilens[i] = bytes;
+            wrapped = i + 1;
+            continue;
+        }
         if (!bytes) bytes = 1;
         OBS(obs_porque = bytes > mmax ? "un argumento es mayor de lo que admite la GPU" : "la GPU no puede leer la memoria de un argumento";)
         if (bytes > mmax) goto fail;
         int nr = 0;
-        bufs[i] = lote_wrap(a.ptr, bytes, &offs[i], &nr, &ambiguous);
+        bufs[i] = lote_wrap_at(a.ptr, bytes, &offs[i], &nr, &ambiguous, a.kind == OUTPUT, at);
         nonres[i] = (uint8_t)nr;
         if (!bufs[i]) goto fail;
         wrapped = i + 1;
@@ -673,6 +705,7 @@ static int metal_encode(task *t, uint64_t rows) {
             } else {
                 [lote_enc endEncoding];
                 lote_enc = nil;
+                lote_pipe = NULL;
             }
             if (marcas) {
                 if (@available(macOS 11.0, *)) {
@@ -683,6 +716,7 @@ static int metal_encode(task *t, uint64_t rows) {
                     a.startOfEncoderSampleIndex = 2 * lote_muestras;
                     a.endOfEncoderSampleIndex = 2 * lote_muestras + 1;
                     lote_enc = [lote_cb computeCommandEncoderWithDescriptor:d];
+                    lote_pipe = NULL;
                 }
                 if (!lote_enc) goto fail;
                 medida[lote_muestras].fuente = t->source;
@@ -731,11 +765,15 @@ static int metal_encode(task *t, uint64_t rows) {
             if (!enc) replay_error();
         }
         if (barrera) [enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
+        if (pass || pipeline != lote_pipe) {
+            [enc setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
+            if (!pass) lote_pipe = pipeline;
+        }
         for (uint64_t i = 0; i < t->count; ++i) {
             buffer a = t->args[i];
             if (a.kind == COUNT || a.kind == VALUE) [enc setBytes:a.kind == COUNT ? &rows32 : a.ptr length:a.size atIndex:i];
             else if (a.kind == TRAP) [enc setBuffer:lote_trap offset:0 atIndex:i];
+            else if (inlined[i]) [enc setBytes:a.ptr length:ilens[i] atIndex:i];
             else [enc setBuffer:(__bridge id<MTLBuffer>)bufs[i] offset:offs[i] atIndex:i];
         }
         [enc setBytes:&start length:8 atIndex:t->count];
@@ -902,6 +940,7 @@ static int tanda_lista(void) {
 static void tanda_uno(id<MTLComputePipelineState> k, uint32_t turno) {
     [lote_enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
     lote_tope = 1;
+    lote_pipe = NULL;
     [lote_enc setComputePipelineState:k];
     [lote_enc setBuffer:tanda.marca offset:0 atIndex:0];
     [lote_enc setBytes:&turno length:4 atIndex:1];
@@ -913,6 +952,7 @@ static void tanda_asoma(id<MTLBuffer> b, size_t off, uint64_t n) {
     if (!n) return;
     [lote_enc memoryBarrierWithScope:MTLBarrierScopeBuffers];
     lote_tope = 1;
+    lote_pipe = NULL;
     [lote_enc setComputePipelineState:tanda.asoma];
     [lote_enc setBuffer:b offset:off atIndex:0];
     [lote_enc dispatchThreads:MTLSizeMake(n / 4, 1, 1) threadsPerThreadgroup:MTLSizeMake(MIN(n / 4, 256u), 1, 1)];
@@ -922,7 +962,7 @@ static void tanda_asoma(id<MTLBuffer> b, size_t off, uint64_t n) {
 static void *tanda_envuelve(uint8_t *p, uint64_t n, size_t *off, int *suelto) {
     if (!n || n > mmax || ((uintptr_t)p | n) % 4) return NULL;
     int solapa = 0;
-    void *b = lote_wrap(p, n, off, suelto, &solapa);
+    void *b = lote_wrap_at(p, n, off, suelto, &solapa, 1, resident_upto(p));
     if (b && (solapa || lote_nonres_dirty)) { // Lo mismo que en metal_encode: sin identidad estable, todo en serie.
         metal_corta();
         for (id<MTLCommandBuffer> cb in lote_enviados) [cb waitUntilCompleted];

@@ -13,6 +13,11 @@
 //! una copia de un valor es dar a cada bit un número o un bit del hilo. Lo demás se traduce con [`KernelBuilder`] tal cual, una vez por
 //! copia, y dos copias con el mismo texto son la misma.
 //!
+//! **Lecturas entre varios** (`+juntas` en `OSIR_GPU_COOP`, para medir). Los warps de un bloque suelen llevar lotes que leen las mismas filas de una
+//! tabla, o corridas alguna posición: varias consultas de la misma cabeza. Con esa opción hay otra función, para cuando se lanzan muchos warps,
+//! en la que cada vuelta del bucle trae esas filas una sola vez, entre todos, a la memoria del bloque ([`Comun`]). Si los de un bloque no
+//! leen lo mismo, van como siempre. Son los mismos números, así que son los mismos bits.
+//!
 //! **Qué es exacto.** Solo se reordena lo que tiene licencia: los `fold` de enteros que envuelven, los máximos y las sumas `reassoc` o
 //! `approx`. Los productos son de f16 por f16, exactos en f32, y su suma no puede desbordar: un infinito o un NaN sale igual en
 //! cualquier orden.
@@ -152,6 +157,28 @@ struct Ambito {
     visibles: Vec<usize>,
 }
 
+/// Unas filas de una tabla que leen todos los warps de un bloque en una vuelta de un bucle: `desde + vuelta·avanza + o·salto`, con `o` de 0 a
+/// 15, y 2^`bits` números seguidos de cada una.
+struct Comun {
+    tabla: String,
+    buf: String,
+    desde: Poli,
+    avanza: Poli,
+    salto: Poli,
+    bits: u32,
+}
+
+/// Cuántas filas de más se guardan de una tabla que leen `n` warps: cada uno puede ir corrido hasta n − 1 de la del primero.
+fn sitios(n: u64) -> u64 {
+    16 + n
+}
+
+/// El nombre de esas filas en la memoria del bloque, con su número detrás.
+const COMUN: &str = "osir_sh";
+
+/// Cuántas filas va corrido un warp respecto al primero de su bloque.
+const CORRIDO: &str = "\u{1}j";
+
 struct Filas<'a, 'k> {
     m: &'a Module,
     tipos: &'a HashMap<String, TypeExpr>,
@@ -176,6 +203,12 @@ struct Filas<'a, 'k> {
     /// Lo que se escribe se va a borrar: solo interesa lo que comprueba.
     seco: bool,
     mma: usize,
+    /// Los warps de un bloque que comparten lecturas, o 1.
+    juntos: u64,
+    /// La vuelta del bucle en el que se comparten, y qué.
+    vuelta: Option<usize>,
+    comunes: Vec<Comun>,
+    comparte: bool,
 }
 
 impl<'a> Filas<'a, '_> {
@@ -235,7 +268,7 @@ impl<'a> Filas<'a, '_> {
     /// Un índice como expresión C. Los bits seguidos del hilo van juntos.
     fn texto(&mut self, p: &Poli) -> R<String> {
         let mut p = p.clone();
-        let mut at: Vec<(String, String)> = vec![(L.to_string(), "osir_l".into()), (W.to_string(), "osir_warp".into())];
+        let mut at: Vec<(String, String)> = vec![(L.to_string(), "osir_l".into()), (W.to_string(), "osir_warp".into()), (CORRIDO.to_string(), "osir_jd".into())];
         at.extend((0..self.atomos.len()).map(|i| (atomo(i), format!("osir_x{i}"))));
         for (h, nombre, n) in HILO {
             let mut i = 0;
@@ -609,13 +642,18 @@ impl<'a> Filas<'a, '_> {
 
     /// Los 16 bits de una lectura: la palabra donde están y si son los altos. Lee el bloque de 16 bytes.
     fn mitad(&mut self, s: &str, p: &Poli, si: &str) -> R<(String, bool)> {
-        let (buf, elem) = self.k.read_slice(s).map_err(|e| e.message)?;
-        if !matches!(elem, TypeExpr::Float { width: FloatWidth::F16, .. }) {
-            return Err(format!("`{s}` no es de f16"));
-        }
-        if !self.alineada(&buf, p, 2)? {
-            return Err(format!("las filas de `{s}` no van de 16 en 16 bytes"));
-        }
+        let buf = if s.starts_with(COMUN) {
+            s.to_string()
+        } else {
+            let (buf, elem) = self.k.read_slice(s).map_err(|e| e.message)?;
+            if !matches!(elem, TypeExpr::Float { width: FloatWidth::F16, .. }) {
+                return Err(format!("`{s}` no es de f16"));
+            }
+            if !self.alineada(&buf, p, 2)? {
+                return Err(format!("las filas de `{s}` no van de 16 en 16 bytes"));
+            }
+            buf
+        };
         let (base, mas) = self.direccion(s, &buf, p, 2)?;
         let clave = (format!("{base} {}", mas / 16), Poli::default(), si.to_string());
         let v = match self.a.leidas.get(&clave) {
@@ -629,6 +667,41 @@ impl<'a> Filas<'a, '_> {
             }
         };
         Ok((palabra(&v, (mas % 16 / 4) as u32), mas % 4 == 2))
+    }
+
+    /// Si las filas `idx` de `s` las leen todos los warps del bloque, dónde están en su memoria y con qué índice. Si no, las de siempre.
+    fn comun(&mut self, s: &str, idx: &Poli) -> R<(String, Poli)> {
+        let siempre = (s.to_string(), idx.clone());
+        let Some(vuelta) = self.vuelta else { return Ok(siempre) };
+        // Lo que multiplica a los bits de un eje, si va como el eje, y lo que queda.
+        let quita = |p: &Poli, e: char, n: u32| -> Option<(Poli, Poli)> {
+            let (c, mut r) = p.separa(&bit(e, 0))?;
+            for i in 1..n {
+                let (ci, q) = r.separa(&bit(e, i))?;
+                if ci != c.escala(1 << i) {
+                    return None;
+                }
+                r = q;
+            }
+            Some((c, r))
+        };
+        let (e, bits) = if ejes_de(idx) & DIM != 0 { ('d', self.bits_d) } else { ('c', self.bits_c) };
+        let Some((uno, r)) = quita(idx, e, bits) else { return Ok(siempre) };
+        let Some((salto, resto)) = quita(&r, 'o', 4) else { return Ok(siempre) };
+        let Some((avanza, desde)) = resto.separa(&atomo(vuelta)) else { return Ok(siempre) };
+        if uno.como_lit() != Some(1) || bits < 3 || resto.alguno(es_bit) || salto.cambia() || avanza.cambia() {
+            return Ok(siempre);
+        }
+        let (buf, _) = self.k.read_slice(s).map_err(|e| e.message)?;
+        if !self.alineada(&buf, &r, 2)? {
+            return Ok(siempre);
+        }
+        let mismo = |c: &Comun| (&*c.tabla, &c.desde, &c.avanza, &c.salto, c.bits) == (s, &desde, &avanza, &salto, bits);
+        let i = self.comunes.iter().position(mismo).unwrap_or_else(|| {
+            self.comunes.push(Comun { tabla: s.to_string(), buf, desde, avanza, salto, bits });
+            self.comunes.len() - 1
+        });
+        Ok((format!("{COMUN}{i}"), eje(e, bits).mas(&eje('o', 4).mas(&Poli::var(CORRIDO)).escala(1 << bits))))
     }
 
     /// Dos mitades en un registro, la primera en los bits bajos.
@@ -1202,6 +1275,7 @@ impl<'a> Filas<'a, '_> {
         let idx = self.indice(&Expr::Var(vi.to_string()), env).ok_or("el índice de los valores no se sabe seguir")?;
         let (buf, _) = self.k.read_slice(v).map_err(|e| e.message)?;
         self.cabe(&buf, &idx)?;
+        let (v, idx) = self.comun(v, &idx)?;
         let mut regs = Vec::new();
         for (f, c) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
             let mut dos = Vec::new();
@@ -1240,7 +1314,7 @@ impl<'a> Filas<'a, '_> {
                     por[bajos + i as usize].1 = Poli::lit(u64::from(m >> i & 1));
                 }
                 let p = cambia(&idx, &por)?;
-                mitades.insert((o, m), self.mitad(v, &p, &si)?);
+                mitades.insert((o, m), self.mitad(&v, &p, &si)?);
             }
         }
         for m in 0..nm {
@@ -1288,7 +1362,8 @@ impl<'a> Filas<'a, '_> {
                 let (buf, _) = self.k.read_slice(s).map_err(|e| e.message)?;
                 self.cabe(&buf, &idx)?;
                 let nombre = format!("osir_m{}", self.mma);
-                let mitades = self.lado_b(s, &idx)?;
+                let (s, idx) = self.comun(s, &idx)?;
+                let mitades = self.lado_b(&s, &idx)?;
                 for (c, mitades) in mitades.iter().enumerate() {
                     self.k.push(format!("float {nombre}_{c}[4] = {{{ini}, {ini}, {ini}, {ini}}};"));
                     for (u, r) in regs.iter().enumerate() {
@@ -1417,7 +1492,7 @@ impl<'a> Filas<'a, '_> {
     /// Un bucle con estado, igual en todo el warp: tantas vueltas como diga su tope.
     fn bucle(&mut self, id: NodeId, env: &mut Env) -> R<()> {
         let node = self.m.node(id);
-        let NodeKind::ThetaWhile { max, inits, idx_var, acc_vars, body } = &node.kind else { unreachable!() };
+        let NodeKind::ThetaWhile { max, inits, acc_vars, body, .. } = &node.kind else { unreachable!() };
         let fin = self.indice(max, env).ok_or("no se sabe seguir el tope de un bucle")?;
         if fin.alguno(es_bit) {
             return Err("el tope de un bucle cambia de una fila a otra del lote".into());
@@ -1447,10 +1522,44 @@ impl<'a> Filas<'a, '_> {
             accs.push(Rc::new(Escalar { ejes: *suyos, tipo: ini.tipo.clone(), copias }));
         }
         let hasta = self.texto(&fin)?;
+        let desde = self.k.lines.len();
+        if self.juntos > 1 && !self.seco && self.vuelta.is_none() {
+            self.k.depth += 1;
+            let mma = self.mma;
+            self.vuelta = Some(self.atomos.len());
+            let hecho = self.vueltas(node, &fin, None, &accs, env);
+            self.vuelta = None;
+            let c = hecho?;
+            self.k.depth -= 1;
+            let (cuerpo, comunes) = (self.k.lines.split_off(desde), std::mem::take(&mut self.comunes));
+            if !comunes.is_empty() {
+                self.comparte = true;
+                self.a_medias(&c, &hasta, cuerpo, &comunes)?;
+                self.k.push("} else {");
+                self.k.depth += 1;
+                self.mma = mma;
+                self.vueltas(node, &fin, Some(&hasta), &accs, env)?;
+                self.k.depth -= 1;
+                self.k.push("}");
+                env.extend(node.bindings.iter().cloned().zip(accs.into_iter().map(Val::Escalar)));
+                return Ok(());
+            }
+            self.mma = mma;
+        }
+        self.vueltas(node, &fin, Some(&hasta), &accs, env)?;
+        env.extend(node.bindings.iter().cloned().zip(accs.into_iter().map(Val::Escalar)));
+        Ok(())
+    }
+
+    /// Las vueltas de un bucle hasta `hasta`, o solo lo de dentro si no se dice. Devuelve el nombre de la vuelta.
+    fn vueltas(&mut self, node: &'a osir_core::Node, fin: &Poli, hasta: Option<&str>, accs: &[Rc<Escalar>], env: &Env) -> R<String> {
+        let NodeKind::ThetaWhile { idx_var, acc_vars, body, .. } = &node.kind else { unreachable!() };
         let (guardado, vistos) = (self.a.clone(), self.k.vistos.clone());
-        let v = self.atomo(Op::Vuelta, &fin, &Poli::default())?;
+        let v = self.atomo(Op::Vuelta, fin, &Poli::default())?;
         let c = format!("osir_x{}", self.atomos.len() - 1);
-        self.k.push(format!("for (ulong {c} = 0ul; {c} < {hasta}; ++{c}) {{"));
+        if let Some(hasta) = hasta {
+            self.k.push(format!("for (ulong {c} = 0ul; {c} < {hasta}; ++{c}) {{"));
+        }
         self.k.depth += 1;
         let mut suyo = env.clone();
         suyo.insert(idx_var.clone(), Val::Indice(v));
@@ -1466,7 +1575,7 @@ impl<'a> Filas<'a, '_> {
             return Err("un bucle puede acabar antes de su tope".into());
         }
         let mut pon = Vec::new();
-        for (y, a) in ys[1..].iter().zip(&accs) {
+        for (y, a) in ys[1..].iter().zip(accs) {
             let y = self.valor(y, &suyo, Some(&a.tipo))?;
             let t = self.k.ty(&a.tipo).map_err(|e| e.message)?;
             for q in self.copias(a.ejes) {
@@ -1479,9 +1588,95 @@ impl<'a> Filas<'a, '_> {
         }
         pon.into_iter().for_each(|l| self.k.push(l));
         self.k.depth -= 1;
-        self.k.push("}");
+        if hasta.is_some() {
+            self.k.push("}");
+        }
         (self.a, self.k.vistos) = (guardado, vistos);
-        env.extend(node.bindings.iter().cloned().zip(accs.into_iter().map(Val::Escalar)));
+        Ok(c)
+    }
+
+    /// El bucle de vuelta `c` en el que los warps del bloque traen entre todos lo que leen. Queda abierto el `if` de los bloques que pueden.
+    fn a_medias(&mut self, c: &str, hasta: &str, cuerpo: Vec<String>, comunes: &[Comun]) -> R<()> {
+        let (n, hilos) = (self.juntos, 32 * self.juntos);
+        let mut desde = Vec::new();
+        for z in comunes {
+            desde.push((self.texto(&z.desde)?, self.texto(&z.avanza)?, self.texto(&z.salto)?));
+        }
+        let ancho = comunes.len() + 1;
+        self.k.push(format!("// Los {n} warps del bloque leen las mismas filas, o corridas alguna: si es así, las traen entre todos a su memoria."));
+        self.k.push(format!("OSIR_SHARED ulong osir_jq[{}];", n * ancho as u64));
+        self.k.push("const uint osir_jw = osir_lid() / 32u;");
+        self.k.push(format!("bool osir_j = osir_warp - (ulong)osir_jw + {n}ul <= osir_lw;"));
+        self.k.push("ulong osir_jv = 0ul, osir_jd = 0ul, osir_jp = 0ul;");
+        self.k.push(format!("ulong {};", (0..comunes.len()).map(|i| format!("osir_jb{i} = 0ul")).collect::<Vec<_>>().join(", ")));
+        self.k.push("if (osir_j) {");
+        self.k.depth += 1;
+        self.k.push("if (osir_lane == 0u) {");
+        self.k.depth += 1;
+        self.k.push(format!("osir_jq[osir_jw * {ancho}u] = {hasta};"));
+        for (i, d) in desde.iter().enumerate() {
+            self.k.push(format!("osir_jq[osir_jw * {ancho}u + {}u] = {};", i + 1, d.0));
+        }
+        self.k.depth -= 1;
+        self.k.push("}");
+        self.k.push("osir_bloque();");
+        for i in 0..comunes.len() {
+            self.k.push(format!("osir_jb{i} = osir_jq[{}];", i + 1));
+        }
+        self.k.push(format!("for (uint osir_i = 0u; osir_i < {n}u; ++osir_i) {{"));
+        self.k.depth += 1;
+        self.k.push("ulong osir_e = 0ul;");
+        self.k.push(format!("while (osir_e < {n}ul && osir_jb0 + osir_e * ({}) != osir_jq[osir_i * {ancho}u + 1u]) ++osir_e;", desde[0].2));
+        self.k.push(format!("osir_j = osir_j && osir_e < {n}ul;"));
+        for (i, d) in desde.iter().enumerate().skip(1) {
+            self.k.push(format!("osir_j = osir_j && osir_jb{i} + osir_e * ({}) == osir_jq[osir_i * {ancho}u + {}u];", d.2, i + 1));
+        }
+        self.k.push("if (osir_i == osir_jw) osir_jd = osir_e;");
+        self.k.push("osir_jp = max(osir_jp, osir_e);");
+        self.k.push(format!("osir_jv = max(osir_jv, osir_jq[osir_i * {ancho}u]);"));
+        self.k.depth -= 1;
+        self.k.push("}");
+        self.k.depth -= 1;
+        self.k.push("}");
+        self.k.push("if (osir_j) {");
+        self.k.depth += 1;
+        let mut total = 0;
+        for (i, z) in comunes.iter().enumerate() {
+            let trozos = sitios(n) << (z.bits - 3);
+            total += 16 * trozos;
+            self.k.push(format!("OSIR_SHARED osir_v4<uint> {COMUN}{i}[{trozos}];"));
+        }
+        if total > super::formas::COMPARTIDA as u64 {
+            return Err(format!("lo que leen a la vez {n} warps son {total} bytes, y no caben en la memoria del bloque"));
+        }
+        self.k.push(format!("for (ulong {c} = 0ul; {c} < osir_jv; ++{c}) {{"));
+        self.k.depth += 1;
+        // Primero todas las lecturas y después lo que se escribe: así se esperan una vez y no una por cada una.
+        let mut pon = Vec::new();
+        for (i, (z, (_, avanza, salto))) in comunes.iter().zip(&desde).enumerate() {
+            let (por, trozos) = (1u64 << (z.bits - 3), sitios(n) << (z.bits - 3));
+            for j in 0..trozos.div_ceil(hilos) {
+                let (t, v) = (self.k.fresh(), self.k.fresh());
+                self.k.push(format!("const uint {t} = osir_lid() + {}u;", j * hilos));
+                let en = self.k.fresh();
+                self.k.push(format!("const ulong {en} = osir_jb{i} + {c} * ({avanza}) + (ulong)({t} / {por}u) * ({salto}) + 8ul * (ulong)({t} % {por}u);"));
+                // Las de más allá del final no las pide nadie.
+                let si = self.k.fresh();
+                self.k.push(format!("const bool {si} = (ulong)({t} / {por}u) < 16ul + osir_jp && {en} < {0}_len && {0}_len - {en} >= 8ul;", z.buf));
+                self.k.push(format!("const osir_v4<uint> {v} = osir_lee4_si({si}, (const uint*)({} + {en}));", z.buf));
+                pon.push(if (j + 1) * hilos <= trozos { format!("{COMUN}{i}[{t}] = {v};") } else { format!("if ({t} < {trozos}u) {COMUN}{i}[{t}] = {v};") });
+            }
+        }
+        pon.into_iter().for_each(|l| self.k.push(l));
+        self.k.push("osir_bloque();");
+        // Un warp puede tener una vuelta menos que otro, y sigue trayendo lo que le toca.
+        self.k.push(format!("if ({c} < {hasta}) {{"));
+        self.k.lines.extend(cuerpo);
+        self.k.push("}");
+        self.k.push(format!("if ({c} + 1ul < osir_jv) osir_bloque();"));
+        self.k.depth -= 1;
+        self.k.push("}");
+        self.k.depth -= 1;
         Ok(())
     }
 
@@ -1628,7 +1823,7 @@ impl<'a> Filas<'a, '_> {
 }
 
 impl FnLowerer<'_> {
-    /// El kernel de una salida en filas, o por qué no se puede. `None` si el cuerpo no va por filas de tamaño fijo.
+    /// Los kernels de una salida en filas, o por qué no se puede. `None` si el cuerpo no va por filas de tamaño fijo.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::metal) fn por_filas(
         &self,
@@ -1639,7 +1834,7 @@ impl FnLowerer<'_> {
         types: &HashMap<String, TypeExpr>,
         name: &str,
         threads: &MetalThreads,
-    ) -> Option<(String, MetalKernel)> {
+    ) -> Option<Vec<(String, MetalKernel)>> {
         cuda().then(|| formas::politica(self.m.schedules.get(&self.func.name)))??;
         let ancho = self.m.region(body).nodes.iter().find_map(|n| match &self.m.node(*n).kind {
             NodeKind::PrimOp { name, args, .. } if matches!(name.as_str(), "u64.div" | "u64.rem") && args[0] == Expr::Var(idx_var.into()) => match &args[1] {
@@ -1665,13 +1860,22 @@ impl FnLowerer<'_> {
         if lote && enteras < 64 {
             return None;
         }
-        match self.escribe_filas(nid, (out_name, out_ty), idx_var, body, types, name, threads, (ancho, enteras, lote)) {
-            Ok(k) => Some(k),
+        let mut salen = match self.escribe_filas(nid, (out_name, out_ty), idx_var, body, types, name, threads, (ancho, enteras, lote, 1)) {
+            Ok(k) => vec![k],
             Err(e) => {
                 self.out.formas.borrow_mut().push(format!("las filas de {ancho} columnas van elemento a elemento: {e}"));
-                None
+                return None;
+            }
+        };
+        // Quien lanza los kernels del texto suelto espera uno por bucle.
+        if let Some(n) = formas::juntas().filter(|_| lote && self.out.ranged) {
+            match self.escribe_filas(nid, (out_name, out_ty), idx_var, body, types, &format!("{name}_juntas"), threads, (ancho, enteras, lote, n)) {
+                Ok(k) if k.1.buffers == salen[0].1.buffers => salen.push(k),
+                Ok(_) => {}
+                Err(e) => self.out.formas.borrow_mut().push(format!("los warps de un bloque no comparten lecturas: {e}")),
             }
         }
+        Some(salen)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1684,7 +1888,7 @@ impl FnLowerer<'_> {
         types: &HashMap<String, TypeExpr>,
         name: &str,
         threads: &MetalThreads,
-        (ancho, enteras, lote): (u64, u64, bool),
+        (ancho, enteras, lote, juntos): (u64, u64, bool, u64),
     ) -> R<(String, MetalKernel)> {
         let di = |e: LowerError| e.message;
         let mut k = KernelBuilder::new(self.m, &self.func.name, types, &self.out.records);
@@ -1718,6 +1922,10 @@ impl FnLowerer<'_> {
             repartido: false,
             seco: false,
             mma: 0,
+            juntos,
+            vuelta: None,
+            comunes: Vec::new(),
+            comparte: false,
         };
         let fila = Poli::var(L).escala(filas).mas(&if lote { eje('f', 4) } else { Poli::default() });
         let e = fila.escala(ancho).mas(&eje('c', f.bits_c));
@@ -1755,6 +1963,16 @@ impl FnLowerer<'_> {
                 f.comprueba_de_mas(body, &nodos, &env, cola)?;
             }
         }
+        if juntos > 1 && !f.comparte {
+            return Err("no hay un bucle en el que lean lo mismo".into());
+        }
+        let shared_bytes: usize = f
+            .comunes
+            .iter()
+            .map(|c| (sitios(juntos) as usize) * (1usize << c.bits) * 2)
+            .sum();
+        crate::layout::civic::verify_filas_tile(lote, f.bits_c, juntos, shared_bytes, formas::COMPARTIDA)
+            .ok_or_else(|| "el reparto por filas no supera la comprobación CIVIC".to_string())?;
         let (antes, guardas, mma) = (std::mem::take(&mut f.antes), std::mem::take(&mut f.guardas), f.mma);
         if k.traps {
             return Err("alguna cuenta puede atrapar".into());
@@ -1779,9 +1997,11 @@ impl FnLowerer<'_> {
         let (lista, pro) = cuda_params(&params);
         let (sub_decl, sub_flag) = k.subn_wrap("\t");
         // Los warps de un bloque: los que leen lo mismo van seguidos.
-        let hilos = if lote { 128 } else { 256 };
+        let hilos = if juntos > 1 { 32 * juntos } else if lote { 128 } else { 256 };
+        let desde = if juntos > 1 { formas::JUNTAS_DESDE } else { 1 };
         let que = if lote { format!("un warp por lote de 16 filas de {ancho} columnas, con {mma} instrucciones mma por vuelta") } else { format!("un warp por fila de {ancho} columnas") };
-        self.out.formas.borrow_mut().push(format!("{que}, y bloques de {} warps", hilos / 32));
+        let entre = if juntos > 1 { format!(" que leen entre todos lo que comparten, desde {desde} warps") } else { String::new() };
+        self.out.formas.borrow_mut().push(format!("{que}, y bloques de {} warps{entre}", hilos / 32));
         let fname = self.func.name.clone();
         let mut text = String::new();
         let _ = writeln!(
@@ -1791,7 +2011,7 @@ impl FnLowerer<'_> {
              extern \"C\" __global__ void {name}(\n{lista}) {{\n{pro}\
              \t// osir-lanes 32: un warp por cada {por_warp} elementos\n\
              \t// osir-tile {por_warp}: los elementos de cada warp\n\
-             \t// osir-forma 1 {hilos} {por_warp} 1 {name}: con qué bloque\n\
+             \t// osir-forma {desde} {hilos} {por_warp} 1 {name}: desde cuántos warps, y con qué bloque\n\
              \tconst uint osir_lane = osir_gid() % 32u, osir_g = osir_lane / 4u, osir_r = osir_lane % 4u;\n\
              \t(void)osir_g;\n\
              \t(void)osir_r;\n\

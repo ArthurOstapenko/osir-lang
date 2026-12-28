@@ -20,7 +20,9 @@
 
 mod egraph;
 mod frozen_map;
+pub mod graph_space;
 mod motion;
+pub mod par_for_fusion;
 
 use osir_core::facts::{
     child_regions, collect_bound_names, collect_expr_vars, count_var_uses, for_each_expr_in_kind,
@@ -29,17 +31,41 @@ use osir_core::facts::{
 use osir_core::*;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OptOptions {
+    pub par_for_fusion: par_for_fusion::FusionMode,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct OptStats {
     pub par_maps_fused: usize,
+    pub par_fors_fused: usize,
     pub algebraic_rewrites: usize,
     pub common_subexpressions: usize,
     pub dead_nodes_removed: usize,
+    pub fusion_details: Vec<String>,
 }
 
 /// Ejecuta el pipeline de optimización RVSDG sobre un módulo ya verificado.
 pub fn optimize_module(module: &mut Module) -> OptStats {
+    optimize_module_with(
+        module,
+        OptOptions {
+            par_for_fusion: par_for_fusion::FusionMode::None,
+        },
+    )
+}
+
+/// Ejecuta el pipeline de optimización RVSDG con opciones explícitas (incluyendo la
+/// fusión automática de `par_for` productor-consumidor del espacio `graph-space`).
+pub fn optimize_module_with(module: &mut Module, opts: OptOptions) -> OptStats {
     let mut stats = OptStats::default();
+    if opts.par_for_fusion != par_for_fusion::FusionMode::None {
+        let rep = par_for_fusion::fuse_module(module, opts.par_for_fusion);
+        stats.par_fors_fused = rep.par_fors_fused;
+        stats.fusion_details = rep.details.clone();
+        module.row_demand.extend(rep.details);
+    }
     egraph::apply(module);
     let fns: Vec<(RegionId, Vec<WhereClause>)> = module
         .functions

@@ -796,7 +796,16 @@ fn plan_function(module: &Module, f: &FnDecl, options: PlanOptions) -> FunctionP
     let facts = RegionFacts::from_where(&f.where_clauses);
     let mut access: HashMap<String, Access> = HashMap::new();
     let mut has_foreign = false;
-    scan_slice_access(module, f.body, &mut access, &mut has_foreign);
+    let shr_params: HashSet<String> = f
+        .params
+        .iter()
+        .filter_map(|(n, t)| match t {
+            TypeExpr::Slice { cap: CapMode::Shr, .. } => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    let allow_shr_readonly = !fn_reaches_foreign(module, f);
+    scan_slice_access(module, f.body, &shr_params, allow_shr_readonly, &mut access, &mut has_foreign);
     let slice_params: Vec<(String, String)> = f
         .params
         .iter()
@@ -902,11 +911,45 @@ struct Access {
     written: bool,
 }
 
+/// ¿Puede `f` llegar directa o transitivamente a una `foreign.call` dentro del módulo?
+fn fn_reaches_foreign(m: &Module, f: &FnDecl) -> bool {
+    fn walk(m: &Module, rid: RegionId, seen: &mut HashSet<String>) -> bool {
+        let reg = m.region(rid);
+        for &nid in &reg.nodes {
+            let kind = &m.node(nid).kind;
+            match kind {
+                NodeKind::ForeignCall { .. } => return true,
+                NodeKind::Call { callee, .. } => {
+                    if seen.insert(callee.clone())
+                        && let Some(cf) = m.find_function(callee)
+                        && walk(m, cf.body, seen)
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+            for sub in child_regions(kind) {
+                if walk(m, sub, seen) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+    let mut seen = HashSet::from([f.name.clone()]);
+    walk(m, f.body, &mut seen)
+}
+
 /// Recorre todo el cuerpo de la función y registra qué parámetros slice se leen y/o
-/// escriben (conservador: pasar un slice a una llamada cuenta como lectura y escritura).
+/// escriben. En código OSIR verificado sin `foreign.call` alcanzable, un parámetro `shr`
+/// (y cualquier derivado suyo por `slice.sub`/`region.view`/`region.freeze`/`region.split`
+/// o llamada a un parámetro `shr`) nunca puede escribirse.
 fn scan_slice_access(
     m: &Module,
     rid: RegionId,
+    shr_params: &HashSet<String>,
+    allow_shr_readonly: bool,
     access: &mut HashMap<String, Access>,
     has_foreign: &mut bool,
 ) {
@@ -983,13 +1026,21 @@ fn scan_slice_access(
                     e.written = true;
                 }
             }
-            // Las partes de un `region.split` se leen y escriben por su cuenta: el slice
-            // partido cuenta como leído y escrito (como al pasarlo a una llamada).
+            // Las vistas/subrangos de un slice `mut`/`own` pueden escribirse por su cuenta;
+            // los de un parámetro `shr` sin `foreign.call` alcanzable son estrictamente solo lectura.
             NodeKind::RegionSplit { slice, .. }
             | NodeKind::SliceSub { slice, .. }
             | NodeKind::RegionFreeze { slice, .. }
-            | NodeKind::RegionView { slice, .. }
-            | NodeKind::AtomicRmw { slice, .. }
+            | NodeKind::RegionView { slice, .. } => {
+                if let Some(n) = var_name(slice) {
+                    let e = access.entry(n.to_string()).or_default();
+                    e.read = true;
+                    if !(allow_shr_readonly && shr_params.contains(n)) {
+                        e.written = true;
+                    }
+                }
+            }
+            NodeKind::AtomicRmw { slice, .. }
             | NodeKind::AtomicCas { slice, .. } => {
                 if let Some(n) = var_name(slice) {
                     let e = access.entry(n.to_string()).or_default();
@@ -1002,7 +1053,9 @@ fn scan_slice_access(
                 for n in args.iter().filter_map(var_name) {
                     let e = access.entry(n.to_string()).or_default();
                     e.read = true;
-                    e.written = true;
+                    if !(allow_shr_readonly && shr_params.contains(n)) {
+                        e.written = true;
+                    }
                 }
             }
             NodeKind::Io { op, args, .. } => {
@@ -1021,10 +1074,26 @@ fn scan_slice_access(
                     }
                 }
             }
-            NodeKind::ForeignCall { args, .. } | NodeKind::Call { args, .. } => {
-                if matches!(kind, NodeKind::ForeignCall { .. }) {
-                    *has_foreign = true;
+            NodeKind::Call { callee, args, .. } => {
+                let callee_decl = allow_shr_readonly.then(|| m.find_function(callee)).flatten();
+                let params_match = callee_decl.is_some_and(|cf| cf.params.len() == args.len());
+                for (i, a) in args.iter().enumerate() {
+                    if let Some(n) = var_name(a) {
+                        let e = access.entry(n.to_string()).or_default();
+                        e.read = true;
+                        let param_is_shr = params_match
+                            && matches!(
+                                callee_decl.and_then(|cf| cf.params.get(i)),
+                                Some((_, TypeExpr::Slice { cap: CapMode::Shr, .. }))
+                            );
+                        if !param_is_shr {
+                            e.written = true;
+                        }
+                    }
                 }
+            }
+            NodeKind::ForeignCall { args, .. } => {
+                *has_foreign = true;
                 for a in args {
                     if let Some(n) = var_name(a) {
                         let e = access.entry(n.to_string()).or_default();
@@ -1037,7 +1106,7 @@ fn scan_slice_access(
         }
         for_each_expr_in_kind(kind, &mut |e| mark_index_reads(e, access));
         for sub in child_regions(kind) {
-            scan_slice_access(m, sub, access, has_foreign);
+            scan_slice_access(m, sub, shr_params, allow_shr_readonly, access, has_foreign);
         }
     }
     for e in terminator_exprs(&reg.term) {

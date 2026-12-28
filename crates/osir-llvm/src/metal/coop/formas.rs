@@ -24,7 +24,11 @@ pub(crate) struct Forma {
 }
 
 /// Lo que cabe en la memoria de un bloque.
-const COMPARTIDA: usize = 48 << 10;
+pub(super) const COMPARTIDA: usize = 48 << 10;
+
+/// Desde cuántos warps se usa la forma que comparte lecturas, si se pide con `+juntas`: con menos, cada procesador de una L4 no llega a tener un
+/// bloque, y esperarse no compensa. En la atención son 256 = 8 filas por 2 cabezas de claves por 16 trozos.
+pub(super) const JUNTAS_DESDE: u32 = 256;
 
 /// Registros de 32 bits de un hilo a los que se llega sin pasar valores a memoria: CUDA da 255, y el recuento de
 /// [`Forma::registros`] se queda hasta 10 corto.
@@ -208,11 +212,12 @@ pub(crate) fn lista(t: &str) -> Option<Vec<MmaShape>> {
 /// Lo que dice `mma(…)` en el `schedule` de la función; nada si no lo hay. Para medir, `OSIR_GPU_COOP=0` los apaga, `auto` los enciende en
 /// todas las funciones y una lista pone sus formas.
 pub(super) fn politica(s: Option<&Schedule>) -> Option<MmaPolicy> {
-    match std::env::var("OSIR_GPU_COOP").as_deref() {
-        Err(_) | Ok("") => s?.mma.clone(),
-        Ok("0") => None,
-        Ok("auto") => Some(MmaPolicy::Auto),
-        Ok(t) => {
+    let pide = std::env::var("OSIR_GPU_COOP").unwrap_or_default();
+    match separa_juntas(&pide).0 {
+        "" => s?.mma.clone(),
+        "0" => None,
+        "auto" => Some(MmaPolicy::Auto),
+        t => {
             let l = lista(t);
             if l.is_none() {
                 eprintln!("OSIR_GPU_COOP: no entiendo «{t}» (por ejemplo, 1:16x8-1x4+aparte,17:64x8-2x4)");
@@ -220,6 +225,20 @@ pub(super) fn politica(s: Option<&Schedule>) -> Option<MmaPolicy> {
             Some(MmaPolicy::Shapes(l?))
         }
     }
+}
+
+/// `auto+juntas`, `+juntas` o `+juntas8`: lo de delante, y cuántos warps de un bloque comparten lo que leen de una tabla (cuatro si no se dice).
+fn separa_juntas(t: &str) -> (&str, Option<u64>) {
+    let Some((antes, n)) = t.split_once("+juntas") else { return (t, None) };
+    match n {
+        "" | "4" => (antes, Some(4)),
+        "8" => (antes, Some(8)),
+        _ => (t, None),
+    }
+}
+
+pub(super) fn juntas() -> Option<u64> {
+    separa_juntas(&std::env::var("OSIR_GPU_COOP").unwrap_or_default()).1
 }
 
 /// Las formas, cada una con las filas de entrada desde las que se usa. Si cada lectura trae varias filas de pesos, la tesela las lleva todas:

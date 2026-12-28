@@ -57,6 +57,27 @@ pub(crate) const DESDE: [(u32, u32, usize); 10] = [
     (33, 512, 8),
 ];
 
+/// Selección cuando las teselas cortas usan [`KernelBuilder::matrices_directas`] (por defecto).
+/// La forma `32 × 16` en registros (`FORMAS[5]`) mantiene alta ocupación y una sola pasada sobre `K`
+/// hasta 48 filas para casi toda `N` (salvo `N ≥ 4096`/`6144` en 17..32 filas, donde ganan `32 × 32`
+/// y `128 × 32`) y hasta 256 filas con `N < 1536` (1,02–1,85× frente a `64 × 64` en M4); a partir de
+/// 49 filas con `N ≥ 1536`, o desde 257 filas con `N ≥ 512`, `64 × 64` (`FORMAS[8]`) aprovecha su
+/// mayor reutilización de pesos.
+pub(crate) const DESDE_CORTAS: [(u32, u32, usize); 12] = [
+    (2, 1, 1),
+    (3, 1, 2),
+    (4, 1, 3),
+    (5, 1, 2),
+    (7, 1, 3),
+    (5, 1, 4),
+    (9, 64, 5),
+    (17, 4096, 6),
+    (17, 6144, 7),
+    (33, 64, 5),
+    (49, 1536, 8),
+    (257, 512, 8),
+];
+
 /// El único `fold` de un cuerpo, que suma productos de un factor que solo cambia con `o` por otro que
 /// solo cambia con `t`.
 struct Producto {
@@ -151,6 +172,13 @@ const DESENROLLA: &str = "#pragma clang loop unroll(full)";
 /// Con más líneas en una vuelta de [`KernelBuilder::tesela_de_cadenas`], sus 32 vueltas seguidas ya no caben en la caché de
 /// instrucciones: con cuatro filas de entrada, un Q5_K tarda 158 µs en vez de 89 (M4). Se desenrollan de 16 en 16.
 const VUELTA_LARGA: usize = 205;
+/// Con vueltas densas de 1 o 2 filas de entrada que aún desenrollan de 32 en 32, construir el índice con `|` de bits disjuntos
+/// permite a Clang/LLVM extraer las cargas y máscaras de cabecera del bloque fuera de las 32 vueltas (+11–48 % en Q5_K en M4).
+const VUELTA_DENSA: usize = 190;
+
+/// Con vueltas de a lo sumo tantas líneas en [`KernelBuilder::tesela_de_cadenas`], se emite una
+/// cola para `osir_kk % TRAMO != 0` en el carril correspondiente y se evita caer a `salida_suelta`.
+const VUELTA_COLA: usize = 80;
 
 impl KernelBuilder<'_> {
     /// Los valores de la salida `(t, o)`: los nodos de antes del `fold`.
@@ -238,18 +266,21 @@ impl KernelBuilder<'_> {
     }
 
     /// Las vueltas del `fold` que caben en una tesela, y la última.
-    fn guardas_del_fold(&mut self, s: &Suma) -> Option<String> {
+    fn guardas_del_fold(&mut self, s: &Suma, multiplo: bool) -> Option<String> {
         let (_, hi) = self.cota(&s.fin, &s.indice)?;
         self.guarda(format!("{hi} > 0ul"));
         self.guarda(format!("((ulong)({})) <= 0x7ffffffful", s.fin));
-        self.guarda(format!("((ulong)({})) % {TRAMO}ul == 0ul", s.fin));
+        if multiplo {
+            self.guarda(format!("((ulong)({})) % {TRAMO}ul == 0ul", s.fin));
+        }
         self.push(format!("const uint osir_kk = (uint)({});", s.fin));
         Some(format!("({hi} - 1ul)"))
     }
 
-    fn vuelta(&mut self, s: &Suma, desde: &str, ultima: &str) -> Option<String> {
+    /// Índice de vuelta a partir de una expresión `uint` ya construida (p. ej. con `|` sobre bits disjuntos).
+    fn vuelta_expr(&mut self, s: &Suma, expr_u32: &str, ultima: &str) -> Option<String> {
         let (it, d) = (self.ty(&s.indice).ok()?, self.fresh());
-        self.push(format!("const {it} {d} = ({it})({desde} + osir_j);"));
+        self.push(format!("const {it} {d} = ({it})({expr_u32});"));
         self.pon_cota(&d, "0ul".into(), ultima.into());
         Some(d)
     }
@@ -266,20 +297,24 @@ impl KernelBuilder<'_> {
         }
         self.locals.clone_from(&els[0].locals);
         let s = self.suma(p.fold)?;
-        let ultima = self.guardas_del_fold(&s)?;
+        let ultima = self.guardas_del_fold(&s, false)?;
         let accs: Vec<String> = els.iter().map(|_| self.fresh()).collect();
         for a in &accs {
             self.push(format!("float {a} = 0.0f;"));
         }
+        let kk32_linea = self.lines.len();
+        self.push(format!("const uint osir_kk32 = osir_kk & ~{}u;", TRAMO - 1));
         // Lo que se calcula dentro del bucle no vale fuera.
         let vistos = self.vistos.clone();
-        self.push(format!("for (uint osir_b = osir_lane % {CADENAS}u * {TRAMO}u; osir_b < osir_kk; osir_b += {}u) {{", CADENAS * TRAMO));
+        let fuera_b = self.lines.len();
+        self.push(format!("for (uint osir_b = osir_lane % {CADENAS}u * {TRAMO}u; osir_b < osir_kk32; osir_b += {}u) {{", CADENAS * TRAMO));
         self.depth += 1;
         let bucle = self.lines.len();
         self.push(DESENROLLA);
         self.push(format!("for (uint osir_j = 0u; osir_j < {TRAMO}u; ++osir_j) {{"));
         self.depth += 1;
-        let d = self.vuelta(&s, "osir_b", &ultima)?;
+        let idx_linea = self.lines.len();
+        let d = self.vuelta_expr(&s, "osir_b + osir_j", &ultima)?;
         let t = t as usize;
         let xs: Vec<String> = (0..t).map(|i| self.factor(p.fold, &p.entrada, &els[i], &d, &s)).collect::<Option<_>>()?;
         for (i, suyas) in accs.chunks(t).enumerate() {
@@ -291,13 +326,73 @@ impl KernelBuilder<'_> {
         }
         self.depth -= 1;
         self.push("}");
-        if self.lines.len() - bucle > VUELTA_LARGA {
+        let tam = self.lines.len() - bucle;
+        if tam > VUELTA_LARGA {
             let medio = TRAMO / 2;
-            self.lines[bucle] = format!("#pragma clang loop unroll(disable)\nfor (uint osir_mitad = 0u; osir_mitad < {TRAMO}u; osir_mitad += {medio}u)\n{DESENROLLA}");
-            self.lines[bucle + 1] = format!("for (uint osir_i = 0u; osir_i < {medio}u; ++osir_i) {{ const uint osir_j = osir_mitad + osir_i;");
+            let usa_or = CADENAS.is_power_of_two()
+                && TRAMO.is_power_of_two()
+                && medio.is_power_of_two()
+                && self.lines[idx_linea].contains("osir_b + osir_j")
+                && self.lines[idx_linea + 1..].iter().all(|l| !l.contains("osir_j"));
+            if usa_or {
+                let ind_f = "\t".repeat(self.depth - 1);
+                let ind_i = "\t".repeat(self.depth);
+                let shift_tramo = TRAMO.trailing_zeros();
+                let shift_bloque = (CADENAS * TRAMO).trailing_zeros();
+                let mask_cad = CADENAS - 1;
+                let mask_i = medio - 1;
+                self.lines[fuera_b] = format!(
+                    "{ind_f}for (uint osir_blk = 0u; ((osir_blk << {shift_bloque}u) | ((osir_lane & {mask_cad}u) << {shift_tramo}u)) < osir_kk; ++osir_blk) {{\n\
+                     {ind_i}const uint osir_b = (osir_blk << {shift_bloque}u) | ((osir_lane & {mask_cad}u) << {shift_tramo}u);"
+                );
+                self.lines[bucle] = format!("{ind_i}#pragma clang loop unroll(disable)\n{ind_i}for (uint osir_mitad = 0u; osir_mitad < {TRAMO}u; osir_mitad += {medio}u)\n{ind_i}{DESENROLLA}");
+                self.lines[bucle + 1] = format!("{ind_i}for (uint osir_i = 0u; osir_i < {medio}u; ++osir_i) {{");
+                self.lines[idx_linea] = self.lines[idx_linea].replace("osir_b + osir_j", &format!("osir_b | (osir_mitad & {medio}u) | (osir_i & {mask_i}u)"));
+            } else {
+                self.lines[bucle] = format!("#pragma clang loop unroll(disable)\nfor (uint osir_mitad = 0u; osir_mitad < {TRAMO}u; osir_mitad += {medio}u)\n{DESENROLLA}");
+                self.lines[bucle + 1] = format!("for (uint osir_i = 0u; osir_i < {medio}u; ++osir_i) {{ const uint osir_j = osir_mitad + osir_i;");
+            }
+        } else if t <= 2 && tam >= VUELTA_DENSA && CADENAS.is_power_of_two() && TRAMO.is_power_of_two() {
+            let ind_f = "\t".repeat(self.depth - 1);
+            let ind_i = "\t".repeat(self.depth);
+            let shift_tramo = TRAMO.trailing_zeros();
+            let shift_bloque = (CADENAS * TRAMO).trailing_zeros();
+            let mask_cad = CADENAS - 1;
+            let mask_j = TRAMO - 1;
+            self.lines[fuera_b] = format!(
+                "{ind_f}for (uint osir_blk = 0u; ((osir_blk << {shift_bloque}u) | ((osir_lane & {mask_cad}u) << {shift_tramo}u)) < osir_kk; ++osir_blk) {{\n\
+                 {ind_i}const uint osir_b = (osir_blk << {shift_bloque}u) | ((osir_lane & {mask_cad}u) << {shift_tramo}u);"
+            );
+            self.lines[idx_linea] = self.lines[idx_linea].replace("osir_b + osir_j", &format!("osir_b | (osir_j & {mask_j}u)"));
         }
         self.depth -= 1;
         self.push("}");
+        if tam <= VUELTA_COLA {
+            self.vistos = vistos.clone();
+            self.push(format!(
+                "if (osir_kk32 < osir_kk && (osir_lane % {CADENAS}u) == ((osir_kk32 / {TRAMO}u) % {CADENAS}u)) {{"
+            ));
+            self.depth += 1;
+            self.push("for (uint osir_j = 0u; osir_j < osir_kk - osir_kk32; ++osir_j) {");
+            self.depth += 1;
+            let d = self.vuelta_expr(&s, "osir_kk32 + osir_j", &ultima)?;
+            let xs: Vec<String> = (0..t).map(|i| self.factor(p.fold, &p.entrada, &els[i], &d, &s)).collect::<Option<_>>()?;
+            for (i, suyas) in accs.chunks(t).enumerate() {
+                let w = self.factor(p.fold, &p.peso, &els[i * t], &d, &s)?;
+                for (a, x) in suyas.iter().zip(&xs) {
+                    let mas = self.f32_call("fma", &[&w, x, a]);
+                    self.push(format!("{a} = {mas};"));
+                }
+            }
+            self.depth -= 1;
+            self.push("}");
+            self.depth -= 1;
+            self.push("}");
+        } else {
+            self.guarda(format!("((ulong)({})) % {TRAMO}ul == 0ul", s.fin));
+            self.lines[fuera_b] = self.lines[fuera_b].replace("osir_kk32", "osir_kk");
+            self.lines.remove(kk32_linea);
+        }
         self.vistos = vistos;
         let mut escribe = Vec::new();
         for (el, a) in els.iter().zip(&accs) {
@@ -321,18 +416,28 @@ impl KernelBuilder<'_> {
         // A cada hilo, un trozo de una fila: un tramo entero, medio o un cuarto, según cuántas filas haya.
         let medios = (hilos / (filas * tramos)).clamp(1, 4);
         let trozos = tramos * medios;
+        let ancho_trozo = TRAMO / medios;
         let vistos = self.vistos.clone();
         self.push(format!("for (uint osir_tarea = osir_lid; osir_tarea < {}u; osir_tarea += {hilos}u) {{", filas * trozos));
         self.depth += 1;
-        self.push(format!("const uint osir_f = osir_tarea / {trozos}u, osir_h = osir_tarea % {trozos}u / {medios}u, osir_i = osir_tarea % {medios}u * {}u;", TRAMO / medios));
+        self.push(format!("const uint osir_f = osir_tarea / {trozos}u, osir_h = osir_tarea % {trozos}u / {medios}u, osir_i = osir_tarea % {medios}u * {ancho_trozo}u;"));
         self.push("if (osir_h >= osir_dos) continue;");
         let fila = self.fila_hasta(if de_t { "osir_t0" } else { "osir_o0" }, "(ulong)osir_f", de_t);
         let el = if de_t { self.de_la_salida(f, ("osir_oa", &fila), idx_var, body)? } else { self.de_la_salida(f, (&fila, "osir_ta"), idx_var, body)? };
-        self.push(format!("const uint osir_b = (osir_v + osir_h) * {}u + osir_q * {TRAMO}u + osir_i;", CADENAS * TRAMO));
+        let d_expr = if ancho_trozo.is_power_of_two() && medios.is_power_of_two() {
+            let shift = ancho_trozo.trailing_zeros();
+            let mask_i = (medios - 1) << shift;
+            let mask_j = ancho_trozo - 1;
+            self.push(format!("const uint osir_b = ((osir_v + osir_h) << 8u) | ((osir_q & 7u) << 5u) | (osir_i & {mask_i}u);"));
+            format!("osir_b | (osir_j & {mask_j}u)")
+        } else {
+            self.push(format!("const uint osir_b = (osir_v + osir_h) * {}u + osir_q * {TRAMO}u + osir_i;", CADENAS * TRAMO));
+            "osir_b + osir_j".to_string()
+        };
         self.push(DESENROLLA);
-        self.push(format!("for (uint osir_j = 0u; osir_j < {}u; ++osir_j) {{", TRAMO / medios));
+        self.push(format!("for (uint osir_j = 0u; osir_j < {ancho_trozo}u; ++osir_j) {{"));
         self.depth += 1;
-        let d = self.vuelta(s, "osir_b", ultima)?;
+        let d = self.vuelta_expr(s, &d_expr, ultima)?;
         let v = self.factor(p.fold, if de_t { &p.entrada } else { &p.peso }, &el, &d, s)?;
         // Las de 8 × 8 de una vuelta van juntas; `simdgroup_load` lee por filas.
         let (destino, fila, columna) = if de_t { ("osir_x", "osir_f % 8u", "osir_j % 8u") } else { ("osir_w", "osir_j % 8u", "osir_f % 8u") };
@@ -349,6 +454,135 @@ impl KernelBuilder<'_> {
         Some(v)
     }
 
+    /// Ocho SIMD por grupo (`256` hilos), cada uno con una cadena en registros (`32 × 8·nt_t` salidas).
+    /// El producto es `W · Xᵀ` directamente en registros sin pasar pesos ni entradas por memoria de grupo.
+    /// `osir_fm`, `osir_fn` y `osir_layout_ok` se comprueban una sola vez antes del bucle de teselas.
+    fn matrices_directas(
+        &mut self,
+        f: &Forma,
+        p: &Producto,
+        (nt_o, nt_t): (u32, u32),
+        idx_var: &str,
+        body: RegionId,
+        out_ty: &TypeExpr,
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        debug_assert_eq!(nt_o, 4);
+        let vistos = self.vistos.clone();
+        let el = self.de_la_salida(f, ("osir_oa", "osir_ta"), idx_var, body)?;
+        self.locals.clone_from(&el.locals);
+        let s = self.suma(p.fold)?;
+        let ultima = self.guardas_del_fold(&s, true)?;
+        self.push("sub |= uint(!osir_layout_ok);");
+        if nt_t == 1 {
+            self.push(format!("simdgroup_float8x8 osir_c[{nt_o}];"));
+            self.push(format!("for (uint osir_r = 0u; osir_r < {nt_o}u; ++osir_r) osir_c[osir_r] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);"));
+        } else {
+            self.push(format!("simdgroup_float8x8 osir_c[{nt_o}][{nt_t}];"));
+            self.push(format!("for (uint osir_r = 0u; osir_r < {nt_o}u; ++osir_r) for (uint osir_tr = 0u; osir_tr < {nt_t}u; ++osir_tr) osir_c[osir_r][osir_tr] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);"));
+        }
+        let mut xs = Vec::with_capacity(nt_t as usize);
+        for tr in 0..nt_t {
+            let ts = [0u32, 1u32].map(|i| self.fila_hasta("osir_t0", &format!("(ulong)({}u + osir_fn + {i}u)", tr * 8), true));
+            let pair = ts.iter().map(|t| self.de_la_salida(f, ("osir_oa", t), idx_var, body)).collect::<Option<Vec<_>>>()?;
+            xs.push(pair);
+        }
+        let mut all_x = Vec::new();
+        let mut all_w = Vec::new();
+        let vistos_bucle = self.vistos.clone();
+        self.push("for (uint osir_blk = 0u; ((osir_blk << 8u) | ((osir_sg & 7u) << 5u)) < osir_kk; ++osir_blk) {");
+        self.depth += 1;
+        self.push("const uint osir_b = (osir_blk << 8u) | ((osir_sg & 7u) << 5u);");
+        if nt_t == 1 {
+            self.push("simdgroup_float8x8 osir_x[4];");
+        } else {
+            self.push(format!("simdgroup_float8x8 osir_x[{nt_t}][4];"));
+        }
+        self.push(DESENROLLA);
+        self.push("for (uint osir_i = 0u; osir_i < 4u; ++osir_i) {");
+        self.depth += 1;
+        let dx = self.vuelta_expr(&s, "osir_b | ((osir_i & 3u) << 3u) | (osir_fm & 7u)", &ultima)?;
+        for (tr, pair) in xs.iter().enumerate() {
+            for (i, el) in pair.iter().enumerate() {
+                let x = self.factor(p.fold, &p.entrada, el, &dx, &s)?;
+                if nt_t == 1 {
+                    self.push(format!("osir_x[osir_i].thread_elements()[{i}] = {x};"));
+                } else {
+                    self.push(format!("osir_x[{tr}][osir_i].thread_elements()[{i}] = {x};"));
+                }
+                all_x.push(x);
+            }
+        }
+        self.depth -= 1;
+        self.push("}");
+        self.vistos.clone_from(&vistos_bucle);
+        self.push(DESENROLLA);
+        self.push(format!("for (uint osir_r = 0u; osir_r < {nt_o}u; ++osir_r) {{"));
+        self.depth += 1;
+        let o = self.fila_hasta("osir_o0", "(ulong)(8u * osir_r + osir_fm)", false);
+        let el_w = self.de_la_salida(f, (&o, "osir_ta"), idx_var, body)?;
+        self.push(DESENROLLA);
+        self.push("for (uint osir_i = 0u; osir_i < 4u; ++osir_i) {");
+        self.depth += 1;
+        self.push("simdgroup_float8x8 osir_w;");
+        for i in 0..2u32 {
+            let dw = self.vuelta_expr(&s, &format!("osir_b | ((osir_i & 3u) << 3u) | (osir_fn & 6u) | {i}u"), &ultima)?;
+            let w = self.factor(p.fold, &p.peso, &el_w, &dw, &s)?;
+            self.push(format!("osir_w.thread_elements()[{i}] = {w};"));
+            all_w.push(w);
+        }
+        for tr in 0..nt_t {
+            if nt_t == 1 {
+                self.push("simdgroup_multiply_accumulate(osir_c[osir_r], osir_w, osir_x[osir_i], osir_c[osir_r]);");
+            } else {
+                self.push(format!("simdgroup_multiply_accumulate(osir_c[osir_r][{tr}], osir_w, osir_x[{tr}][osir_i], osir_c[osir_r][{tr}]);"));
+            }
+        }
+        for _ in 0..3 {
+            self.depth -= 1;
+            self.push("}");
+        }
+        self.vistos = vistos;
+        // Reducción sin conflictos de bancos (`stride = 36` floats por fila de `t`, `288` por cadena)
+        // y escritura coalescente de 32 salidas consecutivas por grupo SIMD.
+        self.push("const ulong osir_o = osir_o0 + (ulong)osir_lane;");
+        for tr in 0..nt_t {
+            let v_ep = self.vistos.clone();
+            self.push("{");
+            self.depth += 1;
+            self.push("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push(DESENROLLA);
+            self.push(format!("for (uint osir_r = 0u; osir_r < {nt_o}u; ++osir_r) {{"));
+            self.depth += 1;
+            let c_ref = if nt_t == 1 { "osir_c[osir_r]".to_string() } else { format!("osir_c[osir_r][{tr}]") };
+            self.push(format!("osir_s[osir_sg * 288u + osir_fn * 36u + osir_r * 8u + osir_fm] = {c_ref}.thread_elements()[0];"));
+            self.push(format!("osir_s[osir_sg * 288u + (osir_fn + 1u) * 36u + osir_r * 8u + osir_fm] = {c_ref}.thread_elements()[1];"));
+            self.depth -= 1;
+            self.push("}");
+            self.push("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push(format!("const ulong osir_t = osir_t0 + (ulong)({}u + osir_sg);", tr * 8));
+            self.push("if (osir_o < osir_ob && osir_t <= osir_tb) {");
+            self.depth += 1;
+            self.pon_cota("osir_o", "osir_oa".into(), "(osir_ob - 1ul)".into());
+            self.pon_cota("osir_t", "osir_ta".into(), "osir_tb".into());
+            let el = self.de_la_salida(f, ("osir_o", "osir_t"), idx_var, body)?;
+            self.push("float osir_a[8];");
+            self.push(DESENROLLA);
+            self.push("for (uint i = 0u; i < 8u; ++i) osir_a[i] = osir_s[i * 288u + osir_sg * 36u + osir_lane];");
+            self.push(DESENROLLA);
+            self.push("for (uint d = 4u; d; d >>= 1u) for (uint j = 0u; j < d; ++j) osir_a[j] += osir_a[j + d];");
+            let total = self.reduce_step(ReduceOp::Add, &s.ty, &s.inicial, "osir_a[0]").ok()?;
+            let total = self.tmp("float", total);
+            let y = self.resultado(f, p.fold, &el, (total, &s.ty), body, out_ty)?;
+            self.push(format!("out_buf[(uint)({} - osir_lo)] = {y};", el.e));
+            self.depth -= 1;
+            self.push("}");
+            self.depth -= 1;
+            self.push("}");
+            self.vistos = v_ep;
+        }
+        Some((all_w, all_x))
+    }
+
     /// `ancho × alto` grupos SIMD, cada uno con `8·pesos × 8·entrada` salidas. Da los temporales de los dos factores.
     fn tesela_de_matrices(&mut self, f: &Forma, p: &Producto, (pesos, entrada, ancho, alto): (u32, u32, u32, u32), idx_var: &str, body: RegionId, out_ty: &TypeExpr) -> Option<(String, String)> {
         let (hilos, filas_o, filas_t, todas) = (32 * ancho * alto, 8 * pesos * ancho, 8 * entrada * alto, pesos * entrada);
@@ -356,7 +590,7 @@ impl KernelBuilder<'_> {
         let el = self.de_la_salida(f, ("osir_oa", "osir_ta"), idx_var, body)?;
         self.locals.clone_from(&el.locals);
         let s = self.suma(p.fold)?;
-        let ultima = self.guardas_del_fold(&s)?;
+        let ultima = self.guardas_del_fold(&s, true)?;
         let cero = "make_filled_simdgroup_matrix<float, 8, 8>(0.0f)";
         self.push(format!("float2 osir_su[3][{todas}], osir_fin[{todas}];"));
         self.push(format!("for (uint osir_c = 0u; osir_c < {CADENAS}u; ++osir_c) {{"));
@@ -394,13 +628,30 @@ impl KernelBuilder<'_> {
         // Fuera de las matrices: cada hilo, dos de sus 64 salidas.
         self.push(format!("for (uint osir_i = 0u; osir_i < {todas}u; ++osir_i) {{"));
         self.depth += 1;
-        self.push("simdgroup_store(osir_m[osir_i], osir_s + osir_sg * 64u, 8);");
-        self.push("simdgroup_barrier(mem_flags::mem_threadgroup);");
-        self.push("float2 osir_r = float2(osir_s[osir_sg * 64u + osir_lane], osir_s[osir_sg * 64u + osir_lane + 32u]);");
-        self.push("simdgroup_barrier(mem_flags::mem_threadgroup);");
+        // Mantén las sumas parciales en la distribución opaca del SIMD. Solo
+        // simdgroup_store conoce la posición de cada elemento en la salida.
+        let registros = std::env::var("OSIR_METAL_ACUMULA").as_deref() != Ok("0");
+        if registros {
+            self.push("float2 osir_r = reinterpret_cast<thread float2&>(osir_m[osir_i].thread_elements());");
+        } else {
+            self.push("simdgroup_store(osir_m[osir_i], osir_s + osir_sg * 64u, 8);");
+            self.push("simdgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push("float2 osir_r = float2(osir_s[osir_sg * 64u + osir_lane], osir_s[osir_sg * 64u + osir_lane + 32u]);");
+            self.push("simdgroup_barrier(mem_flags::mem_threadgroup);");
+        }
         self.push("uint osir_d = 0u;");
         self.push("for (; osir_d < 3u && (osir_c >> osir_d & 1u) != 0u; ++osir_d) osir_r = osir_su[osir_d][osir_i] + osir_r;");
-        self.push("if (osir_d < 3u) osir_su[osir_d][osir_i] = osir_r; else osir_fin[osir_i] = osir_r;");
+        if registros {
+            self.push("if (osir_d < 3u) osir_su[osir_d][osir_i] = osir_r; else {");
+            self.push("    reinterpret_cast<thread float2&>(osir_m[osir_i].thread_elements()) = osir_r;");
+            self.push("    simdgroup_store(osir_m[osir_i], osir_s + osir_sg * 64u, 8);");
+            self.push("    simdgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push("    osir_fin[osir_i] = float2(osir_s[osir_sg * 64u + osir_lane], osir_s[osir_sg * 64u + osir_lane + 32u]);");
+            self.push("    simdgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push("}");
+        } else {
+            self.push("if (osir_d < 3u) osir_su[osir_d][osir_i] = osir_r; else osir_fin[osir_i] = osir_r;");
+        }
         self.depth -= 1;
         self.push("}");
         self.depth -= 1;
@@ -467,29 +718,103 @@ impl FnLowerer<'_> {
         k.sin_cota = false;
         k.depth += 1;
         let fuera = std::mem::take(&mut k.lines);
+        let cortas = std::env::var("OSIR_METAL_CORTAS").as_deref() != Ok("0");
+        let directa_dims = match filas {
+            Filas::Matrices { pesos: 2, entrada: 1, ancho: 4, alto: 1 } if cortas => Some((4u32, 1u32)),
+            Filas::Matrices { pesos: 2, entrada: 2, ancho: 4, alto: 1 } if cortas => Some((4u32, 2u32)),
+            Filas::Matrices { pesos: 4, entrada: 2, ancho: 2, alto: 2 } if cortas => Some((4u32, 4u32)),
+            _ => None,
+        };
         // `hilos` por grupo, con `r × t` salidas; cada `junto` hilos llevan `junto_r × junto_t`.
-        let (hilos, r, t, junto, junto_r, junto_t, memoria, prueba) = match filas {
-            Filas::Cadenas { pesos, entrada } => {
+        let (hilos, r, t, junto, junto_r, junto_t, memoria, prueba, prologo_directo) = match (filas, directa_dims) {
+            (Filas::Cadenas { pesos, entrada }, _) => {
+                crate::layout::civic::verify_metal_matrix_tile(pesos, entrada, 1, 1, 1, false)?;
                 k.tesela_de_cadenas(&f, &p, (pesos, entrada), idx_var, body, out_ty)?;
                 let suyas = 32 / CADENAS * pesos;
-                (64, 2 * suyas, entrada, 32, suyas, entrada, String::new(), None)
+                (64, 2 * suyas, entrada, 32, suyas, entrada, String::new(), None, String::new())
             }
-            Filas::Matrices { pesos, entrada, ancho, alto } => {
-                let factores = k.tesela_de_matrices(&f, &p, (pesos, entrada, ancho, alto), idx_var, body, out_ty)?;
+            (_, Some((nt_o, nt_t))) => {
+                use crate::layout::civic::{TileCell, verify_read_staging, verify_write_coverage};
+                let (o_tile, t_tile) = (8 * nt_o, 8 * nt_t);
+                // Cada pasada del epílogo escribe 32 × 8 salidas con 256 hilos (`o = lid % 32`, `t = tr * 8 + lid / 32`).
+                let cells = (0..nt_t as usize).flat_map(|tr| (0..256usize).map(move |id| TileCell::new(tr * 8 + id / 32, id % 32)));
+                let lanes = (0..32usize).flat_map(|l| {
+                    let row = ((l / 4) & 4) | ((l / 2) & 3);
+                    let col = (((l / 4) & 2) << 1) | ((l & 1) << 1);
+                    [TileCell::new(row, col), TileCell::new(row, col + 1)]
+                });
+                let tg_writes = (0..8usize).flat_map(|sg| {
+                    (0..32usize).flat_map(move |l| {
+                        let fm = ((l / 4) & 4) | ((l / 2) & 3);
+                        let fn_ = (((l / 4) & 2) << 1) | ((l & 1) << 1);
+                        (0..nt_o as usize).flat_map(move |r| {
+                            [
+                                (sg * 288 + fn_ * 36 + r * 8 + fm, (sg, fn_ * 32 + r * 8 + fm)),
+                                (sg * 288 + (fn_ + 1) * 36 + r * 8 + fm, (sg, (fn_ + 1) * 32 + r * 8 + fm)),
+                            ]
+                        })
+                    })
+                });
+                let tg_reads = (0..8usize).flat_map(|sg| {
+                    (0..256usize).map(move |lid| {
+                        let t_l = lid / 32;
+                        let o_l = lid % 32;
+                        (sg * 288 + t_l * 36 + o_l, (sg, t_l * 32 + o_l))
+                    })
+                });
+                if !verify_write_coverage(o_tile, t_tile, cells)
+                    || !verify_write_coverage(8, 8, lanes)
+                    || !verify_read_staging(2304, tg_writes, tg_reads)
+                {
+                    return None;
+                }
+                let factores = k.matrices_directas(&f, &p, (nt_o, nt_t), idx_var, body, out_ty)?;
+                let memoria = "\tthreadgroup float osir_s[2304];\n\tthreadgroup uint osir_dudas[8];\n".to_string();
+                let prologo = "\tconst uint osir_fm = ((osir_lane / 4u) & 4u) | ((osir_lane / 2u) & 3u);\n\
+                               \tconst uint osir_fn = (((osir_lane / 4u) & 2u) << 1u) | ((osir_lane & 1u) << 1u);\n\
+                               \t// La distribución de thread_elements no forma parte del contrato de Metal: se comprueba una vez.\n\
+                               \tif (osir_lid < 64u) osir_s[osir_lid] = float(osir_lid);\n\
+                               \tthreadgroup_barrier(mem_flags::mem_threadgroup);\n\
+                               \tsimdgroup_float8x8 osir_check;\n\
+                               \tsimdgroup_load(osir_check, osir_s, 8);\n\
+                               \tconst bool osir_layout_ok = osir_check.thread_elements()[0] == float(8u * osir_fm + osir_fn) && osir_check.thread_elements()[1] == float(8u * osir_fm + osir_fn + 1u);\n"
+                    .to_string();
+                (256, o_tile, t_tile, 256, o_tile, t_tile, memoria, Some(factores), prologo)
+            }
+            (Filas::Matrices { pesos, entrada, ancho, alto }, None) => {
                 let (h, r, t) = (32 * ancho * alto, 8 * pesos * ancho, 8 * entrada * alto);
-                let v = TRAMO * tramos_a_la_vez(r, t);
+                let tramos = tramos_a_la_vez(r, t);
+                crate::layout::civic::verify_metal_matrix_tile(pesos, entrada, ancho, alto, tramos, true)?;
+                let (w, x) = k.tesela_de_matrices(&f, &p, (pesos, entrada, ancho, alto), idx_var, body, out_ty)?;
+                let v = TRAMO * tramos;
                 let memoria = format!("\tthreadgroup float osir_w[{}], osir_x[{}], osir_s[{}];\n\tthreadgroup uint osir_dudas[{}];\n", v * r, v * t, 2 * h, h / 32);
-                (h, r, t, h, r, t, memoria, Some(factores))
+                (h, r, t, h, r, t, memoria, Some((vec![w], vec![x])), String::new())
             }
             _ => return None,
         };
         k.push("osir_hecho = true;");
-        // Las matrices no se ven desde [`granos`]: en su lugar mira la misma cadena escrita con `fma`.
-        let testigo = prueba.map(|(w, x)| {
-            let a = k.fresh();
-            let mas = k.f32_call("fma", &[&w, &x, &a]);
-            (format!("\t\tfloat {a} = 0.0f;\n\t\tfor (;;) {{\n\t\t\t{a} = {mas};\n\t\t}}"), format!("{a} = fma({w}, {x}, {a});"), a)
-        });
+        // Las matrices no se ven desde [`granos`]: en su lugar mira la misma cadena escrita con `fma`,
+        // citando todos los temporales de pesos y entrada para que `sin_sobras` vigile cada lectura.
+        let testigo = match prueba {
+            Some((ws, xs)) => {
+                if ws.is_empty() || xs.is_empty() {
+                    return None;
+                }
+                let a = k.fresh();
+                let n_pares = ws.len().max(xs.len());
+                let mut cuerpo = format!("\t\tfloat {a} = 0.0f;\n\t\tfor (;;) {{\n");
+                let mut esperadas = Vec::with_capacity(n_pares);
+                for i in 0..n_pares {
+                    let (w, x) = (&ws[i % ws.len()], &xs[i % xs.len()]);
+                    let mas = k.f32_call("fma", &[w, x, &a]);
+                    let _ = writeln!(cuerpo, "\t\t\t{a} = {mas};");
+                    esperadas.push(format!("{a} = fma({w}, {x}, {a});"));
+                }
+                cuerpo.push_str("\t\t}");
+                Some((cuerpo, esperadas, a))
+            }
+            None => None,
+        };
         k.depth -= 1;
         let dentro = std::mem::replace(&mut k.lines, fuera);
         let spec = k.spec.take()?;
@@ -515,9 +840,9 @@ impl FnLowerer<'_> {
         }
         // Sin saber que ningún paso puede dar un subnormal, no hay teselas de estas.
         let (mut rapida, duda) = granos::sin_sobras(&rapida, &k.capturas_f32())?;
-        if let Some((_, probada, a)) = &testigo {
+        if let Some((_, probadas, a)) = &testigo {
             let desde = rapida.find(&format!("\t\tfloat {a} = 0.0f;"))?;
-            rapida[desde..].contains(probada.as_str()).then_some(())?;
+            probadas.iter().all(|p| rapida[desde..].contains(p.as_str())).then_some(())?;
             rapida.truncate(desde);
         }
         let rapida = rapida.replace("osir_fma(", "osir_fma_d(");
@@ -560,6 +885,7 @@ impl FnLowerer<'_> {
              \tconst uint osir_lid = osir_tid % {junto}u, osir_lane = osir_tid % 32u, osir_sg = osir_lid / 32u;\n\
              \t(void)osir_sg;\n\
              {sub_decl}\
+             {prologo_directo}\
              \tconst ulong osir_lo = {base};\n\
              \tconst ulong osir_hi = osir_lo + (ulong)n;\n\
              \tconst ulong osir_n = (ulong)({n});\n\

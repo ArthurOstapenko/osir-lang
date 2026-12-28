@@ -1704,6 +1704,12 @@ class DeGlimmerTensorDoce(DeGlimmerTensor):
     TENSOR, MAS = "productos,doce,atencion", ("--atras", "8")
 
 
+class DeGlimmerTensorUnidasOcho(DeGlimmerTensor):
+    """Las cuentas unidas desde 128 filas y la entrada en 8 bits desde 32."""
+
+    TENSOR = "productos,atencion,unidas,ocho"
+
+
 REAL = os.path.expanduser(os.environ.get("MODELO", "~/modelos/qwen35-08b-osir"))
 
 
@@ -1913,6 +1919,7 @@ class Tensor(unittest.TestCase):
             test_especula.glimmer(g, (LOTE, LOTE))
             _modelo(q)
             for d, que, mas, dice in ((q, "productos", (), "Glimmer"), (g, "productos", ("--cpu",), "NVIDIA"), (g, "doce", (), "Uso"), (g, "productos,otra", (), "Uso"),
+                                      (g, "productos,doce,unidas,ocho", ("--cpu",), "NVIDIA"), (g, "unidas", (), "Uso"), (g, "atencion,ocho", (), "Uso"),
                                       *(((g, "atencion", (), "NVIDIA"),) if sys.platform == "darwin" else ())):
                 p = subprocess.run([exe, d, "--port", "0", "--tensor", que, *mas], env=ENV, capture_output=True, text=True, timeout=ESPERA)
                 with self.subTest(que=que, dice=dice):

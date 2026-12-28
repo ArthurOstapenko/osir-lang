@@ -60,7 +60,7 @@ pub(crate) use coop::formas::{lee as mma_shape, pide as mma_pide};
 pub use limites::GpuLimit;
 use limites::{CONSECUENCIA, Limites, SIN_VALOR};
 mod tesela;
-pub(crate) use tesela::matrices::{DESDE, FORMAS};
+pub(crate) use tesela::matrices::{DESDE, DESDE_CORTAS, FORMAS};
 
 type MResult<T> = Result<T, LowerError>;
 
@@ -658,6 +658,72 @@ pub(crate) fn region_has_count(m: &Module, r: RegionId) -> bool {
     false
 }
 
+/// Comprueba si un bucle elemento a elemento (`par_for`/`par_map` sin bucles internos) tiene
+/// operaciones `f32` que se benefician de comprobar subnormales solo en las entradas (`osir_lo` + `osir_n*`),
+/// sin constantes `f32` subnormales ni bucles que gestiona [`granos::sin_sobras`].
+fn region_usa_mira_entradas(m: &Module, r: RegionId) -> bool {
+    fn expr_tiene_subn(e: &Expr) -> bool {
+        match e {
+            Expr::Lit(Literal::Float(f), _) => {
+                let v = *f as f32;
+                v != 0.0 && v.abs() < f32::MIN_POSITIVE
+            }
+            Expr::Index(b, i) => expr_tiene_subn(b) || expr_tiene_subn(i),
+            Expr::Field(b, _) => expr_tiene_subn(b),
+            _ => false,
+        }
+    }
+    fn recorre(m: &Module, r: RegionId, vistas: &mut HashSet<String>, hay_op: &mut bool) -> bool {
+        let reg = m.region(r);
+        for &nid in &reg.nodes {
+            let k = &m.node(nid).kind;
+            match k {
+                NodeKind::Fold { .. }
+                | NodeKind::ThetaWhile { .. }
+                | NodeKind::ParFor { .. }
+                | NodeKind::ParMap { .. }
+                | NodeKind::ParMapReduce { .. }
+                | NodeKind::ParCompact { .. }
+                | NodeKind::ParBlocks { .. }
+                | NodeKind::ForeignCall { .. }
+                | NodeKind::AtomicRmw { .. }
+                | NodeKind::AtomicCas { .. } => return false,
+                NodeKind::PrimOp { name, .. } => {
+                    if let Some(op) = name.strip_prefix("f32.")
+                        && matches!(
+                            op,
+                            "add" | "sub" | "mul" | "div" | "fma" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "min" | "max" | "sqrt" | "floor" | "ceil"
+                        )
+                    {
+                        *hay_op = true;
+                    }
+                }
+                NodeKind::Call { callee, .. } => {
+                    if vistas.insert(callee.clone())
+                        && let Some(f) = m.find_function(callee)
+                        && !recorre(m, f.body, vistas, hay_op)
+                    {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+            let mut subn = false;
+            for_each_expr_in_kind(k, &mut |e| subn |= expr_tiene_subn(e));
+            if subn {
+                return false;
+            }
+            if !child_regions(k).into_iter().all(|c| recorre(m, c, vistas, hay_op)) {
+                return false;
+            }
+        }
+        !terminator_exprs(&reg.term).into_iter().any(expr_tiene_subn)
+    }
+    let mut vistas = HashSet::new();
+    let mut hay_op = false;
+    recorre(m, r, &mut vistas, &mut hay_op) && hay_op
+}
+
 #[test]
 fn soft_div_keeps_the_exact_path() {
     // Lo que Metal ya hace bien, o no gana nada con mirarlo, se queda como estaba.
@@ -1174,10 +1240,12 @@ impl<'a> FnLowerer<'a> {
         }
         if !has_count
             && matches!(kind, LoopKind::For)
-            && let Some((text, kernel)) = self.por_filas(nid, (&out_name, &out_ty), idx_var, body, types, &name, &threads)
+            && let Some(ks) = self.por_filas(nid, (&out_name, &out_ty), idx_var, body, types, &name, &threads)
         {
-            self.out.body.push_str(&text);
-            self.out.kernels.push(kernel);
+            for (text, kernel) in ks {
+                self.out.body.push_str(&text);
+                self.out.kernels.push(kernel);
+            }
             return Ok(());
         }
         if !has_count
@@ -1193,9 +1261,29 @@ impl<'a> FnLowerer<'a> {
         if self.out.tesela.is_some() {
             return Err(self.err("the elements of this loop share no reads"));
         }
+        if !has_count
+            && !cuda()
+            && matches!(kind, LoopKind::For)
+            && tc.is_none()
+            && let Some((text, kernel, subn, bloques)) =
+                self.filas_sin_bucles(nid, (&out_name, &out_ty), idx_var, body, types, &name, &threads)
+        {
+            self.out.f32_ops |= subn;
+            self.out.bloques |= bloques;
+            self.out.body.push_str(&text);
+            self.out.kernels.push(kernel);
+            return Ok(());
+        }
         let mut k = KernelBuilder::new(self.m, &self.func.name, types, &self.out.records);
         k.limites = self.out.limites.as_ref();
         k.ranged = self.out.ranged;
+        if !cuda()
+            && tc.is_none()
+            && matches!(kind, LoopKind::For | LoopKind::Map | LoopKind::Compact)
+            && region_usa_mira_entradas(self.m, body)
+        {
+            k.mira_entradas = true;
+        }
         k.locals.insert(idx_var.to_string(), ("idx".into(), TypeExpr::u64_wrap()));
         if let Some(((in_name, in_ty), ev)) = &input {
             let value = if k.fe3(in_name) {
@@ -1420,7 +1508,22 @@ impl<'a> FnLowerer<'a> {
                         bufs.push(MetalBuffer::CompactMask);
                     }
                 }
-                let (sub_decl, sub_flag) = k.subn_wrap("\t");
+                let (sub_decl, mut sub_flag) = k.subn_wrap("\t");
+                let mut mira = String::new();
+                if k.mira_entradas && k.subn {
+                    mira.push_str("\tuint osir_lo = 0xffffffffu;\n");
+                    if let Some(((in_name, in_ty), _)) = &input
+                        && !k.fe3(in_name)
+                        && is_f32(in_ty)
+                    {
+                        mira.push_str("\tosir_lo = min(osir_lo, osir_mag(elem) - 1u);\n");
+                    }
+                    let mut caps: Vec<String> = k.capturas_f32().into_iter().collect();
+                    caps.sort();
+                    caps.iter().for_each(|c| mira += &format!("\tosir_lo = min(osir_lo, osir_mag({c}) - 1u);\n"));
+                    sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
+                    self.out.bloques = true;
+                }
                 let _ = writeln!(
                     text,
                     "// Generic Metal kernel lowered from RVSDG `{what}` in `{fname}`\n\
@@ -1431,7 +1534,7 @@ impl<'a> FnLowerer<'a> {
                      \tconstant uint& n [[buffer(2)]],\n\
                      {extra}\tuint gid [[thread_position_in_grid]]) {{\n\
                      \tif (gid >= n) return;\n\
-                     {decls}{sub_decl}\t{{\n{body}\n\t}}\n\
+                     {decls}{sub_decl}{mira}\t{{\n{body}\n\t}}\n\
                      {sub_flag}\
                      }}\n",
                     desc = describe(&bufs),
@@ -1455,7 +1558,16 @@ impl<'a> FnLowerer<'a> {
                 k.finish();
                 let (extra, xb) = k.extra_params(bufs.len())?;
                 bufs.extend(xb);
-                let (sub_decl, sub_flag) = k.subn_wrap("\t");
+                let (sub_decl, mut sub_flag) = k.subn_wrap("\t");
+                let mut mira = String::new();
+                if k.mira_entradas && k.subn {
+                    mira.push_str("\tuint osir_lo = 0xffffffffu;\n");
+                    let mut caps: Vec<String> = k.capturas_f32().into_iter().collect();
+                    caps.sort();
+                    caps.iter().for_each(|c| mira += &format!("\tosir_lo = min(osir_lo, osir_mag({c}) - 1u);\n"));
+                    sub_flag.insert_str(0, "\tsub = sub | uint(osir_lo < 0x007fffffu);\n");
+                    self.out.bloques = true;
+                }
                 let (gid_param, ids, shfl) = if k.lanes {
                     (
                         "osir_tid",
@@ -1484,7 +1596,7 @@ impl<'a> FnLowerer<'a> {
                      {extra}\tuint {gid_param} [[thread_position_in_grid]]) {{\n\
                      {ids}\
                      \tif (gid >= n) return;\n\
-                     {decls}{sub_decl}{body}\
+                     {decls}{sub_decl}{mira}{body}\
                      {sub_flag}\
                      }}\n",
                     desc = describe(&bufs),
@@ -2426,6 +2538,10 @@ struct KernelBuilder<'a> {
     pasos: HashSet<String>,
     /// Metal: valores `f32` que salen de convertir un entero.
     enteros: HashSet<String>,
+    /// Metal: valores `f32` que salen de ensanchar un `half` (sin `osir_z`); solo se
+    /// opacan al entrar en operaciones que el compilador Metal puede estrechar a `half`
+    /// (`div`, `rem`, `sqrt`, `exp`, `log`, `pow`, o vuelta a `f16`).
+    de_half: HashSet<String>,
     /// Metal: acumuladores de `fold` que solo pueden valer múltiplos de 2^-126, y si alguna `fma` ya
     /// lo ha aprovechado (`osir_fma_e` en [`f32_prelude`]).
     multiplos: HashMap<String, bool>,
@@ -2454,6 +2570,8 @@ struct KernelBuilder<'a> {
     dados: HashMap<NodeId, String>,
     /// CUDA, productos con Tensor Cores ([`coop`]): las lecturas ya hechas. No se puede hacer ninguna otra.
     leidos: Option<coop::Leidos>,
+    /// Metal, teselas sin bucles ([`tesela`]): lecturas independientes de la fila ya hechas antes del bucle.
+    preleidos: HashMap<(String, String), (String, TypeExpr)>,
     /// Versión rápida de un `fold` en construcción (ver [`Spec`]).
     spec: Option<Spec>,
     /// Teselas: temporal ya escrito de cada `(tipo, expresión)`, para no repetir lo que
@@ -2467,10 +2585,14 @@ struct KernelBuilder<'a> {
     una_version: bool,
     /// El kernel es de un `par_blocks`.
     bloques: Option<bloques::Bloques>,
+    /// Metal: comprobar una sola vez al leer cada `f32` (y capturas) en lugar de en cada operación.
+    mira_entradas: bool,
     /// Dónde se apunta lo que la GPU no admite, si no hay que parar ([`limites`]).
     limites: Option<&'a RefCell<Limites>>,
     /// La función metida en línea que se está traduciendo.
     dentro_de: Option<String>,
+    /// El nodo que va detrás del que se está traduciendo, en su región.
+    sigue: Option<NodeId>,
 }
 
 /// Versión de un `fold` sin comprobaciones de límites. Mientras se genera el cuerpo, cada
@@ -2640,6 +2762,7 @@ impl<'a> KernelBuilder<'a> {
             muls: HashMap::new(),
             pasos: HashSet::new(),
             enteros: HashSet::new(),
+            de_half: HashSet::new(),
             multiplos: HashMap::new(),
             unicas: Rc::default(),
             unicas_de: HashMap::new(),
@@ -2654,14 +2777,17 @@ impl<'a> KernelBuilder<'a> {
             inline_depth: 0,
             dados: HashMap::new(),
             leidos: None,
+            preleidos: HashMap::new(),
             spec: None,
             vistos: None,
             sin_cota: false,
             nan_en_uno: false,
             una_version: false,
             bloques: None,
+            mira_entradas: false,
             limites: None,
             dentro_de: None,
+            sigue: None,
         }
     }
 
@@ -2883,6 +3009,9 @@ impl<'a> KernelBuilder<'a> {
         if self.enteros.contains(e.as_ref()) {
             self.enteros.insert(n.clone());
         }
+        if self.de_half.contains(e.as_ref()) {
+            self.de_half.insert(n.clone());
+        }
         if let (Some(v), Some(c)) = (&mut self.vistos, clave) {
             v.insert(c, n.clone());
         }
@@ -2912,7 +3041,7 @@ impl<'a> KernelBuilder<'a> {
         if self.va_en_registros() {
             return self.f32_en_registros(f, args);
         }
-        if self.bloques.is_some() {
+        if self.usa_nops() {
             // Los operandos ya se miraron al leerlos.
             return match (f, args) {
                 ("add" | "sub" | "mul" | "div" | "fma", _) => format!("osir_n{f}({}, sub)", args.join(", ")),
@@ -3263,7 +3392,7 @@ impl<'a> KernelBuilder<'a> {
                 });
                 let mt = self.ty(&t)?;
                 let subnormal = |v: f32| v != 0.0 && v.abs() < f32::MIN_POSITIVE;
-                if self.bloques.is_some() && !cuda() && is_f32(&t) && matches!(lit, Literal::Float(f) if subnormal(*f as f32)) {
+                if self.usa_nops() && is_f32(&t) && matches!(lit, Literal::Float(f) if subnormal(*f as f32)) {
                     return Err(self.err("a subnormal `f32` constant would be zero on this GPU"));
                 }
                 let s = match (lit, &t) {
@@ -3299,9 +3428,13 @@ impl<'a> KernelBuilder<'a> {
                     let i = self.tmp("ulong", format!("ulong({iv})"));
                     self.trap_if(&format!("{i} < lo || {i} >= pos"), TRAP_INDEX_OUT_OF_BOUNDS);
                     let v = self.tmp(&et, format!("({i} >= lo && {i} < pos) ? dst[{i}] : {et}()"));
+                    self.entra(&v, elem);
                     return Ok((v, (**elem).clone()));
                 }
                 let (buf, elem) = self.read_slice(sname)?;
+                if let Some(v) = self.recien_escrito(&buf, idx) {
+                    return Ok((v, elem));
+                }
                 if self.va_en_registros() && self.bloque(sname).is_some() {
                     return self.lee_registro(&buf, &elem, idx);
                 }
@@ -3309,6 +3442,9 @@ impl<'a> KernelBuilder<'a> {
                 let (iv, it) = self.expr(idx, Some(&TypeExpr::u64_wrap()))?;
                 if !matches!(it, TypeExpr::Int { .. }) {
                     return Err(self.err("slice index must be an integer"));
+                }
+                if let Some(v) = self.preleidos.get(&(sname.clone(), iv.clone())) {
+                    return Ok(v.clone());
                 }
                 // Un índice con signo negativo se vuelve enorme: también atrapa.
                 let i = self.tmp("ulong", format!("static_cast<ulong>({iv})"));
@@ -3485,17 +3621,29 @@ impl<'a> KernelBuilder<'a> {
         let unicas = self.leidas_una_vez(rid);
         let de_fuera = std::mem::replace(&mut self.unicas, unicas);
         let at = self.at;
-        let r = nodos.iter().try_for_each(|&nid| {
-            let fondo = self.depth;
-            let hecho = self.nodo(nid);
-            if hecho.is_err() {
-                self.pasa(hecho)?;
-                self.depth = fondo;
-                self.sin_valor(nid);
-                self.mira_dentro(nid)?;
+        let mut i = 0;
+        let r = (|| -> MResult<()> {
+            while i < nodos.len() {
+                if self.va_en_registros()
+                    && let Some(consumidos) = self.fusiona_en_registros(&nodos[i..])?
+                {
+                    i += consumidos;
+                    continue;
+                }
+                let nid = nodos[i];
+                let fondo = self.depth;
+                self.sigue = nodos.get(i + 1).copied();
+                let hecho = self.nodo(nid);
+                if hecho.is_err() {
+                    self.pasa(hecho)?;
+                    self.depth = fondo;
+                    self.sin_valor(nid);
+                    self.mira_dentro(nid)?;
+                }
+                i += 1;
             }
             Ok(())
-        });
+        })();
         // Un error de después es ya de quien contiene estos nodos.
         self.at = at;
         self.unicas = de_fuera;
@@ -3623,13 +3771,20 @@ impl<'a> KernelBuilder<'a> {
                 let (buf, _) = self.read_slice(s)?;
                 self.bind(&b, format!("{buf}_len"), TypeExpr::u64_wrap())?;
             }
+            NodeKind::SliceSub { slice, at, len } if self.bloques.is_some() => {
+                self.slice_sub_bloque(&b, slice, at, len)?;
+            }
             NodeKind::Gamma { cond, then_region, else_region } => {
                 self.gamma(&node.bindings, cond, *then_region, *else_region)?;
             }
             NodeKind::Call { callee, args, .. } if self.m.find_function(callee).is_some() => {
                 self.inline_call(callee, args, &node.bindings)?;
             }
-            NodeKind::Fold { acc_ty, .. } if self.dados.contains_key(&nid) => {
+            NodeKind::Fold { acc_ty, lend, .. } if self.dados.contains_key(&nid) => {
+                for (b, t) in node.bindings[1..].iter().zip(lend) {
+                    let (v, t) = self.expr(t, None)?;
+                    self.bind(b, v, t)?;
+                }
                 self.bind(&b, self.dados[&nid].clone(), acc_ty.clone())?;
             }
             NodeKind::Fold { op, acc_ty, start, end, init, idx_var, body, lend } => {
@@ -3721,7 +3876,21 @@ impl<'a> KernelBuilder<'a> {
                 self.bind(&b, v, t)?;
             }
             NodeKind::ParFor { out_slice, out_state, idx_var, body, .. } if self.bloques.is_some() => {
-                self.par_for_bloque(out_slice, idx_var, *body)?;
+                let sigue = self.sigue.take();
+                let tras = sigue.and_then(|f| self.fold_de_lo_escrito(f, out_slice, &b, *body, idx_var));
+                let total = match &tras {
+                    Some(tras) => self.par_for_con_fold(out_slice, idx_var, *body, tras)?,
+                    None => None,
+                };
+                if total.is_none() {
+                    self.par_for_bloque(out_slice, idx_var, *body)?;
+                }
+                if let Some(f) = sigue {
+                    match total {
+                        Some(total) => self.dados.insert(f, total),
+                        None => self.dados.remove(&f),
+                    };
+                }
                 let (v, t) = self.expr(out_state, None)?;
                 self.bind(&b, v, t)?;
             }
@@ -3844,37 +4013,43 @@ impl<'a> KernelBuilder<'a> {
             self.push(format!("const {at} {acc} = {total};"));
         }
         if lanes {
-            // Mariposa: los 32 hilos acaban con el mismo total (⊕ conmuta).
-            self.lanes = true;
-            let (o, other) = (self.fresh(), self.fresh());
-            self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
-            self.depth += 1;
-            // Metal intercambia las dos mitades de 32 bits con el mismo vecino.
-            // La operación de reducción sigue siendo de 64 bits (incluidos los acarreos).
-            let shuffled = if !cuda() && matches!(at.as_str(), "long" | "ulong") {
-                format!("as_type<{at}>(osir_shfl_xor(as_type<uint2>({acc}), {o}))")
-            } else {
-                format!("osir_shfl_xor({acc}, {o})")
-            };
-            self.push(format!("const {at} {other} = {shuffled};"));
-            let comb = self.reduce_step(op, acc_ty, &acc, &other)?;
-            self.push(format!("{acc} = {comb};"));
-            self.depth -= 1;
-            self.push("}");
-            if self.wide {
-                // Ocho líderes publican sumas parciales. Cada subgrupo de
-                // ocho carriles reconstruye la misma suma antes de aplicar init.
-                self.push(format!("if ((osir_lane & 31u) == 0u) osir_partial[osir_lane / 32u] = {acc};"));
-                self.push("threadgroup_barrier(mem_flags::mem_threadgroup);");
-                self.push(format!("{acc} = osir_partial[osir_lane & 7u];"));
-                for distance in [4, 2, 1] {
-                    self.push(format!("{acc} += as_type<ulong>(osir_shfl_xor(as_type<uint2>({acc}), {distance}u));"));
-                }
-            }
-            let comb = self.reduce_step(op, acc_ty, iv, &acc)?;
-            self.push(format!("{acc} = {comb};"));
+            self.mariposa(op, acc_ty, &at, &acc, iv)?;
         }
         Ok(acc)
+    }
+
+    /// Junta en cada hilo lo que han sumado los 32 (o los 256), y le suma `iv`.
+    fn mariposa(&mut self, op: ReduceOp, acc_ty: &TypeExpr, at: &str, acc: &str, iv: &str) -> MResult<()> {
+        // Mariposa: los 32 hilos acaban con el mismo total (⊕ conmuta).
+        self.lanes = true;
+        let (o, other) = (self.fresh(), self.fresh());
+        self.push(format!("for (uint {o} = 16u; {o} > 0u; {o} >>= 1u) {{"));
+        self.depth += 1;
+        // Metal intercambia las dos mitades de 32 bits con el mismo vecino.
+        // La operación de reducción sigue siendo de 64 bits (incluidos los acarreos).
+        let shuffled = if !cuda() && matches!(at, "long" | "ulong") {
+            format!("as_type<{at}>(osir_shfl_xor(as_type<uint2>({acc}), {o}))")
+        } else {
+            format!("osir_shfl_xor({acc}, {o})")
+        };
+        self.push(format!("const {at} {other} = {shuffled};"));
+        let comb = self.reduce_step(op, acc_ty, acc, &other)?;
+        self.push(format!("{acc} = {comb};"));
+        self.depth -= 1;
+        self.push("}");
+        if self.wide {
+            // Ocho líderes publican sumas parciales. Cada subgrupo de
+            // ocho carriles reconstruye la misma suma antes de aplicar init.
+            self.push(format!("if ((osir_lane & 31u) == 0u) osir_partial[osir_lane / 32u] = {acc};"));
+            self.push("threadgroup_barrier(mem_flags::mem_threadgroup);");
+            self.push(format!("{acc} = osir_partial[osir_lane & 7u];"));
+            for distance in [4, 2, 1] {
+                self.push(format!("{acc} += as_type<ulong>(osir_shfl_xor(as_type<uint2>({acc}), {distance}u));"));
+            }
+        }
+        let comb = self.reduce_step(op, acc_ty, iv, acc)?;
+        self.push(format!("{acc} = {comb};"));
+        Ok(())
     }
 
     /// El tipo del contador de un bucle rápido hasta `ev`, y el sufijo de sus números. En la GPU de Apple un contador de 64 bits
@@ -4152,7 +4327,11 @@ impl<'a> KernelBuilder<'a> {
             if self.ty(&at)? != self.ty(&bt)? {
                 return Err(self.err("`select` operands have different types"));
             }
-            return Ok((format!("({c} ? {a} : {b})"), at));
+            let e = format!("({c} ? {a} : {b})");
+            if !cuda() && is_f32(&at) && (self.de_half.contains(&a) || self.de_half.contains(&b)) {
+                self.de_half.insert(e.clone());
+            }
+            return Ok((e, at));
         }
         let unsupported = |kb: &Self| kb.err(format!("unsupported primitive `{name}` in {} kernel", gpu()));
         let Some((prefix, op)) = name.split_once('.') else {
@@ -4238,7 +4417,17 @@ impl<'a> KernelBuilder<'a> {
             {
                 return Some(Ok(e));
             }
-            let args: Vec<&str> = v.iter().map(String::as_str).collect();
+            // Metal puede bajar a `half` `div`/`rem`/`sqrt` sobre un `float(half)` incluso en `math_mode(safe)`.
+            let opacos: Vec<String>;
+            let args: Vec<&str> = if !cuda() && matches!(op, "div" | "rem" | "sqrt") && v.iter().any(|a| self.de_half.contains(a)) {
+                opacos = v
+                    .iter()
+                    .map(|a| if self.de_half.contains(a) { self.opaque(a, "float") } else { a.clone() })
+                    .collect();
+                opacos.iter().map(String::as_str).collect()
+            } else {
+                v.iter().map(String::as_str).collect()
+            };
             let e = self.f32_call(op, &args);
             if op == "mul" && sem != FloatSem::Ieee754 {
                 self.contractible.insert(e.clone(), vec![(v[0].clone(), v[1].clone())]);
@@ -4266,8 +4455,20 @@ impl<'a> KernelBuilder<'a> {
                 let r = self.tmp("float", format!("({r} == 0.0f) ? copysign(0.0f, static_cast<float>({a})) : {r}"));
                 format!("static_cast<half>({})", self.opaque(&r, "float"))
             }
-            ("neg", [a]) => format!("(-{a})"),
-            ("abs", [a]) => format!("abs({a})"),
+            ("neg", [a]) => {
+                let e = format!("(-{a})");
+                if !cuda() && f32 && self.de_half.contains(a) {
+                    self.de_half.insert(e.clone());
+                }
+                e
+            }
+            ("abs", [a]) => {
+                let e = format!("abs({a})");
+                if !cuda() && f32 && self.de_half.contains(a) {
+                    self.de_half.insert(e.clone());
+                }
+                e
+            }
             ("sqrt", [a]) => format!("sqrt({a})"),
             ("floor", [a]) => format!("floor({a})"),
             ("ceil", [a]) => format!("ceil({a})"),
@@ -4283,7 +4484,14 @@ impl<'a> KernelBuilder<'a> {
             ("exp" | "log" | "pow", _) => {
                 // `half` no tiene variantes: la única que hay ya redondea a sus 11 bits.
                 let var = if f32 { variante(!matches!(sem, FloatSem::Approx { eps } if eps >= FAST_EPS)) } else { "" };
-                format!("{var}{op}({})", v.join(", "))
+                let args: Vec<String> = if !cuda() && f32 && v.iter().any(|a| self.de_half.contains(a)) {
+                    v.iter()
+                        .map(|a| if self.de_half.contains(a) { self.opaque(a, "float") } else { a.clone() })
+                        .collect()
+                } else {
+                    v.to_vec()
+                };
+                format!("{var}{op}({})", args.join(", "))
             }
             _ => return None,
         }))
@@ -4522,7 +4730,11 @@ impl<'a> KernelBuilder<'a> {
                 format!("static_cast<half>({})", self.opaque(v, "float"))
             }
             (TypeExpr::Float { width: FloatWidth::F16, .. }, TypeExpr::Float { .. }) => {
-                self.opaque(&format!("static_cast<float>({v})"), "float")
+                let e = format!("static_cast<{dt}>({v})");
+                if !cuda() && is_f32(dst) {
+                    self.de_half.insert(e.clone());
+                }
+                e
             }
             (TypeExpr::Float { .. }, TypeExpr::Float { .. }) => format!("static_cast<{dt}>({v})"),
             (TypeExpr::Named(a), TypeExpr::Named(b)) if a == b => v.to_string(),

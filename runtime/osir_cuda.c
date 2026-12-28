@@ -363,7 +363,7 @@ static uint64_t cuda_tile_warps(const task *t, const char *mark, uint64_t rows, 
    cada una. Desde DESDE filas de entrada se lanza la función NOMBRE, con un warp por cada A filas de pesos y B de entrada
    y bloques de HILOS. Con «uC» tras DESDE, solo si los bloques caben a la vez en la tarjeta, C por procesador, y ocupan al menos la mitad
    de los sitios: con pocos más, casi todos los procesadores esperan a los que llevan otro. Todas dan los mismos bits. Con B = 1 cada warp
-   va por su cuenta (una fila de la salida, o varias) y el bloque puede ser menor. Devuelve cuántas hay. */
+   va por su cuenta (una fila de la salida, o varias), el bloque puede ser menor y DESDE cuenta warps. Devuelve cuántas hay. */
 typedef struct {
     uint64_t desde, hilos, a, b, unica; // `unica`: cuántos bloques a la vez en cada procesador; 0 si vale siempre
     char nombre[24];
@@ -395,7 +395,14 @@ static uint64_t cuda_warps(const cuda_forma *f, uint64_t pesos, uint64_t filas, 
 static int cuda_elige(const task *t, const cuda_forma *f, int n, unsigned caben, uint64_t rows, uint64_t start, uint64_t *warps) {
     // Tras cuatro números, el de filas de pesos y, si cambian cada tantas filas de entrada, cuántas lleva cada lote.
     char *p = (char *)t->source + sizeof "// osir-ptx\n// osir-lanes 32\n// osir-tile" - 1;
-    for (int i = 0; i < 4; ++i) strtoull(p, &p, 10);
+    strtoull(p, &p, 10);
+    if (*p == '\n') { // Un warp por cada A elementos, sin más: DESDE son warps.
+        *warps = (rows + f[0].a - 1) / f[0].a;
+        int i = n - 1;
+        while (i && (f[i].desde > *warps || !(caben >> i & 1))) --i;
+        return i;
+    }
+    for (int i = 1; i < 4; ++i) strtoull(p, &p, 10);
     uint64_t pesos = cuda_dato(t, &p), lotes = 1;
     const int por_lotes = *p == ' ';
     const uint64_t lote = por_lotes ? cuda_dato(t, &p) : 0;

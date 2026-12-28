@@ -364,30 +364,75 @@ fn unidades(manifiesto: &Path, raiz: &Path) -> Vec<Unidad> {
         .collect()
 }
 
-/// Las partes de un programa, como las junta `osirc install`.
+/// Las partes de un programa, como las junta `osirc install` (con encadenado en orden de `overrides`).
 fn de_unidad(u: &Unidad, doc: &Path, leer: Leer) -> Vec<(PathBuf, String, Vec<usize>)> {
     let texto = |r: &PathBuf| sin_cabecera(&leer(r).unwrap_or_default());
-    let nuevas: Vec<(PathBuf, String)> = u.sustituyen.iter().map(|r| (r.clone(), texto(r))).collect();
-    let mut cambia: HashSet<String> = HashSet::new();
-    for (_, t) in &nuevas {
-        let p = pieces(t).0;
-        cambia.extend(declaraciones(&p).iter().filter(|d| d.clase == "fn").filter_map(|d| d.nombre).map(|n| p[n].text.to_string()));
+    let mut out: Vec<(PathBuf, String, Vec<usize>)> = u
+        .fuentes
+        .iter()
+        .map(|r| (r.clone(), texto(r), vec![]))
+        .collect();
+    for (capa, r) in u.sustituyen.iter().enumerate() {
+        let t_nuevo = texto(r);
+        let p_nuevo = pieces(&t_nuevo).0;
+        let cambia: HashSet<String> = declaraciones(&p_nuevo)
+            .iter()
+            .filter(|d| d.clase == "fn")
+            .filter_map(|d| d.nombre)
+            .map(|n| p_nuevo[n].text.to_string())
+            .collect();
+        if !cambia.is_empty() {
+            let existentes: HashSet<String> = out
+                .iter()
+                .flat_map(|(_, t, _)| {
+                    let p = pieces(t).0;
+                    declaraciones(&p)
+                        .iter()
+                        .filter(|d| d.clase == "fn")
+                        .filter_map(|d| d.nombre)
+                        .map(|n| p[n].text.to_string())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let desplazar: Vec<(String, String)> = cambia
+                .iter()
+                .filter_map(|n| {
+                    let viejo = format!("{ANTES}{n}");
+                    existentes
+                        .contains(&viejo)
+                        .then(|| (viejo, format!("{ANTES}{capa}_{n}")))
+                })
+                .collect();
+            for (_, t, lineas) in &mut out {
+                for (de, a) in &desplazar {
+                    if t.contains(de.as_str()) {
+                        let p = pieces(t).0;
+                        let pos: Vec<Range<usize>> = p
+                            .iter()
+                            .filter(|x| x.kind == PieceKind::Word && x.text == de)
+                            .map(|x| x.start..x.end())
+                            .collect();
+                        for rng in pos.into_iter().rev() {
+                            t.replace_range(rng, a);
+                        }
+                    }
+                }
+                let p = pieces(t).0;
+                let sitios: Vec<(usize, usize)> = declaraciones(&p)
+                    .iter()
+                    .filter(|d| d.clase == "fn")
+                    .filter_map(|d| d.nombre)
+                    .filter(|&n| cambia.contains(p[n].text))
+                    .map(|n| (p[n].start, p[n].at.line))
+                    .collect();
+                for (byte, _) in sitios.iter().rev() {
+                    t.insert_str(*byte, ANTES);
+                }
+                lineas.extend(sitios.into_iter().map(|s| s.1));
+            }
+        }
+        out.push((r.clone(), t_nuevo, vec![]));
     }
-    let base = u.fuentes.iter().map(|r| {
-        let mut t = texto(r);
-        if cambia.is_empty() {
-            return (r.clone(), t, vec![]);
-        }
-        let p = pieces(&t).0;
-        let sitios: Vec<(usize, usize)> = declaraciones(&p).iter().filter(|d| d.clase == "fn").filter_map(|d| d.nombre)
-            .filter(|&n| cambia.contains(p[n].text)).map(|n| (p[n].start, p[n].at.line)).collect();
-        for (byte, _) in sitios.iter().rev() {
-            t.insert_str(*byte, ANTES);
-        }
-        (r.clone(), t, sitios.into_iter().map(|s| s.1).collect())
-    });
-    let mut out: Vec<_> = base.collect();
-    out.extend(nuevas.into_iter().map(|(r, t)| (r, t, vec![])));
     debug_assert!(out.iter().any(|(r, ..)| r == doc));
     out
 }

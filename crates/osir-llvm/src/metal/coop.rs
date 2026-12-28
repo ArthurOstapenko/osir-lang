@@ -406,6 +406,16 @@ impl FnLowerer<'_> {
         let at = k.ty(acc_ty).ok()?;
         let (filas_a, filas_b) = (16 * f.f, 8 * f.v);
         let juntas = r.juntas();
+        crate::layout::civic::verify_coop_tile(
+            f.f,
+            f.v,
+            f.p,
+            f.x,
+            juntas,
+            f.copias(r),
+            f.copia != MmaCopy::No,
+            formas::COMPARTIDA,
+        )?;
 
         // Los punteros: los de los registros, y los de lo que leen el resto del grupo y el final.
         let mut punteros: Vec<Puntero> = Vec::new();
