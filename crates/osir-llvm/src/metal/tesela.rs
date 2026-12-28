@@ -21,6 +21,7 @@
 //! - Si algún índice no se puede acotar, los límites no se cumplen o el tramo de la salida no
 //!   son filas enteras, corre el cuerpo de siempre, elemento a elemento, que atrapa igual.
 
+pub(crate) mod flash;
 pub(crate) mod matrices;
 pub(crate) mod norma;
 
@@ -449,6 +450,12 @@ impl FnLowerer<'_> {
         name: &str,
         threads: &MetalThreads,
     ) -> Option<(String, MetalKernel, bool)> {
+        if !cuda()
+            && self.out.tesela.is_none()
+            && let Some(res) = self.flash_attn(nid, (out_name, out_ty), idx_var, body, types, name, threads)
+        {
+            return Some(res);
+        }
         if !cuda()
             && self.out.tesela.is_none()
             && let Some(res) = self.rms_norm_fused(nid, (out_name, out_ty), idx_var, body, types, name, threads)
